@@ -107,11 +107,15 @@ HTTP/1.1 200 OK
 Content-Type: text/html; charset=utf-8
 ...
 $ grep -o 'bd_live_[a-z2-7]\{26\}' k1.html | head -1
-bd_live_zx77cz5p7nfbozv3652pzkpn6i
+bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
+> Nilai key di transkrip paritas ini diredaksi. Instance ujinya memakai DB
+> sementara yang sudah dihapus, jadi key tersebut tidak berlaku; panjang dan
+> bentuknya (``bd_live_`` + 26 karakter base32) tetap seperti aslinya.
+
 Key kedua dari IP lain (`--interface 127.0.0.2`) → `200`, key
-`bd_live_pdaleyrtycx26t3azlrqdihyo4`. Key ketiga dari 127.0.0.1:
+`bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx`. Key ketiga dari 127.0.0.1:
 
 ```
 $ curl -si -X POST http://127.0.0.1:18081/buat --data-urlencode 'nama=Uji Keempat' ...
@@ -243,7 +247,7 @@ exp lampau -> 403 {"error":"link expired or invalid"}
 Signed URL dari instance yang sama:
 
 ```
-path = /bd_live_gckslby2eruhwlbwn7nwrc2uwy/media/tr-09
+path = /bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx/media/tr-09
 exp - now (detik) = 21600
 HMAC(path + "." + exp) cocok dengan sig = True
 ```
