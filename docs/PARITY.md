@@ -45,9 +45,9 @@ karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 | 15 | Sesi admin 12 jam, cookie HttpOnly/SameSite=Strict/Secure, CSRF + Origin | Sesi `bl_admin` 12 jam: `httpOnly`, `sameSite=lax`, `secure` kecuali `COOKIE_SECURE=0`; CSRF = **nonce sekali pakai** 15 menit; tidak ada cek `Origin`/`Sec-Fetch-Site`; password dibandingkan `sha256` | Sesi `bd_session` 12 jam: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`; CSRF token 32 byte per sesi + `Origin`==`Host` + `Sec-Fetch-Site ∈ {same-origin,none,''}`; password argon2id. Form **publik** (portal, cabut, `/masuk`) memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte base64url, `SameSite=Strict`, `Path=/`, `Secure` kecuali `BD_INSECURE=1`, `Max-Age=7200`, dirender server ke `<input name="csrf">` (jalan tanpa JS) dan dibandingkan `subtle.ConstantTimeCompare`; `Host` wajib cocok `BD_PUBLIC_BASE_URL` bila diisi (anti DNS rebinding) | sengaja beda (§9) | §5: `Set-Cookie` sesi → `Path=/`, `Max-Age=43200`, `HttpOnly`, `SameSite=Strict` (tanpa `Secure` karena `BD_INSECURE=1`); `Set-Cookie` anonim → `Path=/`, `Max-Age=7200`, `SameSite=Strict`; `POST / csrf=` kosong → `403` + `keys` tetap 0; GET `/` → token HTML == cookie; `POST /masuk` tanpa token → 403, dengan token → 303 `/admin`; `internal/auth` test CSRF/Origin (`TestAnonymousCSRFSetsCookie`, `TestCheckAnonymousCSRF`, `TestHostMatchesBaseURL`), `internal/console` (`TestPublicPOSTRequiresAnonCSRF`, `TestPublicFormSetsAnonCSRFCookie`, `TestPortalFormTanpaJavaScript`, `TestLoginPOSTRequiresAnonCSRF`, `TestPublicPOSTRejectsForeignHost`) |
 | 16 | `/api/status` (JSON) | tidak ada; status hanya halaman HTML `/?k=` | `GET /api/status?key=` JSON §6.3 tanpa password | sengaja beda (endpoint baru, §6.3) | §3: `tracks_today:2 tracks_cap:2 budget_used:1174405120 budget_cap:1073741824`; key asing → `{"valid":false,"status":"tidak-valid"}` |
 | 17 | `/healthz` addon | flat `usedBytes/usedGb/budgetGb`, `keyDaily.usedMb/capMb` | `daily.used_bytes/budget_bytes/tracks_per_ip/addresses`, `keyDaily.used_bytes/cap_bytes/tracks/tracks_cap/slots` (§6.3) | sengaja beda (bentuk field §6.3) | §5 `healthz` JSON |
-| 18 | Manifest: id stabil | `id: st.efzyn.monochrome`, `name: BitChord Desktop Addon (Monochrome)`, `version: 1.0.1` | `id` sama, `name: BD Addon (Monochrome)`, `version: 2.0.0`, `resources`/`settings`/`allowDownloads`/`checkValidLossless` identik | sengaja beda (§15.4) | §6 smoke port `diff` manifest: hanya `name` + `version` |
+| 18 | Manifest: id stabil | `id: st.efzyn.monochrome`, `name: BitChord Desktop Addon (Monochrome)`, `version: 1.0.1` | `id` sama, `name: BD Addon (Monochrome)`, `version` = `console.Version` (default build lokal `dev`; rilis menyuntik `pkgver` lewat `-ldflags`), `resources`/`settings`/`allowDownloads`/`checkValidLossless` identik | sengaja beda (§15.4, §4.3 audit) | §6 smoke port `diff` manifest: hanya `name` + `version`; `TestManifestVersionFromDeps` |
 | 19 | `/search` mapping | buang `playable === false`, maks 15, ambil judul album ≤8 release paralel 4, `duration` = `ms/1000` (float, mis. `238.64`), `format` default `flac`, `audioQuality` LOSSLESS kecuali mp4 | sama, tetapi `duration` **integer detik** (`math.Round(ms/1000)` → `239`), cache 10 menit case-insensitive, `X-Cache: HIT/MISS` | sengaja beda (pembulatan; §8.2 "detik") + sama (sisanya) | §6: bentuk `search` live identik kunci-per-kunci; nilai `duration` 238.64 vs 239; 7 track di kedua sistem |
-| 20 | Admin CRUD tanpa JavaScript | portal lama: form POST biasa di setiap halaman | portal/cek/cabut berfungsi tanpa JS, **tetapi `/admin/key` tidak punya `<form>` sama sekali** (tombol Tambah `hx-get`, dialog Edit/Hapus HTMX-only) | belum (menyimpang dari §10) | §8.2 butir 1: `grep "<form" web/templates/admin_keys.html` → kosong; kartu tindak lanjut `t_e529d8c9` |
+| 20 | Admin CRUD tanpa JavaScript | portal lama: form POST biasa di setiap halaman | portal/cek/cabut **dan** admin berfungsi tanpa JS: `partials/keys_panel.html` merender `<noscript>{{template "nojs_key_actions" .}}</noscript>`, `admin_key_edit.html` memuat `<noscript>` form status, dan `partials/fallback.html` menyediakan 5 `<form>` POST biasa untuk Tambah/Edit/Hapus/Cabut | sama (§10) | `grep -c "<form" web/templates/partials/fallback.html` → 5; `grep nojs_key_actions` → `keys_panel.html:87`; `TestPortalFormTanpaJavaScript`, `TestAdminKeyNoJSFallback` |
 | 21 | Verifikasi attestation BitChord per request | `bitchord-addon-auth.mjs`, mode `off|log|enforce` memverifikasi header attestation tiap request `/search` & `/stream` | **tidak diport**: mode hanya mengatur flag manifest + dicatat di log/healthz | sengaja beda (§8.1, §14) | `TestManifestAuthModes`; grep `BitchordAuthMode` hanya di manifest/healthz; konsekuensi §7 |
 | 22 | `MEDIA_MODE=direct` | memungkinkan `/stream` mengembalikan URL upstream apa adanya (permanen, tanpa tanda tangan) | dihapus: selalu proxy bertanda tangan | sengaja beda (§14) | `/stream` selalu `url` ke `/<key>/media/<id>?exp=…&sig=…` (§3, §5) |
 | 23 | `ADDON_KEYS`/`ADDON_PATH` | key dari env, otoritatif, mendukung `@YYYY-MM-DD`/`@unlimited` | hanya tabel `keys` (portal/admin) | sengaja beda (§14) | grep `ADDON_KEYS`/`ADDON_PATH` di `internal/`,`cmd/` → tidak ada |
@@ -425,7 +425,7 @@ baru: allowDownloads,checkValidLossless,description,id,name,resources,settings,v
 <   "name": "BitChord Desktop Addon (Monochrome)",
 >   "name": "BD Addon (Monochrome)",
 <   "version": "1.0.1",
->   "version": "2.0.0",
+>   "version": "2.0.0"   (saat itu; sekarang version = console.Version: "dev" lokal / pkgver rilis)
 
 --- resources + settings[0].options: identik
 
@@ -471,13 +471,12 @@ dua test regresi (lihat §2) untuk dua celah acceptance yang belum tertutup.
 
 ### 8.2 Deviasi dari `docs/ARCHITECTURE.md` (dilaporkan, tidak diubah sendiri)
 
-1. **§10 "semua alur tetap berfungsi tanpa JS" belum benar untuk admin.**
-   `web/templates/admin_keys.html` tidak berisi `<form>`: Tambah lewat
-   `hx-get="/partials/dialog/tambah"`, Edit/Hapus juga HTMX-only, dan CSRF
-   hidden input hanya ada di `partials/dialog_*.html`. Tanpa JS, admin tidak
-   bisa menambah/mengubah/mencabut/menghapus key. Ini menyentuh template milik
-   Fase 4/desain (bukan kontrak endpoint), jadi tidak saya ubah; kartu
-   `t_e529d8c9` (assignee `pixel`) dibuat untuk perbaikan + test render.
+1. **§10 "semua alur tetap berfungsi tanpa JS" — sudah ditutup (audit §4.4).**
+   `partials/keys_panel.html` merender `<noscript>{{template "nojs_key_actions" .}}</noscript>`
+   dan `partials/fallback.html` menyediakan form POST biasa untuk Tambah/Edit/
+   Hapus/Cabut; `admin_key_edit.html` juga punya `<noscript>` form status.
+   Dibuktikan `TestAdminKeyNoJSFallback` dan `TestPortalFormTanpaJavaScript`.
+   Catatan historis: kartu `t_e529d8c9` sudah selesai.
 2. **`/stream` sekarang ikut memegang slot stream** (§8.3 langkah 2 + `defer
    release()` di `handleStream`), sedangkan sistem lama hanya memegang slot di
    `/media`. Konsekuensi: dengan `stream_bersamaan` kecil, request `/stream`
@@ -496,12 +495,34 @@ dua test regresi (lihat §2) untuk dua celah acceptance yang belum tertutup.
 - Katalog asli sekarang menjawab `401 {"error":"SESSION_REQUIRED"}` untuk
   `/track/<id>`. Uji byte-level karena itu memakai katalog palsu deterministik;
   pemetaan 503 + `Retry-After: 3` untuk kegagalan upstream tetap terbukti.
-- `clientIP` listener addon mengikuti urutan §6.2 (CF → XFF → RemoteAddr),
-  sedangkan `clientIP` konsol memakai `RemoteAddr` saja (sama seperti portal
-  lama `req.ip`). Di belakang reverse proxy (skenario `docs/DEPLOY.md`), semua
-  trafik portal berbagi satu IP: rate limit 5 key/jam dan jeda login menjadi
-  per-proxy, dan `ip_hash` key portal terikat ke IP proxy. Ini keputusan produk
-  (mempercayai header proxy atau tidak), jadi dicatat di sini dan tidak diubah.
+- `clientIP` sekarang **satu definisi untuk kedua listener**
+  (`internal/httpx/clientIP.go`, audit §3.3/§3.6/§5.1). Urutannya: `RemoteAddr`
+  di luar `TRUSTED_PROXIES` → pakai `RemoteAddr` dan **abaikan** `CF-Connecting-IP`
+  maupun `X-Forwarded-For`; `RemoteAddr` di dalam daftar → `CF-Connecting-IP`,
+  lalu entri pertama `XFF`, lalu `RemoteAddr`. `TRUSTED_PROXIES` kosong (default)
+  berarti tidak ada header proxy yang dipercaya. Konsekuensi untuk operator:
+  di belakang Caddy, isi `TRUSTED_PROXIES=127.0.0.1/32,::1/128` supaya kuota
+  per-IP, jeda login, dan hitungan `/api/status` melihat IP klien, bukan IP
+  proxy. Jangan pernah mengisi rentang publik/LAN klien di variabel ini — header
+  itu menjadi bisa dipalsukan lagi.
+- **Aset statis `/static/*` dikompresi dan divalidasi cache** (audit §4.7,
+  §5.6). Isi `web/static` disimpan di memori saat build; `app.css` 45 453 byte
+  → 8 090 byte gzip (−82,2%), `htmx.min.js` 51 940 → 17 030 byte (−67,2%).
+  `Content-Encoding: gzip` hanya dikirim bila klien meminta; `ETag` berbeda
+  antara identitas dan gzip, `If-None-Match`/`If-Modified-Since` dijawab `304`
+  tanpa body. Font tidak digzip (sudah terkompresi, `embed` apa adanya).
+  Halaman HTML tidak ikut digzip karena seluruhnya `Cache-Control: no-store`.
+
+### 8.3.1 Key portal tidak diikat ke IP pembuatnya
+
+`POST /` (dan `POST /buat`) **tidak mengisi `ip_hash`** lagi (audit §3.6). Key
+adalah tiket, bukan identitas; spec §2 tidak mewajibkan binding, dan UI tidak
+pernah menjanjikan bahwa key hanya sah dari jaringan pembuatnya. Baris lama yang
+sudah punya `ip_hash` **tetap ditegakkan** lewat `store.MatchesIP` — jadi
+perilaku lama (404 dari IP lain) masih berlaku untuk key warisan, dan admin bisa
+melepas ikatan itu dengan mengosongkan kolom di DB atau membuat key baru lewat
+portal. Alternatif "tampilkan keterangan jaringan + tombol lepas ikatan" tidak
+dipilih karena menambah konsep yang tidak ada di spec.
 
 ### 8.4 Angka `duration` di `/search`
 

@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -81,6 +81,12 @@ CREATE TABLE events (
 );
 CREATE INDEX events_at    ON events(at DESC);
 CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
+`,
+	// → versi 2: indeks `usage(day)` untuk grafik 7 hari dan rekap per key.
+	// `usage` ber-PK (key_id, day) sehingga query yang hanya memfilter day
+	// tidak bisa memakai PK; indeks ini menutupnya (audit §5.8).
+	`
+CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
 `,
 }
 

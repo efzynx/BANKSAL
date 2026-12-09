@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // handleLoginPost memverifikasi kata sandi operator dengan jeda 15 menit
 // setelah 5 kegagalan beruntun dari IP yang sama (§7.5, §9).
 func (s *server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 
 	// Sedang dijeda: tolak walau kata sandinya benar.
 	if wait := s.login.Locked(ip); wait > 0 {
@@ -247,7 +248,9 @@ func (s *server) handleAdminCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // createOpts membaca form Tambah dan menerjemahkannya ke store.CreateOpts.
-// daily_mb di form berlabel GB, jadi dikonversi ke MB sebelum disimpan.
+// daily_gb di form berlabel GB dan boleh desimal; disimpan sebagai MB di DB.
+// Satu satuan, satu tempat konversi: jangan biarkan template mengirim MB ke
+// field GB (itu bug audit §3.1 yang melipatgandakan override 1024×).
 func (s *server) createOpts(r *http.Request, settings store.Settings) (store.CreateOpts, error) {
 	nama := formValue(r, "nama")
 	if nama == "" {
@@ -262,32 +265,39 @@ func (s *server) createOpts(r *http.Request, settings store.Settings) (store.Cre
 		Days:      settings.DurasiMaksimalKey,
 		Unlimited: formValue(r, "unlimited") == "1",
 	}
-	if n, ok := formInt(r, "daily_tracks"); !ok || n < 0 {
-		return store.CreateOpts{}, fmt.Errorf("%w: daily_tracks", store.ErrInvalid)
-	} else if n > 0 {
-		opts.DailyTracks = &n
-	}
-	gb, ok := formInt(r, "daily_mb")
-	if !ok || gb < 0 {
-		return store.CreateOpts{}, fmt.Errorf("%w: daily_mb", store.ErrInvalid)
-	}
-	if gb > 0 {
-		mb := gb * 1024 // GB/hari di form → MB/hari di DB
-		// Override di atas budget global tidak berarti apa pun (§7.3: yang
-		// lebih longgar dari global di-clamp), jadi ditolak terang-terangan
-		// daripada tersimpan sebagai angka yang menyesatkan di layar.
-		if mb > settings.BudgetHarian*1024 {
-			return store.CreateOpts{}, fmt.Errorf("%w: daily_mb %d GB > budget %d GB",
-				store.ErrInvalid, gb, settings.BudgetHarian)
+	if r.PostForm.Has("daily_tracks") {
+		n, ok := formInt(r, "daily_tracks")
+		if !ok || n < 0 {
+			return store.CreateOpts{}, fmt.Errorf("%w: daily_tracks", store.ErrInvalid)
 		}
-		opts.DailyMB = &mb
+		if n > 0 {
+			opts.DailyTracks = &n
+		}
 	}
-	slots, ok := formInt(r, "slots")
-	if !ok || slots < 0 {
-		return store.CreateOpts{}, fmt.Errorf("%w: slots", store.ErrInvalid)
+	if r.PostForm.Has("daily_gb") {
+		mb, err := gbField(r, "daily_gb")
+		if err != nil {
+			return store.CreateOpts{}, fmt.Errorf("%w: daily_gb", store.ErrInvalid)
+		}
+		if mb > 0 {
+			// Override di atas budget global tidak berarti apa pun (§7.3: yang
+			// lebih longgar dari global di-clamp), jadi ditolak terang-terangan
+			// daripada tersimpan sebagai angka yang menyesatkan di layar.
+			if mb > settings.BudgetHarian*1024 {
+				return store.CreateOpts{}, fmt.Errorf("%w: daily_gb %d MB > budget %d GB",
+					store.ErrInvalid, mb, settings.BudgetHarian)
+			}
+			opts.DailyMB = &mb
+		}
 	}
-	if slots > 0 {
-		opts.Slots = &slots
+	if r.PostForm.Has("slots") {
+		slots, ok := formInt(r, "slots")
+		if !ok || slots < 0 {
+			return store.CreateOpts{}, fmt.Errorf("%w: slots", store.ErrInvalid)
+		}
+		if slots > 0 {
+			opts.Slots = &slots
+		}
 	}
 	return opts, nil
 }
@@ -347,27 +357,31 @@ func (s *server) updatePatch(r *http.Request, id int64, settings store.Settings)
 		on := formValue(r, "unlimited") == "1"
 		patch.Unlimited = &on
 	}
-	if n, ok := formInt(r, "daily_tracks"); !ok || n < 0 {
-		return patch, fmt.Errorf("%w: daily_tracks", store.ErrInvalid)
-	} else {
+	if r.PostForm.Has("daily_tracks") {
+		n, ok := formInt(r, "daily_tracks")
+		if !ok || n < 0 {
+			return patch, fmt.Errorf("%w: daily_tracks", store.ErrInvalid)
+		}
 		patch.DailyTracks = &n
 	}
-	if gb, ok := formInt(r, "daily_mb"); !ok || gb < 0 {
-		return patch, fmt.Errorf("%w: daily_mb", store.ErrInvalid)
-	} else {
-		mb := gb * 1024
+	if r.PostForm.Has("daily_gb") {
+		mb, err := gbField(r, "daily_gb")
+		if err != nil {
+			return patch, fmt.Errorf("%w: daily_gb", store.ErrInvalid)
+		}
 		// Alasan sama dengan Create: angka di atas budget global tidak
-		// memperketat apa pun. Batas ini juga menangkap dialog Edit Fase 4 yang
-		// mem-prefill nilai MB ke field berlabel GB.
+		// memperketat apa pun.
 		if mb > settings.BudgetHarian*1024 {
-			return patch, fmt.Errorf("%w: daily_mb %d GB > budget %d GB",
-				store.ErrInvalid, gb, settings.BudgetHarian)
+			return patch, fmt.Errorf("%w: daily_gb %d MB > budget %d GB",
+				store.ErrInvalid, mb, settings.BudgetHarian)
 		}
 		patch.DailyMB = &mb
 	}
-	if n, ok := formInt(r, "slots"); !ok || n < 0 {
-		return patch, fmt.Errorf("%w: slots", store.ErrInvalid)
-	} else {
+	if r.PostForm.Has("slots") {
+		n, ok := formInt(r, "slots")
+		if !ok || n < 0 {
+			return patch, fmt.Errorf("%w: slots", store.ErrInvalid)
+		}
 		patch.Slots = &n
 	}
 	return patch, nil
@@ -527,4 +541,18 @@ func (s *server) handleSettingsPost(w http.ResponseWriter, r *http.Request) {
 // atoiStrict mem-parse bilangan bulat tanpa fallback diam-diam.
 func atoiStrict(raw string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(raw))
+}
+
+// gbField membaca field berlabel GB (boleh "1", "1.5", atau "1,5") dan
+// mengembalikan MB bulat. Kosong = 0 (hapus override).
+func gbField(r *http.Request, name string) (int, error) {
+	raw := strings.ReplaceAll(formValue(r, name), ",", ".")
+	if raw == "" {
+		return 0, nil
+	}
+	gb, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(gb) || math.IsInf(gb, 0) || gb < 0 {
+		return 0, fmt.Errorf("nilai GB %q tidak valid", raw)
+	}
+	return int(math.Round(gb * 1024)), nil
 }

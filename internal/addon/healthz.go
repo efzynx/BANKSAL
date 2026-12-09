@@ -85,7 +85,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		Auth:      s.cfg.BitchordAuthMode,
 		Hosts:     hosts,
 		Catalogue: catalogue,
-		Cached:    s.cache.Cached(),
+		Cached:    s.cachedTracks(),
 		Key:       key.Hint,
 		Unlimited: key.Unlimited,
 		Daily: healthDaily{

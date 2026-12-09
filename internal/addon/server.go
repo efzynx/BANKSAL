@@ -13,6 +13,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/efzynx/bd-addon/internal/addon/cache"
 	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/httpx"
 	"github.com/efzynx/bd-addon/internal/limits"
 	"github.com/efzynx/bd-addon/internal/store"
 	"github.com/efzynx/bd-addon/internal/upstream"
@@ -47,15 +49,27 @@ const (
 	mediaSlotRetryAfter = 5
 	// mediaTotalWait adalah batas menunggu ukuran file di /media.
 	mediaTotalWait = 10 * time.Second
+	// keyCacheTTL adalah umur maksimum hasil resolusi key di memori. Perubahan
+	// admin sudah terlihat lebih cepat lewat store.KeysVersion(); TTL hanya
+	// jaring pengaman bila ada jalur tulis yang belum menaikkan versi
+	// (docs/AUDIT-REVIEW.md §5.2).
+	keyCacheTTL = 5 * time.Second
+	// keyCacheMax membatasi peta cache sehingga key acak tak dikenal tidak bisa
+	// menumbuhkannya tanpa batas.
+	keyCacheMax = 4096
+	// cachedTTL adalah umur cache hitungan track di disk untuk /healthz (§5.3).
+	cachedTTL = 2 * time.Second
 )
 
 // Deps adalah dependensi yang boleh dirakit pemanggil (main), supaya listener
 // addon dan konsol memakai satu objek limits yang sama. Field nil diisi sendiri
-// oleh NewServerWith.
+// oleh NewServerWith. Version diisi main dari console.Version supaya manifest
+// dan healthz melaporkan versi yang sama tanpa addon mengimpor paket konsol.
 type Deps struct {
 	Limits   *limits.Limits
 	Cache    *cache.Manager
 	Upstream *upstream.Client
+	Version  string
 }
 
 // Server memegang store, settings, limits, klien upstream, cache blok, cache
@@ -70,7 +84,12 @@ type Server struct {
 
 	secret []byte
 	ipSalt string
-	now    func() time.Time
+	// version dilaporkan manifest.json; default "dev" untuk build lokal.
+	version string
+	// trusted adalah TRUSTED_PROXIES yang sudah diparse (docs/AUDIT-REVIEW.md
+	// §3.3). Kosong = header proxy tidak dipercaya sama sekali.
+	trusted []*net.IPNet
+	now     func() time.Time
 
 	settingsMu  sync.Mutex
 	settingsAt  time.Time
@@ -78,6 +97,22 @@ type Server struct {
 
 	searchMu sync.Mutex
 	searches map[string]searchEntry
+	// trackFormats memetakan trackID → container ("flac"/"mp4") supaya
+	// hintFor O(1) dan tidak memindai seluruh cache pencarian (§5.5). Refcount
+	// menjaga entri tetap ada selama masih dirujuk satu hasil pencarian.
+	trackFormats   map[string]string
+	trackFormatRef map[string]int
+
+	// keyCache menyimpan hasil resolusi sha256 → Key, supaya /media tidak
+	// melakukan SELECT per request (§5.2).
+	keyMu    sync.RWMutex
+	keyCache map[string]keyCacheEntry
+
+	// cachedMu membungkus hitungan track di disk; os.ReadDir hanya boleh
+	// berjalan sekali per cachedTTL (§5.3).
+	cachedMu  sync.Mutex
+	cachedAt  time.Time
+	cachedVal int
 
 	ownsCache  bool
 	ownsLimits bool
@@ -90,11 +125,12 @@ type searchEntry struct {
 	tracks []searchTrack
 }
 
-// New merakit http.Handler addon (§6.2). Server ini membuat limits, cache, dan
-// klien upstream sendiri; pemanggil yang perlu satu objek limits bersama
-// listener konsol (Fase 5) memakai NewServerWith dengan Deps.
-func New(db *sql.DB, cfg *config.Config) http.Handler {
-	return NewServer(db, cfg)
+// keyCacheEntry adalah satu hasil resolusi key. key nil berarti hash itu
+// dipastikan tidak ada (negative cache), bukan error database.
+type keyCacheEntry struct {
+	key *store.Key
+	at  time.Time
+	ver uint64
 }
 
 // NewServer merakit Server dengan seluruh dependensinya sendiri.
@@ -108,10 +144,18 @@ func NewServerWith(db *sql.DB, cfg *config.Config, deps Deps) *Server {
 		cfg = &config.Config{}
 	}
 	s := &Server{
-		db:       db,
-		cfg:      cfg,
-		now:      time.Now,
-		searches: make(map[string]searchEntry),
+		db:             db,
+		cfg:            cfg,
+		trusted:        cfg.TrustedNets,
+		now:            time.Now,
+		version:        deps.Version,
+		searches:       make(map[string]searchEntry),
+		trackFormats:   make(map[string]string),
+		trackFormatRef: make(map[string]int),
+		keyCache:       make(map[string]keyCacheEntry),
+	}
+	if s.version == "" {
+		s.version = "dev"
 	}
 
 	if db != nil {
@@ -206,8 +250,8 @@ func (s *Server) authorize(r *http.Request) (key *store.Key, raw, ipHash string,
 	if raw == "" || s.db == nil {
 		return nil, "", "", false
 	}
-	found, err := store.FindByKey(s.db, raw)
-	if err != nil || found == nil {
+	found, foundOK := s.lookupKey(raw)
+	if !foundOK {
 		return nil, "", "", false
 	}
 	if !store.Live(found, s.now().Unix()) {
@@ -220,29 +264,66 @@ func (s *Server) authorize(r *http.Request) (key *store.Key, raw, ipHash string,
 	return found, raw, ipHash, true
 }
 
-// ipHash menghitung ip_hash peminta dari salt instalasi.
-func (s *Server) ipHash(r *http.Request) string {
-	return store.HashIP(s.ipSalt, clientIP(r))
+// lookupKey mengembalikan Key untuk key mentah, dari cache bila masih segar.
+// Satu-satunya SELECT ke tabel keys terjadi saat cache meleset atau generasi
+// tabel berubah (§5.2).
+func (s *Server) lookupKey(raw string) (*store.Key, bool) {
+	hash := store.HashKey(raw)
+	ver := store.KeysVersion()
+	now := s.now()
+
+	s.keyMu.RLock()
+	entry, hit := s.keyCache[hash]
+	s.keyMu.RUnlock()
+	if hit && entry.ver == ver && now.Sub(entry.at) < keyCacheTTL {
+		return entry.key, entry.key != nil
+	}
+
+	found, err := store.FindByKey(s.db, raw)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		// Gangguan DB: jangan menebak dan jangan meng-cache kegagalan.
+		slog.Warn("addon: resolusi key gagal", "err", err.Error())
+		return nil, false
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		found = nil
+	}
+
+	s.keyMu.Lock()
+	if len(s.keyCache) >= keyCacheMax {
+		s.keyCache = make(map[string]keyCacheEntry, keyCacheMax)
+	}
+	s.keyCache[hash] = keyCacheEntry{key: found, at: now, ver: ver}
+	s.keyMu.Unlock()
+
+	if found == nil {
+		return nil, false
+	}
+	return found, true
 }
 
-// clientIP mengikuti urutan §6.2: CF-Connecting-IP → X-Forwarded-For[0] →
-// RemoteAddr tanpa port.
-func clientIP(r *http.Request) string {
-	if v := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); v != "" {
-		return v
+// ipHash menghitung ip_hash peminta dari salt instalasi. Definisi IP klien
+// datang dari internal/httpx supaya konsol dan addon memakai satu aturan yang
+// sama (audit §3.3, §3.6, §5.1).
+func (s *Server) ipHash(r *http.Request) string {
+	return store.HashIP(s.ipSalt, httpx.ClientIP(r, s.trusted))
+}
+
+// cachedTracks melaporkan jumlah track yang punya file audio di disk, di-cache
+// cachedTTL supaya /healthz tidak melakukan os.ReadDir per request (§5.3).
+func (s *Server) cachedTracks() int {
+	s.cachedMu.Lock()
+	defer s.cachedMu.Unlock()
+	now := s.now()
+	if !s.cachedAt.IsZero() && now.Sub(s.cachedAt) < cachedTTL {
+		return s.cachedVal
 	}
-	if v := r.Header.Get("X-Forwarded-For"); v != "" {
-		if i := strings.Index(v, ","); i >= 0 {
-			v = v[:i]
-		}
-		if v = strings.TrimSpace(v); v != "" {
-			return v
-		}
+	v := 0
+	if s.cache != nil {
+		v = s.cache.Cached()
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	s.cachedAt, s.cachedVal = now, v
+	return v
 }
 
 // settings mengembalikan settings runtime dengan cache 1 detik (§4).

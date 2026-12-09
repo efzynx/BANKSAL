@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -125,9 +126,24 @@ type Credential struct {
 	Unlimited bool
 }
 
-// Created adalah nama lama Credential, dipertahankan agar pemanggil fase
-// berikutnya bisa memakai nama yang dipakai tiket.
-type Created = Credential
+// keysVersion bertambah setiap baris tabel keys berubah (buat, ubah, cabut,
+// pulihkan, hapus, cabut semua). Pembaca yang meng-cache hasil FindByKey
+// membandingkan nomor ini dengan snapshot terakhirnya; beda berarti cache
+// basi (docs/AUDIT-REVIEW.md §5.2).
+var keysVersion atomic.Uint64
+
+// KeysVersion adalah nomor generasi tabel keys saat ini. Naik monoton; tidak
+// pernah kembali ke nilai lama selama proses hidup.
+func KeysVersion() uint64 { return keysVersion.Load() }
+
+// bumpKeysVersion dipanggil setelah setiap perubahan tabel keys yang berhasil.
+func bumpKeysVersion() { keysVersion.Add(1) }
+
+// InvalidateKeys memberi tahu pembaca cache bahwa tabel keys berubah lewat
+// jalur di luar API paket ini (mis. UPDATE manual saat operasi/migrasi, atau
+// test yang menulis ip_hash langsung). Semua fungsi tulis store sudah
+// menaikkan versi sendiri; ini hanya untuk penulis out-of-band.
+func InvalidateKeys() { bumpKeysVersion() }
 
 // CreateOpts adalah input CreateKey. Days=0 berarti pakai durasi_maksimal_key;
 // Password kosong berarti key admin (password_hash NULL).
@@ -184,7 +200,7 @@ func HashKey(plain string) string {
 
 // CreateKey menerbitkan key baru. Durasi wajib 1..durasi_maksimal_key dan
 // expires_at dihitung dari created_at, bukan dari waktu ubah.
-func CreateKey(db *sql.DB, opts CreateOpts) (*Created, error) {
+func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	if db == nil {
 		return nil, errors.New("store: CreateKey: db nil")
 	}
@@ -257,8 +273,9 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Created, error) {
 		detail = hint
 	}
 	LogEvent(db, "create", &id, nil, detail)
+	bumpKeysVersion()
 
-	return &Created{
+	return &Credential{
 		ID:        id,
 		Plain:     plain,
 		Hint:      hint,
@@ -410,6 +427,7 @@ func RevokeByID(db *sql.DB, id int64) error {
 		return nil // sudah dicabut
 	}
 	LogEvent(db, "revoke", &id, nil, "admin")
+	bumpKeysVersion()
 	return nil
 }
 
@@ -434,6 +452,7 @@ func RestoreByID(db *sql.DB, id int64) error {
 		return nil // memang belum dicabut
 	}
 	LogEvent(db, "restore", &id, nil, "admin")
+	bumpKeysVersion()
 	return nil
 }
 
@@ -467,6 +486,7 @@ func DeleteByID(db *sql.DB, id int64) error {
 		return fmt.Errorf("store: commit hapus key #%d: %w", id, err)
 	}
 	LogEvent(db, "delete", nil, nil, fmt.Sprintf("key #%d dihapus permanen", id))
+	bumpKeysVersion()
 	return nil
 }
 
@@ -485,6 +505,7 @@ func RevokeAll(db *sql.DB) (int64, error) {
 		return 0, fmt.Errorf("store: cabut semua key: %w", err)
 	}
 	LogEvent(db, "revoke_all", nil, nil, fmt.Sprintf("%d key dicabut", n))
+	bumpKeysVersion()
 	return n, nil
 }
 
@@ -599,6 +620,7 @@ func UpdateKey(db *sql.DB, id int64, patch KeyPatch) error {
 		detail = "admin"
 	}
 	LogEvent(db, kind, &id, nil, detail)
+	bumpKeysVersion()
 	return nil
 }
 
@@ -628,6 +650,7 @@ func RevokeWithPassword(db *sql.DB, plain, password string) error {
 		return fmt.Errorf("store: cabut key portal: %w", err)
 	}
 	LogEvent(db, "revoke_portal", &k.ID, nil, "portal")
+	bumpKeysVersion()
 	return nil
 }
 

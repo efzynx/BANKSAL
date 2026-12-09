@@ -40,7 +40,7 @@
       <div class="field">
         <label class="field__label field__label--sm" for="edit-hari">Masa berlaku</label>
         <div class="number-box">
-          <input id="edit-hari" name="hari" type="number" min="1" max="{{$.Keys.Limits.Days}}" inputmode="numeric" value="{{.DaysLeft}}">
+          <input id="edit-hari" name="hari" type="number" min="1" max="{{$.Keys.Limits.Days}}" inputmode="numeric" value="{{.DaysTotal}}">
           <span class="number-box__unit">hari</span>
         </div>
       </div>
@@ -64,7 +64,7 @@
       <div class="field">
         <label class="field__label field__label--sm" for="edit-data"><span class="only-desktop">Batas data harian</span><span class="only-mobile">Data/hari</span></label>
         <div class="number-box">
-          <input id="edit-data" name="daily_mb" type="number" min="0" inputmode="numeric" value="{{with .DailyMB}}{{.}}{{end}}">
+          <input id="edit-data" name="daily_gb" type="number" min="0" step="any" inputmode="decimal" value="{{.DailyGB}}">
           <span class="number-box__unit">GB/hari</span>
         </div>
       </div>

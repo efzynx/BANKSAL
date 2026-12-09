@@ -188,14 +188,44 @@ func (s *Server) searchGet(key string) (searchEntry, bool) {
 	return entry, true
 }
 
-// searchPut menyimpan hasil pencarian (case-insensitive, §8.2).
+// searchPut menyimpan hasil pencarian (case-insensitive, §8.2) dan memperbarui
+// indeks trackID → format yang dipakai hintFor (§5.5).
 func (s *Server) searchPut(key string, tracks []searchTrack) {
 	s.searchMu.Lock()
 	defer s.searchMu.Unlock()
 	if _, exists := s.searches[key]; !exists && len(s.searches) >= searchMaxEntries {
 		s.evictSearchLocked()
 	}
+	if old, exists := s.searches[key]; exists {
+		s.dropFormatsLocked(old.tracks)
+	}
 	s.searches[key] = searchEntry{at: s.now(), tracks: tracks}
+	for _, row := range tracks {
+		if row.ID == "" {
+			continue
+		}
+		s.trackFormatRef[row.ID]++
+		if row.Format != "" {
+			s.trackFormats[row.ID] = row.Format
+		}
+	}
+}
+
+// dropFormatsLocked melepas satu hasil pencarian dari indeks format. Refcount
+// mencegah entri terhapus saat track yang sama masih muncul di query lain.
+func (s *Server) dropFormatsLocked(tracks []searchTrack) {
+	for _, row := range tracks {
+		if row.ID == "" {
+			continue
+		}
+		n := s.trackFormatRef[row.ID] - 1
+		if n <= 0 {
+			delete(s.trackFormatRef, row.ID)
+			delete(s.trackFormats, row.ID)
+			continue
+		}
+		s.trackFormatRef[row.ID] = n
+	}
 }
 
 // evictSearchLocked membuang entri paling lama supaya peta tidak tumbuh terus.
@@ -209,25 +239,20 @@ func (s *Server) evictSearchLocked() {
 			oldestKey, oldestAt = k, e.at
 		}
 	}
+	if e, ok := s.searches[oldestKey]; ok {
+		s.dropFormatsLocked(e.tracks)
+	}
 	delete(s.searches, oldestKey)
 }
 
-// hintFor menebak codec dari hasil pencarian yang sudah ada. Dipakai /stream
-// ketika probe belum siap: pemutar butuh URL, bukan metadata yang sempurna
-// (§8.3).
+// hintFor menebak codec dari indeks pencarian O(1). Dipakai /stream ketika probe
+// belum siap: pemutar butuh URL, bukan metadata yang sempurna (§8.3).
 func (s *Server) hintFor(id string) (codec, container, mime string) {
 	s.searchMu.Lock()
-	defer s.searchMu.Unlock()
-	for _, entry := range s.searches {
-		for _, row := range entry.tracks {
-			if row.ID != id {
-				continue
-			}
-			if row.Format == "mp4" {
-				return "aac", "mp4", "audio/mp4"
-			}
-			return "flac", "flac", "audio/flac"
-		}
+	format := s.trackFormats[id]
+	s.searchMu.Unlock()
+	if format == "mp4" {
+		return "aac", "mp4", "audio/mp4"
 	}
 	return "flac", "flac", "audio/flac"
 }

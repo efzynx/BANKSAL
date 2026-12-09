@@ -462,27 +462,45 @@ func (l *Limits) withIP(ds *dayState, ipHash string, fn func(*ipState)) {
 	sh := &ds.ip[shardIndex(ipHash)]
 	sh.mu.Lock()
 	ip := sh.states[ipHash]
+	sh.mu.Unlock()
+
+	// Seed di luar lock: query DB tidak boleh menahan shard bagi request lain
+	// (audit §5.4). Double-check setelah ambil lock, karena goroutine lain bisa
+	// sudah membuat state yang sama lebih dulu.
 	if ip == nil {
-		var bytes, tracks int64
-		if l.db != nil {
-			b, t, err := store.UsageIPToday(l.db, ds.day, ipHash)
-			if err != nil {
-				slog.Warn("limits: seed usage_ip gagal", "day", ds.day, "err", err)
-			} else {
-				bytes, tracks = b, t
-			}
+		ip = l.seedIP(ds.day, ipHash)
+		sh.mu.Lock()
+		if existing := sh.states[ipHash]; existing != nil {
+			ip = existing
+		} else {
+			sh.states[ipHash] = ip
 		}
-		ip = &ipState{
-			tracks:        make(map[string]struct{}),
-			bytes:         bytes,
-			seededTracks:  tracks,
-			writtenBytes:  bytes,
-			writtenTracks: tracks,
-		}
-		sh.states[ipHash] = ip
+		sh.mu.Unlock()
 	}
+
+	sh.mu.Lock()
 	fn(ip)
 	sh.mu.Unlock()
+}
+
+// seedIP membaca counter awal satu IP dari usage_ip. Tidak memegang lock shard.
+func (l *Limits) seedIP(day, ipHash string) *ipState {
+	var bytes, tracks int64
+	if l.db != nil {
+		b, t, err := store.UsageIPToday(l.db, day, ipHash)
+		if err != nil {
+			slog.Warn("limits: seed usage_ip gagal", "day", day, "err", err)
+		} else {
+			bytes, tracks = b, t
+		}
+	}
+	return &ipState{
+		tracks:        make(map[string]struct{}),
+		bytes:         bytes,
+		seededTracks:  tracks,
+		writtenBytes:  bytes,
+		writtenTracks: tracks,
+	}
 }
 
 // withKey sama dengan withIP untuk tabel usage.
@@ -490,27 +508,42 @@ func (l *Limits) withKey(ds *dayState, keyID int64, fn func(*keyState)) {
 	sh := &ds.keys[shardIndex64(keyID)]
 	sh.mu.Lock()
 	ks := sh.states[keyID]
+	sh.mu.Unlock()
+
 	if ks == nil {
-		var bytes, tracks int64
-		if l.db != nil {
-			b, t, err := store.UsageToday(l.db, keyID, ds.day)
-			if err != nil {
-				slog.Warn("limits: seed usage gagal", "day", ds.day, "key", keyID, "err", err)
-			} else {
-				bytes, tracks = b, t
-			}
+		ks = l.seedKey(ds.day, keyID)
+		sh.mu.Lock()
+		if existing := sh.states[keyID]; existing != nil {
+			ks = existing
+		} else {
+			sh.states[keyID] = ks
 		}
-		ks = &keyState{
-			tracks:        make(map[string]struct{}),
-			bytes:         bytes,
-			seededTracks:  tracks,
-			writtenBytes:  bytes,
-			writtenTracks: tracks,
-		}
-		sh.states[keyID] = ks
+		sh.mu.Unlock()
 	}
+
+	sh.mu.Lock()
 	fn(ks)
 	sh.mu.Unlock()
+}
+
+// seedKey membaca counter awal satu key dari usage tanpa memegang lock shard.
+func (l *Limits) seedKey(day string, keyID int64) *keyState {
+	var bytes, tracks int64
+	if l.db != nil {
+		b, t, err := store.UsageToday(l.db, keyID, day)
+		if err != nil {
+			slog.Warn("limits: seed usage gagal", "day", day, "key", keyID, "err", err)
+		} else {
+			bytes, tracks = b, t
+		}
+	}
+	return &keyState{
+		tracks:        make(map[string]struct{}),
+		bytes:         bytes,
+		seededTracks:  tracks,
+		writtenBytes:  bytes,
+		writtenTracks: tracks,
+	}
 }
 
 // flushLoop menulis delta ke DB tiap flushEvery dan ikut memeriksa pergantian

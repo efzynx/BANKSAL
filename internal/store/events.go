@@ -86,3 +86,21 @@ func RecentEvents(db *sql.DB, limit int) ([]Event, error) {
 	}
 	return out, nil
 }
+
+// PruneEvents menghapus event yang lebih tua dari before (unix detik) dan
+// mengembalikan jumlah baris yang hilang. Dipanggil sekali saat boot: tabel
+// events tanpa pembaca dulu tumbuh selamanya (audit §4.5).
+func PruneEvents(db *sql.DB, before int64) (int64, error) {
+	if db == nil {
+		return 0, fmt.Errorf("store: PruneEvents: db nil")
+	}
+	res, err := db.Exec(`DELETE FROM events WHERE at < ?`, before)
+	if err != nil {
+		return 0, fmt.Errorf("store: pangkas events: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: pangkas events: %w", err)
+	}
+	return n, nil
+}

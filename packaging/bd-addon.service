@@ -15,9 +15,9 @@
 [Unit]
 Description=bd-addon — BitChord addon + konsol admin
 Documentation=file:///home/efzyn/Project/bd-addon/docs/DEPLOY.md
-# Jangan menyerah saat port masih dipakai proses lain sesaat setelah restart.
-StartLimitIntervalSec=60
-StartLimitBurst=10
+# Jangan pernah menyerah: setelah crash berulang pun unit harus terus dicoba
+# (StartLimitIntervalSec=0 mematikan rate limit start default systemd).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -30,7 +30,7 @@ WorkingDirectory=%h/.local/share/bd-addon
 EnvironmentFile=%h/.config/bd-addon/env
 
 Restart=always
-RestartSec=3
+RestartSec=2
 # Aplikasi melakukan graceful shutdown 15 s (stream aktif didrain lebih dulu),
 # jadi beri ruang sebelum SIGKILL.
 TimeoutStopSec=20

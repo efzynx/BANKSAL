@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -22,8 +23,12 @@ import (
 	"github.com/efzynx/bd-addon/web"
 )
 
-// Version adalah versi build yang dilaporkan /healthz dan pill header.
-const Version = "1.0.0"
+// Version adalah versi build yang dilaporkan /healthz, pill header, dan
+// manifest addon. Nilai default "dev" untuk build lokal tanpa ldflags; build
+// rilis meng-override lewat
+// -ldflags "-X github.com/efzynx/bd-addon/internal/console.Version=$(git describe --tags --always)".
+// Satu-satunya sumber versi aplikasi (audit §4.3).
+var Version = "dev"
 
 // pingTimeout membatasi lama db.Ping di /healthz dan saat render.
 const pingTimeout = 2 * time.Second
@@ -42,16 +47,23 @@ type healthFail struct {
 
 // server memegang template, aset, sesi, dan dependensi data konsol.
 type server struct {
-	db       *sql.DB
-	cfg      *config.Config
-	lim      *limits.Limits
+	db  *sql.DB
+	cfg *config.Config
+	lim *limits.Limits
+	// trusted adalah TRUSTED_PROXIES yang sudah diparse; definisi IP klien
+	// dipakai bersama listener addon lewat internal/httpx (audit §3.3/§3.6).
+	trusted []*net.IPNet
+	// ipSalt dibaca sekali saat konstruksi; salt konstan selama proses hidup,
+	// jadi tidak ada SELECT per request (audit §5.3).
+	ipSalt   string
 	sess     *auth.Manager
 	keys     *auth.WindowLimiter
 	login    *auth.LoginLimiter
+	status   *auth.WindowLimiter
 	adminPHC string
 	pages    map[string]*template.Template
 	partials *template.Template
-	static   http.Handler
+	assets   map[string]*staticAsset
 	now      func() time.Time
 	// startAt dipakai footer untuk menampilkan umur proses ("3j 12m").
 	startAt time.Time
@@ -104,13 +116,15 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		db:       db,
 		cfg:      cfg,
 		lim:      opts.Limits,
+		trusted:  cfg.TrustedNets,
 		sess:     sess,
 		keys:     auth.NewWindowLimiter(),
 		login:    auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		status:   auth.NewWindowLimiter(),
 		adminPHC: phc,
 		pages:    loadPages(),
 		partials: loadPartials(),
-		static:   http.FileServerFS(sub),
+		assets:   loadStaticAssets(sub, time.Now()),
 		now:      time.Now,
 		startAt:  time.Now(),
 	}
@@ -119,6 +133,15 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		sess.SetClock(opts.Now)
 		s.keys.SetClock(opts.Now)
 		s.login.SetClock(opts.Now)
+		s.status.SetClock(opts.Now)
+	}
+	// Salt HMAC IP konstan; satu SELECT saat boot, bukan per request (§5.3).
+	if db != nil {
+		if salt, err := store.IPSalt(db); err == nil {
+			s.ipSalt = salt
+		} else {
+			slog.Warn("console: ip_salt tidak terbaca", "err", err.Error())
+		}
 	}
 	// Halaman 403 memakai komponen "Akses ditolak" milik desain, bukan teks
 	// polos, supaya penolakan tetap terbaca sebagai bagian konsol.
@@ -130,7 +153,11 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 
 	// ---- publik ----------------------------------------------------------
 	mux.HandleFunc("GET /{$}", s.handlePortal)
-	mux.Handle("POST /", s.publicPOST(s.handlePortalPost))
+	// Form portal di markup Fase 4 menunjuk action="/" untuk buat maupun cabut,
+	// jadi path ini tetap ada — tetapi sebagai pola {$} yang hanya cocok dengan
+	// "/" persis. Pola lama "POST /" menelan setiap path dan membuat Semua path
+	// tak dikenal dijawab 405 (audit §3.7).
+	mux.Handle("POST /{$}", s.publicPOST(s.handlePortalPost))
 	mux.Handle("POST /buat", s.publicPOST(s.handleCreate))
 	mux.Handle("POST /cek", s.publicPOST(s.handleCheck))
 	mux.Handle("POST /hapus", s.publicPOST(s.handleRevoke))
@@ -166,6 +193,12 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("GET /static/", s.handleStatic())
 	mux.Handle("GET /partials/dialog/{name}", s.adminOnly(s.handleDialog))
+
+	// ---- fallback --------------------------------------------------------
+	// Pola tanpa method ini menangkap setiap path/method yang tidak punya
+	// route di atas, lalu menjawab 404 (bukan 405 dari ServeMux). Pola
+	// ber-method di atas selalu lebih spesifik, jadi tidak ada route tertutup.
+	mux.HandleFunc("/{path...}", s.handleNotFound)
 
 	return securityHeaders(mux)
 }
@@ -206,7 +239,7 @@ func (s *server) publicPOST(h http.HandlerFunc) http.Handler {
 	})
 }
 
-// ---- health & static ----------------------------------------------------
+// ---- health -------------------------------------------------------------
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), pingTimeout)
@@ -219,19 +252,7 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStatic menyajikan aset embed dengan cache header: font immutable,
-// sisanya sejam (nama file tidak ber-hash).
-func (s *server) handleStatic() http.Handler {
-	files := http.StripPrefix("/static/", s.static)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/static/fonts/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "public, max-age=3600")
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		files.ServeHTTP(w, r)
-	})
-}
+// sisanya sejam (nama file tidak ber-hash). Implementasi di static.go.
 
 // ---- render helpers -----------------------------------------------------
 
@@ -356,6 +377,11 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// errorBody adalah badan JSON standar untuk kegagalan path/permintaan.
+type errorBody struct {
+	Error string `json:"error"`
 }
 
 // writeJSON menulis body JSON tanpa cache.

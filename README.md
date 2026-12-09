@@ -13,9 +13,10 @@ Tiga hal yang menentukan perilakunya:
 - **Password Key** dipilih pembuat key di portal dan wajib untuk mencabut. Key
   yang dibuat admin tidak punya Password Key — pencabutan lewat tabel admin.
 
-Status: fase 0–8 selesai, `go build`/`vet` bersih, 105 fungsi test hijau.
-Batasan yang masih terbuka ada di [§9](#9-status--batasan) — baca sebelum
-mengekspos portal ke internet.
+Status: fase 0–8 selesai, `go build`/`vet`/`gofmt` bersih, 154 fungsi test hijau,
+termasuk `go test -race ./...`. CI (`.github/workflows/ci.yml`) menjalankan
+perintah yang sama. Batasan yang masih terbuka ada di
+[§9](#9-status--batasan) — baca sebelum mengekspos portal ke internet.
 
 ---
 
@@ -28,7 +29,30 @@ mengekspos portal ke internet.
 | SQLite / Node / npm / Python | **tidak perlu** |
 | systemd (opsional) | untuk menjalankan sebagai service |
 
-## 2. Menjalankan (dev)
+## 2. Menjalankan
+
+### Cara tercepat — satu perintah (24/7, auto-restart)
+
+```bash
+git clone <repo> ~/Project/bd-addon && cd ~/Project/bd-addon
+./run.sh start
+# buka http://localhost:8080/  (portal) — admin: http://localhost:8080/masuk
+```
+
+`./run.sh start` membangun biner, memasang unit `systemd --user` bernama
+`bd-addon`, menyalakan linger, dan menjalankannya sekarang juga: crash
+dihidupkan ulang otomatis (`Restart=always`, jeda 2 detik), reboot pun ikut
+(`WantedBy=default.target` + `loginctl enable-linger`). Perintah lain:
+`./run.sh status`, `./run.sh logs`, `./run.sh restart`, `./run.sh stop`,
+`./run.sh doctor`, `./run.sh uninstall`.
+
+> **Peringatan:** `BD_ADMIN_PASSWORD` **dibuat acak** oleh `run.sh` (24
+> heksadesimal) dan disimpan di `~/.config/bd-addon/env` (0600) — skrip tidak
+> pernah mencetaknya. Lihat atau ganti nilainya di berkas itu, lalu
+> `./run.sh restart`. Tanpa systemd? `./run.sh --foreground` menjalankan loop
+> auto-restart di latar depan. Detail: `docs/DEPLOY.md` §0.
+
+### Dev manual
 
 ```bash
 cd ~/Project/bd-addon
@@ -124,7 +148,9 @@ Contoh nyata:
 ```bash
 KEY=<api-key-dari-portal>          # contoh: bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx
 curl -s "http://localhost:8081/$KEY/manifest.json" | head -c 120
-# {"id":"…","name":"BD Addon (Monochrome)","version":"2.0.0","allowDownloads":0,…}
+# {"id":"…","name":"BD Addon (Monochrome)","version":"dev","allowDownloads":0,…}
+# "version" = console.Version: "dev" pada build lokal, pkgver/git describe pada
+# build rilis (audit §4.3).
 curl -s "http://localhost:8081/$KEY/healthz" | jq '{day: .daily.day, used: .daily.used_bytes}'
 ```
 
@@ -175,13 +201,21 @@ angka "GB" di sini adalah **GiB** (`20 × 1024³ = 21474836480` byte).
 ## 6. Build & test
 
 ```bash
-# binary statis, ±15 MB
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/bd-addon ./cmd/bd-addon
+# binary statis, ±15 MB (15 696 032 byte dengan -s -w)
+# versi ditanamkan lewat -ldflags; tanpa itu healthz/manifest menjawab "dev"
+VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$VERSION" \
+  -o bin/bd-addon ./cmd/bd-addon
 
 go vet ./...
-go test ./...                      # 105 test, ±50 detik
-go test -race ./internal/limits    # jalur kuota harus bersih di bawah -race
+gofmt -l .                         # harus kosong
+go test ./...                      # 154 fungsi test, ±70 detik
+go test -race ./...                # wajib hijau (dipakai CI)
 ```
+
+Build lokal tanpa `-ldflags` tetap sah dan melaporkan versi `dev`; build rilis
+(PKGBUILD, `run.sh`) menyuntik versi yang sama dengan `pkgver`.
 
 Hasil build bisa dicoba langsung: `./bin/bd-addon` (butuh env seperti §2).
 
@@ -265,9 +299,11 @@ ditutup; dicatat tetap di sini supaya jejak auditnya tidak hilang):
    di HTML + cookie → POST 200 (kredensial tampil sekali) atau 303 ke `/admin`.
    Jalur admin tidak berubah: `POST /admin/*` tetap `RequireSession` +
    `RequireCSRF` → `403` tanpa token sesi.
-3. **QA visual admin** (ringkasan, API key, pengaturan) belum dibandingkan
-   pixel-per-pixel dengan desain; struktur HTML-nya sudah cocok (tabel 5 kolom,
-   subnav, empty state, nilai pengaturan 30/120/60/20/3/5).
+3. **QA visual admin — sudah dilakukan.** `docs/AUDIT-ADMIN.md` memuat 6
+   screenshot (1440 dan 390) untuk Ringkasan, API Key, dan Pengaturan, lengkap
+   dengan temuan yang sudah diperbaiki di commit `226ec9f`. Halaman admin juga
+   berfungsi tanpa JavaScript: `<noscript>` menyediakan form Tambah penuh,
+   `?dialog=` + `partials/fallback.html` menutup alur Edit/Hapus.
 
 Catatan yang bukan bug, supaya tidak dikejar:
 
@@ -310,3 +346,14 @@ jangan dikarang ulang saat mengubah handler.
 Proyek privat. Tidak ada akun pengguna, email, atau identitas: key adalah tiket
 tanpa nama, dan IP disimpan sebagai hash (`sha256(salt + ip)`), bukan alamat
 mentah.
+
+## 13. Lisensi
+
+BD Addon dilisensikan di bawah **GNU General Public License versi 3**
+(`GPL-3.0-only`). Teks lengkap ada di `LICENSE`; pemegang hak cipta
+Ahmad Fauzan Adiman, 2026. Karena tidak ada klausa "or later" pada notice,
+lisensinya versi 3 saja, bukan "3 atau lebih baru".
+
+`packaging/PKGBUILD` memakai `license=('GPL-3.0-only')`. Tiga font di
+`web/static/fonts/` berlisensi SIL OFL dan lisensinya disertakan terpisah
+(`web/static/fonts/LICENSE.md`); berkas font itu tetap di bawah OFL, bukan GPL.

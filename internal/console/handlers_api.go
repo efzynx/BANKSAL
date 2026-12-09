@@ -4,11 +4,17 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/efzynx/bd-addon/internal/store"
 )
+
+// statusRatePerMin membatasi probe /api/status per IP per menit (audit §3.9).
+// Endpoint ini publik dan tanpa auth; key 34 karakter base32 membuat brute-force
+// tidak realistis, tapi permukaannya tidak perlu dibiarkan terbuka tanpa batas.
+const statusRatePerMin = 10
 
 // statusInvalid adalah bentuk JSON untuk key yang tidak dikenal. Status HTTP-nya
 // tetap 200: addon memanggil endpoint ini untuk menggambar status, bukan untuk
@@ -37,6 +43,18 @@ type statusOK struct {
 // Angka per IP dibaca dari usage_ip hari ini, budget dari usage global DB
 // (catatan resmi yang sudah di-flush, §7).
 func (s *server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
+	// Batas 10 permintaan/menit/IP. Percobaan ke-11 dijawab 429 + Retry-After
+	// (detik), bukan 200 — pembatas ini sengaja di depan pembacaan DB.
+	if ok, wait := s.status.Allow("status:"+s.clientIP(r), statusRatePerMin, time.Minute); !ok {
+		if secs := int(math.Ceil(wait.Seconds())); secs > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+		} else {
+			w.Header().Set("Retry-After", "60")
+		}
+		writeJSON(w, http.StatusTooManyRequests, statusInvalid{Valid: false, Status: "rate-limit"})
+		return
+	}
+
 	now := s.now()
 	day := wibDay(now)
 	key := strings.TrimSpace(r.URL.Query().Get("key"))

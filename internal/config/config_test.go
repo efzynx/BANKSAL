@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -97,4 +98,63 @@ func TestEnvExampleIsBootable(t *testing.T) {
 			t.Errorf("%s kosong setelah komentar dibuang", k)
 		}
 	}
+}
+
+// TRUSTED_PROXIES: CIDR/IP tunggal diparse saat boot; entri salah menghentikan
+// boot dengan pesan yang menyebut entrinya (audit §3.3).
+func TestTrustedProxies(t *testing.T) {
+	base := map[string]string{
+		"BD_ADMIN_PASSWORD": "rahasia-operator",
+		"PORTAL_ADDR":       ":8080",
+		"ADDON_ADDR":        ":8081",
+		"TRUSTED_PROXIES":   "127.0.0.1/32, ::1/128 ,203.0.113.7",
+	}
+	lookup := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		}
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		cfg, err := load(lookup(base))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if len(cfg.TrustedProxies) != 3 {
+			t.Fatalf("TrustedProxies = %v, mau 3 entri", cfg.TrustedProxies)
+		}
+		if len(cfg.TrustedNets) != 3 {
+			t.Fatalf("TrustedNets = %v, mau 3 jaringan", cfg.TrustedNets)
+		}
+	})
+
+	t.Run("kosong berarti tidak mempercayai header apa pun", func(t *testing.T) {
+		cfg, err := load(lookup(map[string]string{
+			"BD_ADMIN_PASSWORD": "rahasia-operator",
+			"PORTAL_ADDR":       ":8080",
+			"ADDON_ADDR":        ":8081",
+		}))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if len(cfg.TrustedProxies) != 0 || len(cfg.TrustedNets) != 0 {
+			t.Fatalf("kosong → %v / %v, mau nil", cfg.TrustedProxies, cfg.TrustedNets)
+		}
+	})
+
+	t.Run("entri salah gagal boot", func(t *testing.T) {
+		bad := map[string]string{}
+		for k, v := range base {
+			bad[k] = v
+		}
+		bad["TRUSTED_PROXIES"] = "127.0.0.1/32,tidak-ip"
+		_, err := load(lookup(bad))
+		if err == nil {
+			t.Fatal("TRUSTED_PROXIES salah seharusnya menolak boot")
+		}
+		if !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), "tidak-ip") {
+			t.Fatalf("error tidak menyebut entri salah: %v", err)
+		}
+	})
 }

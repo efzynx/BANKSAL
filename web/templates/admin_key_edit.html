@@ -53,7 +53,7 @@
         <div class="field">
           <label class="field__label" for="fallback-hari">Masa berlaku</label>
           <div class="number-box">
-            <input id="fallback-hari" name="hari" type="number" min="1" max="{{.KeyEdit.Limits.Days}}" inputmode="numeric" value="{{.KeyEdit.Row.DaysLeft}}">
+            <input id="fallback-hari" name="hari" type="number" min="1" max="{{.KeyEdit.Limits.Days}}" inputmode="numeric" value="{{.KeyEdit.Row.DaysTotal}}">
             <span class="number-box__unit">hari</span>
           </div>
         </div>
@@ -77,7 +77,7 @@
         <div class="field">
           <label class="field__label" for="fallback-data">Batas data harian</label>
           <div class="number-box">
-            <input id="fallback-data" name="daily_mb" type="number" min="0" inputmode="numeric" value="{{with .KeyEdit.Row.DailyMB}}{{.}}{{end}}">
+            <input id="fallback-data" name="daily_gb" type="number" min="0" step="any" inputmode="decimal" value="{{.KeyEdit.Row.DailyGB}}">
             <span class="number-box__unit">GB/hari</span>
           </div>
         </div>

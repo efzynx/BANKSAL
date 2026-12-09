@@ -10,6 +10,57 @@ Semua perintah di bawah sudah dijalankan pada Arch Linux, systemd 262, Go 1.27.
 
 ---
 
+## 0. Cara tercepat (satu perintah)
+
+Dari root repo, satu perintah membangun, memasang, dan menjalankan layanan yang
+hidup terus (auto-restart saat crash, dan saat reboot berkat `enable-linger`):
+
+```bash
+./run.sh start
+```
+
+Perintah itu melakukan, berurutan dan idempoten:
+
+1. `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` → `bin/bd-addon`, lalu
+   disalin ke `~/.local/bin/bd-addon`. Skrip menyuntik
+   `-X ...internal/console.Version=<pkgver PKGBUILD>` supaya healthz melaporkan
+   versi yang sama dengan paket (`dev` bila PKGBUILD tidak terbaca).
+2. Memasang `~/.config/systemd/user/bd-addon.service` dari `packaging/` +
+   `systemctl --user daemon-reload`.
+3. Membuat `~/.config/bd-addon/env` (0600) dari `.env.example` bila belum ada:
+   **`BD_ADMIN_PASSWORD` diisi acak 24 heksadesimal** (nilainya tidak pernah
+   dicetak skrip), `PORTAL_ADDR=:8080`, `ADDON_ADDR=:8081`, dan
+   `BD_DB_PATH`/`BD_CACHE_DIR` absolut di `~/.local/share/bd-addon/`.
+4. `loginctl enable-linger` bila belum aktif, lalu
+   `systemctl --user enable --now bd-addon`.
+5. Menunggu `GET /healthz` menjawab 200 (maks 30 detik), lalu mencetak URL
+   portal, URL addon, path env, dan cara melihat log.
+
+Perintah lain:
+
+```bash
+./run.sh status     # status unit + MainPID + /healthz
+./run.sh logs       # journalctl --user -u bd-addon -f
+./run.sh restart    # setelah ganti biner atau mengubah env
+./run.sh stop
+./run.sh doctor     # cek go, curl, systemd, linger, port, izin env
+./run.sh uninstall  # stop + disable + hapus unit; data TIDAK dihapus
+```
+
+Kata sandi admin dibuat acak. Lihat nilainya (dan ganti bila mau) di
+`~/.config/bd-addon/env`, lalu `./run.sh restart`:
+
+```bash
+grep ^BD_ADMIN_PASSWORD= "$HOME/.config/bd-addon/env"
+```
+
+Mesin tanpa systemd user: `./run.sh --foreground` (alias `dev`) menjalankan
+biner di latar depan dengan loop auto-restart (jeda 2 detik, PID di
+`~/.local/share/bd-addon/run.pid`, log ke `~/.local/share/bd-addon/run.log`).
+`start` otomatis jatuh ke mode ini bila systemd user tidak tersedia.
+
+---
+
 ## 1. Ringkasan tata letak
 
 | Hal | Nilai |
@@ -21,6 +72,8 @@ Semua perintah di bawah sudah dijalankan pada Arch Linux, systemd 262, Go 1.27.
 | Cache media | `~/.local/share/bd-addon/.cache` (atau `~/.cache/bd-addon`) |
 | Secret signed URL | `~/.local/share/bd-addon/.media-secret` (0600) |
 | Unit | `~/.config/systemd/user/bd-addon.service` |
+| PID mode latar depan | `~/.local/share/bd-addon/run.pid` |
+| Log mode latar depan | `~/.local/share/bd-addon/run.log` |
 | Listener konsol/admin | `:8080` (`PORTAL_ADDR`) |
 | Listener addon | `:8081` (`ADDON_ADDR`) |
 
@@ -54,8 +107,11 @@ curl -sS https://tracks.monochrome.st/ -o /dev/null -w '%{http_code}\n'  # upstr
 ## 3. Build dan pasang binary (manual)
 
 ```bash
-# dari root repo
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bd-addon ./cmd/bd-addon
+# dari root repo — versi ditanamkan lewat -ldflags (tanpa ini healthz = "dev")
+VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$VERSION" \
+  -o bd-addon ./cmd/bd-addon
 
 install -Dm755 bd-addon "$HOME/.local/bin/bd-addon"
 
@@ -81,7 +137,9 @@ Uji cepat tanpa systemd (http lokal):
 cd "$HOME/.local/share/bd-addon"
 BD_ADMIN_PASSWORD='ganti-ini' BD_INSECURE=1 "$HOME/.local/bin/bd-addon" &
 curl -sS http://127.0.0.1:8080/healthz
-# {"ok":true,"version":"0.1.0","db":"ok","day":"2026-12-09"}
+# {"ok":true,"version":"1.0.0","db":"ok","day":"2026-12-09"}
+# "version" = nilai -X internal/console.Version (PKGBUILD: pkgver); build
+# lokal tanpa ldflags menjawab "dev".
 kill %1
 ```
 
@@ -136,6 +194,12 @@ BD_ADMIN_PASSWORD=ganti-dengan-kata-sandi-panjang
 # 0 = cookie sesi pakai Secure. Set 1 HANYA untuk http lokal (dev/LAN polos):
 # dengan https, BD_INSECURE=1 membuat login tidak bisa dipertahankan browser.
 BD_INSECURE=0
+# Proxy tepercaya, dipisah koma (CIDR atau IP tunggal). Isi HANYA alamat proxy
+# (Caddy/Tailscale di host ini = loopback). Di luar daftar, header
+# CF-Connecting-IP / X-Forwarded-For diabaikan total. Kosong = tidak percaya
+# header apa pun (default aman untuk instance telanjang). Lihat §8.2.
+# TRUSTED_PROXIES=127.0.0.1/32,::1/128
+TRUSTED_PROXIES=
 # Kosong = pakai .media-secret di direktori kerja (dibuat 0600 bila tidak ada).
 # Mengisi nilai baru = semua signed URL lama tidak valid.
 BD_MEDIA_SECRET=
@@ -191,6 +255,11 @@ sebagai `~/.local/share/bd-addon/.env` (dibaca dari direktori kerja, bukan dari
 lokasi binary). Pilih salah satu: `.env` untuk uji manual, berkas env systemd
 untuk operasi normal — jangan keduanya sekaligus.
 
+Berkas env yang dibuat `./run.sh start` memakai `BD_INSECURE=1` karena layanan
+diakses lewat `http://` di mesin ini (localhost/LAN). Kalau nanti dipasang di
+belakang HTTPS (Caddy/Tailscale), ubah menjadi `BD_INSECURE=0` lalu
+`./run.sh restart` — dengan `1`, cookie sesi kehilangan flag `Secure`.
+
 Setelah mengubah berkas env: `systemctl --user restart bd-addon` (nilai dibaca
 saat proses start; `daemon-reload` tidak cukup).
 
@@ -205,7 +274,8 @@ Unit ada di repo: `packaging/bd-addon.service`. Isinya ringkas:
 | `ExecStart` | `%h/.local/bin/bd-addon` | instalasi manual; paket memakai drop-in (§7) |
 | `WorkingDirectory` | `%h/.local/share/bd-addon` | data tidak di source tree |
 | `EnvironmentFile` | `%h/.config/bd-addon/env` | rahasia di luar repo |
-| `Restart` / `RestartSec` | `always` / `3` | crash loop terkendali |
+| `Restart` / `RestartSec` | `always` / `2` | crash loop terkendali |
+| `StartLimitIntervalSec` | `0` | tidak pernah menyerah setelah crash berulang |
 | `TimeoutStopSec` | `20` | app drain 15 s (stream aktif diselesaikan) |
 | `ProtectSystem`/`ProtectHome` | `strict` / `read-only` | hanya direktori data yang bisa ditulis |
 | `ReadWritePaths` | `%h/.local/share/bd-addon`, `-%h/.cache/bd-addon` | awalan `-` = opsional |
@@ -224,6 +294,11 @@ curl -sS http://127.0.0.1:8080/healthz
 journalctl --user -u bd-addon -f         # log JSON realtime
 journalctl --user -u bd-addon -n 100 --no-pager
 ```
+
+Cara tercepat tetap `./run.sh start` (§0): perintah itu yang melakukan ketiga
+langkah di atas sekaligus, plus membuat direktori data dan berkas env, plus
+menyalakan `loginctl enable-linger` bila belum aktif. Langkah manual di atas
+berguna bila ingin memasang sendiri tanpa skrip.
 
 Hidup tanpa sesi login (mis. server yang hanya diakses lewat SSH/Tailscale):
 
@@ -267,11 +342,11 @@ cp packaging/PKGBUILD packaging/bd-addon.service packaging/10-execstart.conf /tm
 tar --exclude=./.git --exclude=./bin --exclude=./data --exclude=./.cache \
     --exclude=./design --exclude='./*.db' --exclude=./.env --exclude=./.media-secret \
     --exclude='*.pkg.tar.*' \
-    --transform 's,^\.,bd-addon-0.1.0,' -czf /tmp/pkgbuild-bd/bd-addon-0.1.0.tar.gz .
+    --transform 's,^\.,bd-addon-1.0.0,' -czf /tmp/pkgbuild-bd/bd-addon-1.0.0.tar.gz .
 
 cd /tmp/pkgbuild-bd
 makepkg -f --nodeps
-bsdtar -tf bd-addon-0.1.0-1-x86_64.pkg.tar.zst
+bsdtar -tf bd-addon-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
 Isi paket yang diharapkan:
@@ -289,7 +364,7 @@ sungguhan ganti dengan `sha256sum` arsip yang diunggah.
 ### Memakai paket
 
 ```bash
-sudo pacman -U bd-addon-0.1.0-1-x86_64.pkg.tar.zst   # (tidak dijalankan di fase ini)
+sudo pacman -U bd-addon-1.0.0-1-x86_64.pkg.tar.zst   # (tidak dijalankan di fase ini)
 mkdir -p "$HOME/.local/share/bd-addon/data" "$HOME/.config/bd-addon"
 install -m600 /dev/null "$HOME/.config/bd-addon/env"   # lalu isi (§5)
 systemctl --user daemon-reload
@@ -382,7 +457,23 @@ PORTAL_ADDR=127.0.0.1:8080
 ADDON_ADDR=127.0.0.1:8081
 BD_INSECURE=0
 BD_PUBLIC_BASE_URL=https://addon.example.com
+# Caddy berjalan di host yang sama: hanya loopback yang boleh mengirim
+# CF-Connecting-IP / X-Forwarded-For. Kosong = header proxy tidak dipercaya.
+TRUSTED_PROXIES=127.0.0.1/32,::1/128
 ```
+
+`TRUSTED_PROXIES` adalah daftar CIDR (atau IP tunggal), dipisah koma, dari
+**alamat proxy itu sendiri** — bukan alamat klien. Bila `RemoteAddr` request
+tidak ada di daftar, `CF-Connecting-IP` dan `X-Forwarded-For` diabaikan
+sepenuhnya, jadi klien tidak bisa memalsukan IP-nya sendiri. Divalidasi saat
+boot: entri salah menghentikan proses dengan pesan yang menyebut entrinya.
+
+**Jangan** mengisi rentang publik, rentang LAN klien, atau `0.0.0.0/0` di sini.
+Begitu rentangnya terlalu lebar, siapa pun di dalamnya bisa mengirim
+`X-Forwarded-For` sendiri dan melewati kuota per-IP, jeda login, serta batas
+`/api/status` (audit §3.3). Kalau Caddy ada di host lain, isi alamat host itu
+persis (`/32` atau `/128`), dan batasi juga di firewall supaya hanya ia yang bisa
+menghubungi 8080/8081.
 
 Peringatan:
 
@@ -394,8 +485,9 @@ Peringatan:
   `BD_PUBLIC_BASE_URL` eksplisit menghilangkan ketergantungan itu.
 - Jangan `reverse_proxy` ke `0.0.0.0:` dan jangan buka firewall 8080/8081 ke
   publik. Cukup 443/80 milik Caddy.
-- Kalau Caddy berada di host lain, `TrustedProxy`/ACL perlu diatur supaya header
-  `X-Forwarded-*` tidak bisa dipalsukan.
+- Kalau Caddy berada di host lain, isi `TRUSTED_PROXIES` dengan alamat host itu
+  (`/32` atau `/128`) dan batasi firewall, supaya header `X-Forwarded-*` tidak
+  bisa dipalsukan.
 
 ---
 
@@ -491,7 +583,9 @@ saat backup, dan signed URL yang dibuat dengan `.media-secret` lama tetap sah.
 ```bash
 # 1. backup dulu (data/)
 # 2. ganti binary
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/bd-addon ./cmd/bd-addon
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$(git describe --tags --always 2>/dev/null || echo dev)" \
+  -o /tmp/bd-addon ./cmd/bd-addon
 systemctl --user stop bd-addon
 install -Dm755 /tmp/bd-addon "$HOME/.local/bin/bd-addon"
 systemctl --user start bd-addon
@@ -580,6 +674,23 @@ Lihat §7 untuk drop-in.
 
 **`status=1/FAILURE` + log `config tidak valid`** — env kurang/ salah;
 `BD_ADMIN_PASSWORD` wajib tidak kosong.
+
+**Unit restart terus-menerus** — perilaku yang diharapkan setelah crash adalah
+dicoba ulang terus (`Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0`),
+jadi restart berulang berarti penyebabnya persisten:
+
+```bash
+./run.sh doctor                                  # port, env, izin, versi
+journalctl --user -u bd-addon -n 50 --no-pager   # cari "berhenti karena error"
+systemctl --user show -p NRestarts --value bd-addon
+```
+
+Penyebab paling sering: port 8080/8081 dipakai proses lain, atau
+`BD_ADMIN_PASSWORD` kosong di berkas env (lihat §5).
+
+**`./run.sh` bilang healthz belum 200 padahal unit aktif** — tunggu beberapa
+detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
+`./run.sh logs` dan lihat baris `berhenti karena error`.
 
 ---
 

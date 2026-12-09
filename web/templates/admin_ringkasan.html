@@ -48,4 +48,31 @@
     {{end}}
   </section>
 </div>
+
+<div class="grid-12">
+  <section class="card col-12" aria-labelledby="events-title">
+    <div class="card__head">
+      <div class="card__text">
+        <h2 class="t-title-lg" id="events-title">Aktivitas terakhir</h2>
+        <p class="t-body-md muted">50 event terakhir: pembuatan, perubahan, pencabutan, dan penghapusan key. Disimpan 90 hari.</p>
+      </div>
+      <span class="pill">{{len .Ringkasan.Events}} event</span>
+    </div>
+    {{if .Ringkasan.Events}}
+    <ul class="stack gap-12">
+      {{range .Ringkasan.Events}}
+      <li class="spread">
+        <div class="row gap-12">
+          {{template "badge" (badgeSmall .Kind .Tone)}}
+          <span class="t-body-md">{{.Detail}}</span>
+        </div>
+        <span class="t-label-sm muted nowrap">{{.At}} WIB</span>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    {{template "empty" (emptyState "Belum ada aktivitas" "Event muncul setelah key dibuat, diubah, atau dicabut." "inbox")}}
+    {{end}}
+  </section>
+</div>
 {{end}}

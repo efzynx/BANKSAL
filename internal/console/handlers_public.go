@@ -60,30 +60,22 @@ func (s *server) handlePortalPost(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleCreate menerbitkan key portal: rate limit per IP, validasi, simpan
-// (sha256 + argon2id), lalu render halaman yang sama dengan kredensial inline.
-// Kredensial harus tampil sekali, jadi jalur ini sengaja 200, bukan redirect.
+// handleCreate menerbitkan key portal: validasi bentuk, rate limit per IP,
+// simpan (sha256 + argon2id), lalu render halaman yang sama dengan kredensial
+// inline. Kredensial harus tampil sekali, jadi jalur ini sengaja 200, bukan
+// redirect.
+//
+// Urutannya disengaja (audit §3.5): percobaan yang gagal validasi tidak boleh
+// memakan jatah buat_key_per_jam — salah ketik password tidak boleh mengunci
+// pengguna sah selama satu jam. Jatah baru dicatat saat input sudah sah dan key
+// benar-benar akan dibuat.
 func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	settings := s.settings()
-	ip := clientIP(r)
-
-	// 1. Rate limit: sliding window buat_key_per_jam per IP (§7.5).
-	if ok, wait := s.keys.Allow("buat:"+ip, settings.BuatKeyPerJam, auth.KeyCreateWindow); !ok {
-		p := s.portalPage(r)
-		p.Flash = &Flash{
-			Kind: "warning",
-			Text: fmt.Sprintf("Batas %d key per jam tercapai. Coba lagi dalam %d menit.",
-				settings.BuatKeyPerJam, retryMinutesFromDur(wait)),
-		}
-		p.StatusCode = http.StatusTooManyRequests
-		s.render(w, r, "portal", p)
-		return
-	}
 
 	nama := formValue(r, "nama")
 	password := r.PostForm.Get("password")
 
-	// 2. Validasi bentuk input.
+	// 1. Validasi bentuk input.
 	if nama == "" {
 		s.renderFormError(w, r, "Nama addon wajib diisi.")
 		return
@@ -94,6 +86,19 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if utf8.RuneCountInString(password) < store.MinPasswordLen {
 		s.renderFormError(w, r, fmt.Sprintf("Password Key minimal %d karakter.", store.MinPasswordLen))
+		return
+	}
+
+	// 2. Rate limit: sliding window buat_key_per_jam per IP (§7.5).
+	if ok, wait := s.keys.Allow("buat:"+s.clientIP(r), settings.BuatKeyPerJam, auth.KeyCreateWindow); !ok {
+		p := s.portalPage(r)
+		p.Flash = &Flash{
+			Kind: "warning",
+			Text: fmt.Sprintf("Batas %d key per jam tercapai. Coba lagi dalam %d menit.",
+				settings.BuatKeyPerJam, retryMinutesFromDur(wait)),
+		}
+		p.StatusCode = http.StatusTooManyRequests
+		s.render(w, r, "portal", p)
 		return
 	}
 
@@ -109,16 +114,9 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Key portal terikat ke alamat pembuatnya (§7.3). store.CreateKey belum
-	// punya opsi ip_hash, jadi kolomnya diisi di sini — satu kolom, tanpa
-	// mengubah skema.
-	if hash := s.clientIPHash(r); hash != "" {
-		if _, err := s.db.Exec(`UPDATE keys SET ip_hash = ? WHERE id = ?`, hash, created.ID); err != nil {
-			s.portalFailure(w, r, fmt.Errorf("console: simpan ip_hash: %w", err))
-			return
-		}
-	}
-
+	// Key portal TIDAK diikat ke alamat pembuatnya: key adalah tiket, bukan
+	// identitas, dan spec §2 tidak mewajibkan binding (audit §3.6). Baris lama
+	// yang sudah punya ip_hash tetap ditegakkan lewat store.MatchesIP.
 	p := s.portalPage(r)
 	p.Portal.Issued = &IssuedVM{
 		Plain:     created.Plain,

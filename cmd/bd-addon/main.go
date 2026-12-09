@@ -27,10 +27,16 @@ import (
 const (
 	// readHeaderTimeout membatasi waktu baca header request.
 	readHeaderTimeout = 10 * time.Second
+	// readTimeout membatasi baca header + body request kecil (audit §4.8).
+	readTimeout = 15 * time.Second
+	// maxHeaderBytes membatasi ukuran header request (audit §4.8).
+	maxHeaderBytes = 1 << 20
 	// idleTimeout membatasi koneksi keep-alive yang menganggur.
 	idleTimeout = 120 * time.Second
 	// shutdownTimeout batas total Shutdown untuk kedua server.
 	shutdownTimeout = 15 * time.Second
+	// eventRetention adalah umur maksimum baris audit `events`.
+	eventRetention = 90 * 24 * time.Hour
 )
 
 func main() {
@@ -77,6 +83,14 @@ func run() (err error) {
 	}
 	logger.Info("store siap", "db_path", cfg.DBPath, "schema_version", store.SchemaVersion)
 
+	// Retensi audit: tabel events sekarang punya pembaca di Ringkasan, tapi
+	// tetap tidak boleh tumbuh selamanya (audit §4.5).
+	if n, err := store.PruneEvents(db, time.Now().Add(-eventRetention).Unix()); err != nil {
+		logger.Warn("prune events gagal", "error", err.Error())
+	} else if n > 0 {
+		logger.Info("events lama dipangkas", "rows", n, "retention", eventRetention.String())
+	}
+
 	// Satu objek limits dipakai listener konsol dan addon: dua objek berarti
 	// dua counter, dan angka di layar tidak akan cocok dengan penegakan limit.
 	settings, err := store.LoadSettings(db, cfg)
@@ -91,7 +105,7 @@ func run() (err error) {
 	defer cancelBase()
 
 	portalHandler := console.New(db, cfg, lim)
-	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{Limits: lim})
+	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{Limits: lim, Version: console.Version})
 	defer addonHandler.Close()
 
 	portalServer := newServer(cfg.PortalAddr, portalHandler, baseCtx)
@@ -135,8 +149,12 @@ func newServer(addr string, handler http.Handler, baseCtx context.Context) *http
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
-		IdleTimeout:       idleTimeout,
-		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ReadTimeout:       readTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		// WriteTimeout 0 eksplisit: /media melakukan streaming byte range panjang.
+		WriteTimeout: 0,
+		IdleTimeout:  idleTimeout,
+		BaseContext:  func(net.Listener) context.Context { return baseCtx },
 	}
 }
 

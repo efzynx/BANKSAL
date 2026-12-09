@@ -12,13 +12,18 @@
 # atau pakai URL + checksum tetap.
 
 pkgname=bd-addon
-pkgver=0.1.0
+# Satu-satunya sumber versi aplikasi adalah `var Version` di
+# `internal/console/server.go`. Default "dev" untuk build lokal; PKGBUILD
+# menanamkan nilai rilis lewat -ldflags -X, dan ./run.sh doctor memeriksa
+# keduanya supaya tidak bercabang (audit §4.3).
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="BitChord addon: proxy katalog + konsol admin dalam satu binary Go (tanpa Node)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/efzynx/bd-addon"
-# Belum ada berkas lisensi di repo; ganti dengan SPDX id bila lisensi dipilih.
-license=('custom')
+# Aplikasi dilisensikan GPL-3.0-only (lihat LICENSE di root repo). Font di
+# web/static/fonts/ berlisensi OFL dan lisensinya sudah disertakan terpisah.
+license=('GPL-3.0-only')
 # Seluruh dependensi sudah ditautkan statis (pure Go, SQLite via modernc).
 depends=()
 makedepends=('go')
@@ -33,7 +38,11 @@ build() {
   export GO111MODULE=on
   # Bangun di dalam $srcdir; modul diambil dari cache pengguna (GOFLAGS=-mod=mod
   # tidak dipakai supaya go.sum tetap dihormati dan build offline tetap jalan).
-  go build -trimpath -ldflags "-s -w" -o bd-addon ./cmd/bd-addon
+  # Versi rilis ditanamkan lewat -ldflags; tanpa ini biner lokal melaporkan
+  # "dev" (audit §4.3).
+  go build -trimpath \
+    -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$pkgver" \
+    -o bd-addon ./cmd/bd-addon
 }
 
 package() {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -718,8 +719,8 @@ func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
 	if row.Note != "Portal Key" {
 		t.Fatalf("note = %q", row.Note)
 	}
-	if row.IPHash == nil || *row.IPHash != h.ipHashFor("127.0.0.1") {
-		t.Fatalf("ip_hash = %v, mau hash IP peminta", row.IPHash)
+	if row.IPHash != nil {
+		t.Fatalf("ip_hash = %v, mau NULL: key portal tidak diikat ke IP pembuat (audit §3.6)", *row.IPHash)
 	}
 	if row.ExpiresAt-row.CreatedAt != 30*store.DaySeconds {
 		t.Fatalf("masa berlaku = %d detik, mau 30 hari", row.ExpiresAt-row.CreatedAt)
@@ -884,7 +885,7 @@ func TestAdminCreateAndCrud(t *testing.T) {
 	// Buat tanpa Password Key: password_hash harus NULL.
 	resp, body := h.post("/admin/key", url.Values{
 		"csrf": {csrf}, "nama": {"Admin Key"}, "daily_tracks": {"5"},
-		"daily_mb": {"2"}, "slots": {"1"}, "unlimited": {"0"},
+		"daily_gb": {"2"}, "slots": {"1"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat admin = %d (%s), mau 200", resp.StatusCode, firstLine(body))
@@ -919,7 +920,7 @@ func TestAdminCreateAndCrud(t *testing.T) {
 	// Ubah status → dicabut (lewat path yang dipakai dialog Edit).
 	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
 		"csrf": {csrf}, "nama": {"Admin Key"}, "status": {"dicabut"},
-		"hari": {"30"}, "slots": {"1"}, "daily_tracks": {"5"}, "daily_mb": {"2"},
+		"hari": {"30"}, "slots": {"1"}, "daily_tracks": {"5"}, "daily_gb": {"2"},
 		"unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
@@ -959,7 +960,7 @@ func TestAdminCreateAndCrud(t *testing.T) {
 	resp, _ = h.post("/admin/ubah", url.Values{
 		"csrf": {csrf}, "id": {itoa(id)}, "nama": {"Admin Key (ubah)"},
 		"status": {"aktif"}, "hari": {"10"}, "slots": {"0"},
-		"daily_tracks": {"0"}, "daily_mb": {"0"}, "unlimited": {"1"},
+		"daily_tracks": {"0"}, "daily_gb": {"0"}, "unlimited": {"1"},
 	}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("ubah kedua = %d, mau 303", resp.StatusCode)
@@ -992,6 +993,127 @@ func TestAdminCreateAndCrud(t *testing.T) {
 	}
 }
 
+// TestAdminEditRoundTrip menjamin nilai yang dirender form Edit bisa disimpan
+// balik apa adanya tanpa mengubah baris: hari = total durasi (bukan sisa) dan
+// daily_gb = GB desimal (bukan MB mentah). Inilah test yang seharusnya
+// menangkap audit §3.1 dan §3.2 sebelum 194 assertion lain meloloskannya.
+func TestAdminEditRoundTrip(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	resp, body := h.post("/admin/key", url.Values{
+		"csrf": {csrf}, "nama": {"Round Trip"}, "daily_tracks": {"5"},
+		"daily_gb": {"1.5"}, "slots": {"2"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d (%s)", resp.StatusCode, firstLine(body))
+	}
+	plain := plainKeyIn(t, body)
+	key, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	if key.DailyMB == nil || *key.DailyMB != 1536 {
+		t.Fatalf("daily_mb awal = %v, mau 1536 (1.5 GB)", key.DailyMB)
+	}
+
+	// Key yang sudah berjalan 20 hari: total 30, sisa 10. Form harus menampilkan
+	// 30 (total), bukan 10 (sisa).
+	created := key.CreatedAt - 20*store.DaySeconds
+	if _, err := h.db.Exec("UPDATE keys SET created_at=?, expires_at=? WHERE id=?",
+		created, created+30*store.DaySeconds, key.ID); err != nil {
+		t.Fatalf("UPDATE: %v", err)
+	}
+	key, err = store.FindByID(h.db, key.ID)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if got := daysLeftForTest(key.ExpiresAt); got != 10 {
+		t.Fatalf("prasyarat sisa hari = %d, mau 10", got)
+	}
+
+	resp, page := h.get("/admin/key/" + itoa(key.ID))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("halaman edit = %d", resp.StatusCode)
+	}
+	hari := inputValue(t, page, "hari")
+	gb := inputValue(t, page, "daily_gb")
+	tracks := inputValue(t, page, "daily_tracks")
+	slots := inputValue(t, page, "slots")
+	if hari != "30" {
+		t.Fatalf("form hari = %q, mau total 30 (bukan sisa 10)", hari)
+	}
+	if gb != "1.5" {
+		t.Fatalf("form daily_gb = %q, mau \"1.5\"", gb)
+	}
+
+	// Simpan balik persis nilai yang dirender.
+	resp, _ = h.post("/admin/ubah", url.Values{
+		"csrf": {csrf}, "id": {itoa(key.ID)}, "nama": {key.Note},
+		"status": {"aktif"}, "hari": {hari}, "slots": {slots},
+		"daily_tracks": {tracks}, "daily_gb": {gb}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("simpan balik = %d, mau 303", resp.StatusCode)
+	}
+	after, err := store.FindByID(h.db, key.ID)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if after.ExpiresAt != key.ExpiresAt {
+		t.Fatalf("expires_at berubah: %d → %d", key.ExpiresAt, after.ExpiresAt)
+	}
+	if after.DailyMB == nil || *after.DailyMB != 1536 {
+		t.Fatalf("daily_mb berubah: %v, mau 1536", after.DailyMB)
+	}
+	if after.DailyTracks == nil || *after.DailyTracks != 5 {
+		t.Fatalf("daily_tracks berubah: %v", after.DailyTracks)
+	}
+	if after.Slots == nil || *after.Slots != 2 {
+		t.Fatalf("slots berubah: %v", after.Slots)
+	}
+
+	// POST parsial hanya nama tidak boleh menghapus override (audit §3.4).
+	resp, _ = h.post("/admin/ubah", url.Values{
+		"csrf": {csrf}, "id": {itoa(key.ID)}, "nama": {"Ganti Nama"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("ubah parsial = %d, mau 303", resp.StatusCode)
+	}
+	after, err = store.FindByID(h.db, key.ID)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if after.Note != "Ganti Nama" || after.DailyMB == nil || after.DailyTracks == nil || after.Slots == nil {
+		t.Fatalf("POST parsial menghapus override: note=%q mb=%v tracks=%v slots=%v",
+			after.Note, after.DailyMB, after.DailyTracks, after.Slots)
+	}
+}
+
+// inputValue mengambil atribut value dari input/select bernama name.
+func inputValue(t *testing.T, page, name string) string {
+	t.Helper()
+	re := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `"[^>]*value="([^"]*)"`)
+	m := re.FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("input %q tidak ditemukan di halaman", name)
+	}
+	return m[1]
+}
+
+// daysLeftForTest adalah salinan sisa-hari untuk prasyarat test (paket console
+// menyimpan versi unexported-nya di view.go).
+func daysLeftForTest(expires int64) int {
+	if expires <= 0 {
+		return 0
+	}
+	d := time.Until(time.Unix(expires, 0))
+	if d <= 0 {
+		return 0
+	}
+	return int(math.Ceil(d.Hours() / 24))
+}
+
 // TestAdminUpdateRejectsOverLimit menjamin nilai di atas batas ditolak tanpa
 // mengubah baris. daily_mb ikut diperiksa karena dialog Edit Fase 4 mem-prefill
 // nilai MB ke field berlabel GB: tanpa batas ini, menyimpan ulang bisa
@@ -1002,7 +1124,7 @@ func TestAdminUpdateRejectsOverLimit(t *testing.T) {
 
 	resp, body := h.post("/admin/key", url.Values{
 		"csrf": {csrf}, "nama": {"Batas"}, "daily_tracks": {"5"},
-		"daily_mb": {"0"}, "slots": {"0"}, "unlimited": {"0"},
+		"daily_gb": {"0"}, "slots": {"0"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d", resp.StatusCode)
@@ -1017,7 +1139,7 @@ func TestAdminUpdateRejectsOverLimit(t *testing.T) {
 	// kuota_maks_per_key = 10 → 11 harus ditolak dan tidak mengubah apa pun.
 	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
 		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
-		"slots": {"0"}, "daily_tracks": {"11"}, "daily_mb": {"0"}, "unlimited": {"0"},
+		"slots": {"0"}, "daily_tracks": {"11"}, "daily_gb": {"0"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("ubah = %d, mau 303", resp.StatusCode)
@@ -1041,7 +1163,7 @@ func TestAdminUpdateRejectsOverLimit(t *testing.T) {
 	// ditolak, tidak ada yang berubah.
 	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
 		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
-		"slots": {"0"}, "daily_tracks": {"5"}, "daily_mb": {"2048"}, "unlimited": {"0"},
+		"slots": {"0"}, "daily_tracks": {"5"}, "daily_gb": {"2048"}, "unlimited": {"0"},
 	}, nil)
 	if loc := resp.Header.Get("Location"); loc != "/admin/key?flash=gagal" {
 		t.Fatalf("Location daily_mb = %q, mau /admin/key?flash=gagal", loc)
@@ -1057,7 +1179,7 @@ func TestAdminUpdateRejectsOverLimit(t *testing.T) {
 	// Nilai sah tetap tersimpan: 1 GB → 1024 MB.
 	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
 		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
-		"slots": {"0"}, "daily_tracks": {"5"}, "daily_mb": {"1"}, "unlimited": {"0"},
+		"slots": {"0"}, "daily_tracks": {"5"}, "daily_gb": {"1"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("ubah sah = %d, mau 303", resp.StatusCode)
@@ -1264,6 +1386,139 @@ func TestAPIStatus(t *testing.T) {
 	}
 }
 
+// TestAPIStatusRateLimited membuktikan /api/status tidak bisa diprobe tanpa
+// batas (audit §3.9): 10 permintaan pertama 200, percobaan ke-11 adalah 429
+// dengan Retry-After.
+func TestAPIStatusRateLimited(t *testing.T) {
+	h := newHarness(t)
+
+	for i := 1; i <= 10; i++ {
+		resp, body := h.get("/api/status?key=bd_live_asing")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("permintaan ke-%d = %d (%s), mau 200", i, resp.StatusCode, firstLine(body))
+		}
+	}
+
+	resp, body := h.get("/api/status?key=bd_live_asing")
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("permintaan ke-11 = %d (%s), mau 429", resp.StatusCode, firstLine(body))
+	}
+	if ra := resp.Header.Get("Retry-After"); ra == "" {
+		t.Fatal("429 tanpa Retry-After")
+	}
+	got := decodeJSON(t, body)
+	if got["valid"] != false || got["status"] != "rate-limit" {
+		t.Fatalf("body 429 = %v, mau valid:false status:rate-limit", got)
+	}
+}
+
+// TestCreateRateLimitCountsValidAttemptsOnly membuktikan audit §3.5: percobaan
+// yang gagal validasi tidak memakan jatah buat key. Lima password pendek harus
+// 400 semua, lalu satu POST sah harus menerbitkan key (bukan 429).
+func TestCreateRateLimitCountsValidAttemptsOnly(t *testing.T) {
+	h := newHarness(t) // KEY_CREATE_PER_HOUR seed = 5
+
+	for i := 1; i <= 5; i++ {
+		resp, body := h.postAnon("/buat", url.Values{"nama": {"Salah Ketik"}, "password": {"pendek"}}, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("percobaan tidak sah ke-%d = %d (%s), mau 400", i, resp.StatusCode, firstLine(body))
+		}
+	}
+	if n := h.keyCount(); n != 0 {
+		t.Fatalf("key terbit dari input tidak sah: %d baris", n)
+	}
+
+	resp, body := h.postAnon("/buat", url.Values{"nama": {"Sah"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST sah setelah 5 kegagalan = %d (%s), mau 200 (jatah tidak boleh termakan validasi)",
+			resp.StatusCode, firstLine(body))
+	}
+	plain := plainKeyIn(t, body)
+	if _, err := store.FindByKey(h.db, plain); err != nil {
+		t.Fatalf("key tidak tersimpan: %v", err)
+	}
+}
+
+// TestUnknownPathsAre404 membuktikan audit §3.7: path yang tidak punya route
+// dijawab 404 oleh konsol, bukan 405 dari ServeMux, dan path /api/ tetap JSON.
+func TestUnknownPathsAre404(t *testing.T) {
+	h := newHarness(t)
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/tidak-ada"},
+		{http.MethodHead, "/favicon.ico"},
+		{http.MethodGet, "/.well-known/x"},
+		{http.MethodPost, "/tidak-ada"},
+	}
+	for _, tc := range cases {
+		resp, body := h.do(tc.method, tc.path, nil, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s = %d (%s), mau 404", tc.method, tc.path, resp.StatusCode, firstLine(body))
+		}
+		if tc.method == http.MethodHead {
+			continue
+		}
+		if !strings.Contains(body, "Halaman tidak ditemukan") {
+			t.Fatalf("%s %s bukan halaman 404: %s", tc.method, tc.path, firstLine(body))
+		}
+	}
+
+	resp, body := h.get("/api/tidak-ada")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /api/tidak-ada = %d, mau 404", resp.StatusCode)
+	}
+	if got := decodeJSON(t, body); got["error"] != "not found" {
+		t.Fatalf("body 404 API = %v, mau JSON error:not found", got)
+	}
+}
+
+// TestPortalKeyWorksFromAnyIP membuktikan keputusan audit §3.6 di sisi addon:
+// key portal baru (tanpa ip_hash) sah dari dua alamat berbeda, sedangkan baris
+// lama yang punya ip_hash tetap 404 dari alamat lain.
+func TestPortalKeyWorksFromAnyIP(t *testing.T) {
+	h := newHarness(t)
+
+	resp, body := h.postAnon("/", url.Values{"nama": {"Multi IP"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d (%s), mau 200", resp.StatusCode, firstLine(body))
+	}
+	plain := plainKeyIn(t, body)
+	row, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+
+	manifest := func(ip string) int {
+		req := httptest.NewRequest(http.MethodGet, "/"+plain+"/manifest.json", nil)
+		req.RemoteAddr = ip + ":54321"
+		rec := httptest.NewRecorder()
+		h.addon.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, ip := range []string{"198.51.100.10", "203.0.113.20"} {
+		if code := manifest(ip); code != http.StatusOK {
+			t.Fatalf("manifest dari %s = %d, mau 200", ip, code)
+		}
+	}
+
+	// Baris lama ber-ip_hash tetap ditegakkan.
+	if _, err := h.db.Exec(`UPDATE keys SET ip_hash = ? WHERE id = ?`,
+		h.ipHashFor("198.51.100.10"), row.ID); err != nil {
+		t.Fatalf("UPDATE ip_hash: %v", err)
+	}
+	// Tulisan di luar API store: beri tahu cache supaya tidak menunggu TTL 5 s.
+	store.InvalidateKeys()
+	if code := manifest("198.51.100.10"); code != http.StatusOK {
+		t.Fatalf("manifest dari IP yang tercatat = %d, mau 200", code)
+	}
+	if code := manifest("203.0.113.20"); code != http.StatusNotFound {
+		t.Fatalf("manifest dari IP lain = %d, mau 404", code)
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	h := newHarness(t)
 	resp, body := h.get("/healthz")
@@ -1406,7 +1661,7 @@ func TestAdminKeyNoJSFallback(t *testing.T) {
 	// 2. Setelah ada key: form cabut + tautan konfirmasi hapus per baris.
 	resp, created := h.post("/admin/key", url.Values{
 		"csrf": {token}, "nama": {"Fallback NoJS"}, "daily_tracks": {"0"},
-		"daily_mb": {"0"}, "unlimited": {"0"},
+		"daily_gb": {"0"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat key = %d, mau 200", resp.StatusCode)
@@ -1484,7 +1739,7 @@ func TestAdminKeyNoJSFallback(t *testing.T) {
 	// pengganti kontrol segmented yang butuh JavaScript.
 	resp, created = h.post("/admin/key", url.Values{
 		"csrf": {token}, "nama": {"Fallback Edit"}, "daily_tracks": {"0"},
-		"daily_mb": {"0"}, "unlimited": {"0"},
+		"daily_gb": {"0"}, "unlimited": {"0"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat key kedua = %d, mau 200", resp.StatusCode)

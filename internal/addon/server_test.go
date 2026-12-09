@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/httpx"
 	"github.com/efzynx/bd-addon/internal/limits"
 	"github.com/efzynx/bd-addon/internal/store"
 )
@@ -47,7 +48,7 @@ type fakeCatalogue struct {
 	blockHits   int
 }
 
-func newFakeCatalogue(t *testing.T) *fakeCatalogue {
+func newFakeCatalogue(t testing.TB) *fakeCatalogue {
 	t.Helper()
 	f := &fakeCatalogue{data: fakeAudioBytes(testAudioSize), tracks: 20}
 	mux := http.NewServeMux()
@@ -219,7 +220,7 @@ type testEnv struct {
 }
 
 // newTestEnv merakit server dengan layout blok kecil supaya test cepat.
-func newTestEnv(t *testing.T, tweak ...func(*config.Config)) *testEnv {
+func newTestEnv(t testing.TB, tweak ...func(*config.Config)) *testEnv {
 	t.Helper()
 	cat := newFakeCatalogue(t)
 	dir := t.TempDir()
@@ -278,12 +279,12 @@ func newTestEnv(t *testing.T, tweak ...func(*config.Config)) *testEnv {
 }
 
 // do menjalankan satu request terhadap handler tanpa jaringan.
-func (e *testEnv) do(t *testing.T, method, path string) *httptest.ResponseRecorder {
+func (e *testEnv) do(t testing.TB, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	return e.doReq(t, httptest.NewRequest(method, path, nil))
 }
 
-func (e *testEnv) doReq(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+func (e *testEnv) doReq(t testing.TB, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	e.srv.ServeHTTP(rec, req)
@@ -321,6 +322,25 @@ func decodeStream(t *testing.T, rec *httptest.ResponseRecorder) streamDoc {
 	return doc
 }
 
+// TestManifestVersionFromDeps memastikan satu sumber versi: nilai yang dirakit
+// main (console.Version lewat -ldflags) muncul apa adanya di manifest.
+func TestManifestVersionFromDeps(t *testing.T) {
+	env := newTestEnv(t)
+	env.srv.version = "9.9.9-uji"
+
+	rec := env.do(t, http.MethodGet, "/"+env.key+"/manifest.json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manifest = %d, mau 200", rec.Code)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("manifest bukan JSON: %v", err)
+	}
+	if got := raw["version"]; got != "9.9.9-uji" {
+		t.Fatalf("version manifest = %v, mau 9.9.9-uji", got)
+	}
+}
+
 func TestManifestAuthModes(t *testing.T) {
 	for _, mode := range []string{"off", "log", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
@@ -346,7 +366,7 @@ func TestManifestAuthModes(t *testing.T) {
 				t.Fatalf("%s tidak boleh mengirim flag bitchordAuth, dapat %v", mode, raw["bitchordAuth"])
 			}
 
-			if raw["id"] != manifestID || raw["version"] != manifestVersion || raw["name"] != manifestName {
+			if raw["id"] != manifestID || raw["version"] != "dev" || raw["name"] != manifestName {
 				t.Fatalf("identitas manifest salah: %v", raw)
 			}
 			resources, _ := raw["resources"].([]any)
@@ -988,28 +1008,114 @@ func TestNotFoundForUnknownPath(t *testing.T) {
 	}
 }
 
-func TestClientIPPrecedence(t *testing.T) {
-	cases := []struct {
-		name   string
-		header map[string]string
-		remote string
-		want   string
-	}{
-		{name: "cf", header: map[string]string{"CF-Connecting-IP": "203.0.113.9", "X-Forwarded-For": "1.2.3.4"}, remote: "10.0.0.1:1", want: "203.0.113.9"},
-		{name: "xff pertama", header: map[string]string{"X-Forwarded-For": "198.51.100.7, 10.0.0.2"}, remote: "10.0.0.1:1", want: "198.51.100.7"},
-		{name: "remote tanpa port", header: map[string]string{}, remote: "192.0.2.5:5555", want: "192.0.2.5"},
+// TestClientIPTrustedProxyPolicy membuktikan aturan satu arah audit §3.3:
+// header proxy hanya dipercaya bila RemoteAddr ada di TRUSTED_PROXIES.
+// Daftar kosong = tidak ada header yang dipercaya, sehingga satu klien tidak
+// bisa memalsukan IP per request dan menghapus kuota per-IP.
+func TestClientIPTrustedProxyPolicy(t *testing.T) {
+	headers := map[string]string{
+		"CF-Connecting-IP": "203.0.113.9",
+		"X-Forwarded-For":  "198.51.100.7, 10.0.0.2",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.RemoteAddr = tc.remote
-			for k, v := range tc.header {
-				req.Header.Set(k, v)
-			}
-			if got := clientIP(req); got != tc.want {
-				t.Fatalf("clientIP = %q, mau %q", got, tc.want)
-			}
-		})
+
+	t.Run("tanpa TRUSTED_PROXIES header diabaikan", func(t *testing.T) {
+		env := newTestEnv(t)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "192.0.2.5:5555"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if got, want := env.srv.ipHash(req), store.HashIP(env.srv.ipSalt, "192.0.2.5"); got != want {
+			t.Fatalf("ipHash = %q, mau hash RemoteAddr 192.0.2.5 (header harus diabaikan)", got)
+		}
+	})
+
+	t.Run("RemoteAddr di luar daftar tetap diabaikan", func(t *testing.T) {
+		env := newTestEnv(t, trustedLoopback)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "192.0.2.5:5555"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if got, want := env.srv.ipHash(req), store.HashIP(env.srv.ipSalt, "192.0.2.5"); got != want {
+			t.Fatalf("ipHash = %q, mau hash RemoteAddr (proxy tak tepercaya tidak boleh menyuntik IP)", got)
+		}
+	})
+
+	t.Run("proxy tepercaya: CF menang, lalu XFF pertama", func(t *testing.T) {
+		env := newTestEnv(t, trustedLoopback)
+
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		if got, want := env.srv.ipHash(req), store.HashIP(env.srv.ipSalt, "203.0.113.9"); got != want {
+			t.Fatalf("ipHash = %q, mau hash CF-Connecting-IP", got)
+		}
+
+		req.Header.Del("CF-Connecting-IP")
+		if got, want := env.srv.ipHash(req), store.HashIP(env.srv.ipSalt, "198.51.100.7"); got != want {
+			t.Fatalf("ipHash = %q, mau hash XFF[0]", got)
+		}
+
+		req.Header.Del("X-Forwarded-For")
+		if got, want := env.srv.ipHash(req), store.HashIP(env.srv.ipSalt, "127.0.0.1"); got != want {
+			t.Fatalf("ipHash = %q, mau hash RemoteAddr saat tanpa header", got)
+		}
+	})
+}
+
+// trustedLoopback mengisi TRUSTED_PROXIES di config test seperti yang dilakukan
+// config.Load: daftar mentah + jaringan yang sudah diparse.
+func trustedLoopback(c *config.Config) {
+	nets, err := httpx.ParseTrustedProxies([]string{"127.0.0.1/32", "::1/128"})
+	if err != nil {
+		panic(err)
+	}
+	c.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+	c.TrustedNets = nets
+}
+
+// TestKeyIPBindingOnlyWhenSet membuktikan keputusan audit §3.6: key tanpa
+// ip_hash (semua key portal baru) sah dari alamat mana pun, sedangkan baris
+// lama yang memang punya ip_hash tetap ditegakkan persis seperti sebelumnya.
+func TestKeyIPBindingOnlyWhenSet(t *testing.T) {
+	env := newTestEnv(t)
+
+	manifest := func(ip string) int {
+		req := httptest.NewRequest(http.MethodGet, "/"+env.key+"/manifest.json", nil)
+		req.RemoteAddr = ip + ":4321"
+		return env.doReq(t, req).Code
+	}
+
+	for _, ip := range []string{"198.51.100.10", "203.0.113.20"} {
+		if code := manifest(ip); code != http.StatusOK {
+			t.Fatalf("key tanpa ip_hash dari %s = %d, mau 200", ip, code)
+		}
+	}
+
+	key, err := store.FindByKey(env.db, env.key)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	if key.IPHash != nil {
+		t.Fatalf("key baru punya ip_hash = %q, mau NULL", *key.IPHash)
+	}
+
+	// Baris lama dengan ip_hash (mis. dibuat sebelum keputusan §3.6) tetap
+	// hanya sah dari IP yang tercatat.
+	bound := store.HashIP(env.srv.ipSalt, "198.51.100.10")
+	if _, err := env.db.Exec(`UPDATE keys SET ip_hash = ? WHERE id = ?`, bound, key.ID); err != nil {
+		t.Fatalf("UPDATE ip_hash: %v", err)
+	}
+	// Tulisan di luar API store: beri tahu cache supaya tidak menunggu TTL 5 s.
+	store.InvalidateKeys()
+	if code := manifest("198.51.100.10"); code != http.StatusOK {
+		t.Fatalf("baris ber-ip_hash dari IP yang cocok = %d, mau 200", code)
+	}
+	if code := manifest("203.0.113.20"); code != http.StatusNotFound {
+		t.Fatalf("baris ber-ip_hash dari IP lain = %d, mau 404", code)
 	}
 }
 

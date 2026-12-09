@@ -12,6 +12,7 @@ import (
 
 	"github.com/efzynx/bd-addon/internal/auth"
 	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/httpx"
 	"github.com/efzynx/bd-addon/internal/store"
 )
 
@@ -148,6 +149,48 @@ func (s *server) renderDenied(w http.ResponseWriter, r *http.Request, f *Flash, 
 	_, _ = io.WriteString(w, deniedPage(body.String()))
 }
 
+// clientIP mengembalikan alamat peminta memakai satu kebijakan bersama dengan
+// listener addon (internal/httpx): header proxy hanya dipercaya bila
+// RemoteAddr ada di TRUSTED_PROXIES (audit §3.3, §3.6, §5.1).
+func (s *server) clientIP(r *http.Request) string {
+	return httpx.ClientIP(r, s.trusted)
+}
+
+// handleNotFound menjawab path yang tidak punya route. Path di bawah /api/
+// tetap JSON (klien mesin); sisanya halaman 404 penuh, bukan 405 dari ServeMux
+// (audit §3.7).
+func (s *server) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(pathOf(r), "/api/") {
+		writeJSON(w, http.StatusNotFound, errorBody{Error: "not found"})
+		return
+	}
+	s.renderNotFound(w, r)
+}
+
+// renderNotFound menulis halaman 404 minimal dengan aset yang sama seperti
+// halaman lain, supaya path salah tidak tampil sebagai error mentah.
+func (s *server) renderNotFound(w http.ResponseWriter, r *http.Request) {
+	slog.Info("console: path tidak dikenal", "path", pathOf(r), "method", r.Method)
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, notFoundPage())
+}
+
+// notFoundPage membungkus copy 404 menjadi halaman utuh (header keamanan sudah
+// dipasang middleware).
+func notFoundPage() string {
+	return `<!doctype html><html lang="id"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<meta name="color-scheme" content="dark"><title>Halaman tidak ditemukan · BD Addon</title>` +
+		`<link rel="stylesheet" href="/static/app.css"></head><body><div class="shell">` +
+		`<main class="main wrap" id="main"><div class="page-head"><div class="page-head__text">` +
+		`<h1 class="t-display-lg">Halaman tidak ditemukan</h1>` +
+		`<p class="t-body-lg muted">Alamat ini bukan bagian dari konsol.</p></div>` +
+		`<a class="btn btn--secondary" href="/">Kembali ke portal</a></div></main></div></body></html>`
+}
+
 // deniedPage membungkus satu alert menjadi halaman utuh dengan aset yang sama
 // seperti halaman lain, supaya penolakan tidak terlihat seperti error mentah.
 func deniedPage(alert string) string {
@@ -178,16 +221,11 @@ func htmx(r *http.Request) bool {
 // clientIPHash mengembalikan ip_hash peminta memakai salt instalasi (§5).
 // String kosong berarti salt tidak terbaca atau alamat tidak diketahui.
 func (s *server) clientIPHash(r *http.Request) string {
-	ip := clientIP(r)
-	if ip == "" {
+	ip := s.clientIP(r)
+	if ip == "" || s.ipSalt == "" {
 		return ""
 	}
-	salt, err := store.IPSalt(s.db)
-	if err != nil {
-		slogWarn(r, err)
-		return ""
-	}
-	return store.HashIP(salt, ip)
+	return store.HashIP(s.ipSalt, ip)
 }
 
 // budgetUsed membaca pemakaian budget global hari ini. Sumber utamanya DB

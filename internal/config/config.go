@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/efzynx/bd-addon/internal/httpx"
 )
 
 // WIB adalah zona Asia/Jakarta sebagai offset tetap (tanpa basis data tz).
@@ -63,6 +65,13 @@ type Config struct {
 	Insecure      bool   // BD_INSECURE — cookie tanpa Secure
 	MediaSecret   string // BD_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
 	PublicBaseURL string // BD_PUBLIC_BASE_URL — kosong = dari request
+
+	// TrustedProxies adalah isi TRUSTED_PROXIES apa adanya (CIDR atau IP
+	// tunggal, dipisah koma). Kosong = tidak ada header proxy yang dipercaya.
+	TrustedProxies []string
+	// TrustedNets adalah TrustedProxies yang sudah di-parse saat Load. Nil
+	// berarti tidak ada proxy tepercaya — default aman untuk instance telanjang.
+	TrustedNets []*net.IPNet
 
 	BitchordAuthMode string   // BITCHORD_AUTH_MODE — off|log|enforce
 	BitchordHosts    []string // BITCHORD_HOSTS — hostname publik (log/healthz)
@@ -185,6 +194,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		Insecure:          l.boolean("BD_INSECURE", false),
 		MediaSecret:       l.raw("BD_MEDIA_SECRET", ""),
 		PublicBaseURL:     l.str("BD_PUBLIC_BASE_URL", ""),
+		TrustedProxies:    l.list("TRUSTED_PROXIES"),
 		BitchordAuthMode:  l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
 		BitchordHosts:     l.list("BITCHORD_HOSTS"),
 		CatalogBase:       l.str("CATALOG_BASE", defaultCatalogBase),
@@ -217,6 +227,14 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	problems := l.problems
 	if cfg.AdminPassword == "" {
 		problems = append(problems, "BD_ADMIN_PASSWORD: wajib diisi (tidak boleh kosong)")
+	}
+	// Proxy tepercaya divalidasi sekarang, bukan saat request pertama: env yang
+	// salah harus menghentikan boot dengan pesan yang menyebut entrinya.
+	nets, err := httpx.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		problems = append(problems, err.Error())
+	} else {
+		cfg.TrustedNets = nets
 	}
 	problems = append(problems, checkAddr("PORTAL_ADDR", cfg.PortalAddr)...)
 	problems = append(problems, checkAddr("ADDON_ADDR", cfg.AddonAddr)...)

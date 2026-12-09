@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"html/template"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/httpx"
 	"github.com/efzynx/bd-addon/internal/store"
 )
 
@@ -24,6 +24,9 @@ const chartDays = 7
 
 // topIPLimit adalah jumlah alamat yang ditampilkan di panel "IP paling aktif".
 const topIPLimit = 4
+
+// eventsLimit adalah jumlah baris audit yang ditampilkan di Ringkasan.
+const eventsLimit = 50
 
 // Flash adalah satu pesan yang ditampilkan sekali (setelah POST/redirect).
 // Fase 4 belum mengisinya; Fase 5 tinggal mengisi Kind + Text dari sesi.
@@ -126,6 +129,16 @@ type RingkasanVM struct {
 	Peak        int64
 	HasTraffic  bool
 	Top         []TopVM
+	// Events adalah 50 baris audit terakhir (audit §4.5).
+	Events []EventVM
+}
+
+// EventVM adalah satu baris kartu "Aktivitas terakhir".
+type EventVM struct {
+	At     string
+	Kind   string
+	Tone   string
+	Detail string
 }
 
 // Delta adalah satu potongan teks kecil di bawah angka KPI.
@@ -248,11 +261,18 @@ type KeyRow struct {
 	ExpiresAt    int64
 	ExpiresLabel string
 	DaysLeft     int
-	Unlimited    bool
-	Revoked      bool
-	DailyTracks  *int
-	DailyMB      *int
-	Slots        *int
+	// DaysTotal adalah durasi total key sejak created_at. Form Edit memakai
+	// ini (bukan DaysLeft) karena store menafsirkan "hari" sebagai total:
+	// menyimpan ulang sisa hari akan memendekkan masa berlaku (audit §3.2).
+	DaysTotal   int
+	Unlimited   bool
+	Revoked     bool
+	DailyTracks *int
+	DailyMB     *int
+	// DailyGB adalah DailyMB sebagai teks GB desimal yang bisa diketik balik
+	// tanpa membesarkan nilai (1024 MB → "1", 1536 MB → "1.5").
+	DailyGB string
+	Slots   *int
 }
 
 // SettingsVM adalah halaman admin "/admin/pengaturan".
@@ -357,7 +377,7 @@ func (v *views) check(r *http.Request, plain string, s store.Settings) *CheckVM 
 	vm.BudgetUsed = store.GlobalBytes(v.db, day)
 
 	if salt, err := store.IPSalt(v.db); err == nil {
-		if ip := clientIP(r); ip != "" {
+		if ip := v.clientIP(r); ip != "" {
 			if _, tracks, err := store.UsageIPToday(v.db, day, store.HashIP(salt, ip)); err == nil {
 				vm.Tracks = tracks
 			}
@@ -432,6 +452,7 @@ func (v *views) ringkasan(r *http.Request) (*Page, error) {
 	for _, ip := range store.TopIPs(v.db, day, topIPLimit) {
 		vm.Top = append(vm.Top, topRow(ip, int64(vm.Limits.TracksPerIP)))
 	}
+	vm.Events = v.recentEvents()
 
 	budgetPct := pct(vm.BudgetUsed, vm.BudgetTotal)
 	totalDeltas := []Delta{
@@ -485,6 +506,59 @@ func (v *views) ringkasan(r *http.Request) (*Page, error) {
 		Admin:     true,
 		Ringkasan: vm,
 	}, nil
+}
+
+// recentEvents membaca 50 baris audit terakhir untuk kartu "Aktivitas terakhir".
+// Kegagalan baca tidak boleh menggagalkan halaman: kartu cukup kosong.
+func (v *views) recentEvents() []EventVM {
+	events, err := store.RecentEvents(v.db, eventsLimit)
+	if err != nil {
+		return nil
+	}
+	out := make([]EventVM, 0, len(events))
+	for _, e := range events {
+		ev := EventVM{At: eventTime(e.At)}
+		ev.Kind, ev.Tone = eventLabel(e.Kind)
+		if e.Detail != nil {
+			ev.Detail = *e.Detail
+		}
+		if e.KeyID != nil && ev.Detail == "" {
+			ev.Detail = fmt.Sprintf("key #%d", *e.KeyID)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// eventLabel menerjemahkan jenis event jadi teks manusia + tone badge.
+func eventLabel(kind string) (label, tone string) {
+	switch kind {
+	case "create":
+		return "Key dibuat", "neutral"
+	case "revoke":
+		return "Key dicabut", "warning"
+	case "revoke_portal":
+		return "Key dicabut (portal)", "warning"
+	case "revoke_all":
+		return "Semua key dicabut", "warning"
+	case "restore":
+		return "Key dipulihkan", "success"
+	case "delete":
+		return "Key dihapus", "error"
+	case "update":
+		return "Key diubah", "neutral"
+	default:
+		return kind, "neutral"
+	}
+}
+
+// eventTime memformat waktu event dalam WIB: "9 Des 2026, 16:34".
+func eventTime(unix int64) string {
+	if unix <= 0 {
+		return "—"
+	}
+	t := time.Unix(unix, 0).In(config.WIB)
+	return fmt.Sprintf("%d %s %d, %02d:%02d", t.Day(), monthID[int(t.Month())-1], t.Year(), t.Hour(), t.Minute())
 }
 
 // series membangun 7 kolom grafik; tinggi bar dinormalisasi terhadap nilai
@@ -654,10 +728,12 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		ExpiresAt:    k.ExpiresAt,
 		ExpiresLabel: dateID(k.ExpiresAt),
 		DaysLeft:     daysLeft(k.ExpiresAt),
+		DaysTotal:    daysTotal(k.CreatedAt, k.ExpiresAt),
 		Unlimited:    k.Unlimited,
 		Revoked:      k.RevokedAt != nil,
 		DailyTracks:  k.DailyTracks,
 		DailyMB:      k.DailyMB,
+		DailyGB:      gbLabel(k.DailyMB),
 		Slots:        k.Slots,
 	}
 	if st == store.Aktif && k.Unlimited {
@@ -913,6 +989,25 @@ func dateID(unix int64) string {
 	return fmt.Sprintf("%d %s %d", t.Day(), monthID[int(t.Month())-1], t.Year())
 }
 
+// daysTotal adalah durasi total key dalam hari sejak created_at. Angka ini yang
+// dirender ke form Edit: store menafsirkan "hari" sebagai total, bukan sisa.
+func daysTotal(created, expires int64) int {
+	if created <= 0 || expires <= created {
+		return 0
+	}
+	return int((expires - created + store.DaySeconds - 1) / store.DaySeconds)
+}
+
+// gbLabel merender MB sebagai teks GB desimal tanpa kehilangan presisi
+// (1024 MB → "1", 1536 MB → "1.5"), sehingga render → POST mengembalikan
+// nilai yang sama persis.
+func gbLabel(mb *int) string {
+	if mb == nil || *mb <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(float64(*mb)/1024, 'f', -1, 64)
+}
+
 // daysLeft mengembalikan sisa hari (dibulatkan ke atas) menuju kedaluwarsa.
 func daysLeft(unix int64) int {
 	if unix <= 0 {
@@ -993,19 +1088,11 @@ func retryText(now time.Time) string {
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if r == nil {
-		return ""
+func (v *views) clientIP(r *http.Request) string {
+	if v == nil || v.cfg == nil {
+		return httpx.ClientIP(r, nil)
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	host = strings.TrimSpace(host)
-	if host == "" || host == "::1" || host == "127.0.0.1" {
-		return host
-	}
-	return host
+	return httpx.ClientIP(r, v.cfg.TrustedNets)
 }
 
 func atoi(s string) int {
