@@ -6,9 +6,9 @@
   <meta name="color-scheme" content="dark">
   <title>{{.Title}} · BD Addon</title>
   <link rel="icon" type="image/svg+xml" href="/static/icons/graphic_eq.svg">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v={{.Version}}">
+  <script src="/static/htmx.min.js?v={{.Version}}" defer></script>
+  <script src="/static/app.js?v={{.Version}}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Lewati ke konten</a>
@@ -105,6 +105,7 @@
   <div class="rule"></div>
   <div class="footer__row">
     <span>BD Addon · BitChord Desktop Console</span>
+    <span title="Umur proses konsol sejak start"><span class="footer__dot" aria-hidden="true"></span>Aktif {{.Uptime}}</span>
   </div>
 </footer>
 {{end}}

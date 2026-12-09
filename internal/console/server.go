@@ -23,7 +23,7 @@ import (
 )
 
 // Version adalah versi build yang dilaporkan /healthz dan pill header.
-const Version = "0.1.0"
+const Version = "1.0.0"
 
 // pingTimeout membatasi lama db.Ping di /healthz dan saat render.
 const pingTimeout = 2 * time.Second
@@ -53,6 +53,8 @@ type server struct {
 	partials *template.Template
 	static   http.Handler
 	now      func() time.Time
+	// startAt dipakai footer untuk menampilkan umur proses ("3j 12m").
+	startAt time.Time
 }
 
 // Options adalah dependensi opsional konsol.
@@ -110,6 +112,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		partials: loadPartials(),
 		static:   http.FileServerFS(sub),
 		now:      time.Now,
+		startAt:  time.Now(),
 	}
 	if opts.Now != nil {
 		s.now = opts.Now
@@ -300,6 +303,7 @@ func (s *server) prepare(w http.ResponseWriter, r *http.Request, p *Page) {
 	}
 	p.Version = Version
 	p.Healthy = s.ping(r)
+	p.Uptime = uptimeText(s.now().Sub(s.startAt))
 	if r == nil {
 		return
 	}

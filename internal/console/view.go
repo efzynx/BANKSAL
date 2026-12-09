@@ -52,6 +52,11 @@ type Page struct {
 	Login      *LoginVM
 	KeyEdit    *KeyEditVM
 	StatusCode int
+
+	// Uptime proses konsol, format ringkas ("3j 12m"). Ditampilkan di footer
+	// sebagai pengganti "Uptime API 99,98%" pada desain: persentase uptime
+	// butuh riwayat probe yang belum kita simpan, sedangkan umur proses nyata.
+	Uptime string
 }
 
 // Limits adalah angka batas yang berlaku (dari tabel settings, bukan env).
@@ -127,20 +132,27 @@ type RingkasanVM struct {
 type Delta struct {
 	Text string
 	Tone string
+	// MobileHidden menyembunyikan segmen ini di <640 px. Desain mobile hanya
+	// menampilkan "N aktif · N dicabut", tanpa segmen kedaluwarsa.
+	MobileHidden bool
 }
 
 // KPI adalah satu kartu KPI di halaman ringkasan.
 type KPI struct {
-	Label   string
-	Value   string
-	Icon    string
-	Tone    string
-	Small   bool
-	Wide    bool
-	Bar     int
-	BarTone string
-	Meter   *MeterVM
-	Deltas  []Delta
+	Label       string
+	LabelMobile string // copy lebih pendek untuk 390 px; kosong = pakai Label
+	Value       string
+	Icon        string
+	Tone        string
+	Small       bool
+	Wide        bool
+	Bar         int
+	BarTone     string
+	Meter       *MeterVM
+	Deltas      []Delta
+	// HideMobile menyembunyikan kartu di <640 px supaya mobile tetap 2 kartu
+	// seperti desain (Total Key + Budget Hari Ini).
+	HideMobile bool
 }
 
 // BadgeVM adalah isi partial badge.
@@ -223,10 +235,14 @@ type Option struct {
 
 // KeyRow adalah satu baris tabel/card API key.
 type KeyRow struct {
-	ID           int64
-	Name         string
-	Hint         string
-	Masked       string
+	ID     int64
+	Name   string
+	Hint   string
+	Masked string
+	// CopyValue adalah nilai yang benar-benar bisa disalin klien: prefix +
+	// 6 karakter hint. Key penuh tidak pernah disimpan (hanya sha256), jadi
+	// tombol salin di tabel menyalin identifier ini, bukan kredensial.
+	CopyValue    string
 	Status       string
 	Tone         string
 	ExpiresAt    int64
@@ -425,21 +441,23 @@ func (v *views) ringkasan(r *http.Request) (*Page, error) {
 	// Key kedaluwarsa bukan "dicabut", jadi dihitung terpisah supaya angka KPI
 	// tidak meninggalkan selisih yang tidak dijelaskan.
 	if expired := vm.Total - vm.Aktif - vm.Dicabut; expired > 0 {
-		totalDeltas = append(totalDeltas, Delta{Text: rp(expired) + " kedaluwarsa", Tone: "warning-ink"})
+		totalDeltas = append(totalDeltas, Delta{Text: rp(expired) + " kedaluwarsa", Tone: "warning-ink", MobileHidden: true})
 	}
 	vm.KPIs = []KPI{
 		{
-			Label:  "Total API Key",
-			Value:  rp(vm.Total),
-			Icon:   "vpn_key",
-			Tone:   "accent",
-			Deltas: totalDeltas,
+			Label:       "Total API Key",
+			LabelMobile: "Total Key",
+			Value:       rp(vm.Total),
+			Icon:        "vpn_key",
+			Tone:        "accent",
+			Deltas:      totalDeltas,
 		},
 		{
-			Label: "Track Hari Ini",
-			Value: rp(vm.TracksToday),
-			Icon:  "query_stats",
-			Tone:  "info",
+			Label:      "Track Hari Ini",
+			Value:      rp(vm.TracksToday),
+			HideMobile: true,
+			Icon:       "query_stats",
+			Tone:       "info",
 			Deltas: []Delta{
 				{Text: rp(vm.UniqueIPs) + " alamat IP unik", Tone: "muted"},
 			},
@@ -630,6 +648,7 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		Name:         k.Note,
 		Hint:         k.Hint,
 		Masked:       maskKey(k.Hint),
+		CopyValue:    maskKeyCopy(k.Hint),
 		Status:       statusLabel(st, k.Unlimited),
 		Tone:         tone,
 		ExpiresAt:    k.ExpiresAt,
@@ -816,7 +835,32 @@ func rk(n int64) string {
 		return rp(n)
 	}
 	v := float64(n) / 1000
-	return decimal(v, 1) + "k"
+	// Titik, bukan koma: desain menulis "3.4k" pada label grafik. Nilai uang
+	// dan byte tetap memakai koma lewat decimal().
+	return strconv.FormatFloat(v, 'f', 1, 64) + "k"
+}
+
+// uptimeText memformat umur proses jadi ringkas: "5m", "3j 12m", "2h 4j".
+func uptimeText(d time.Duration) string {
+	if d < time.Minute {
+		return "baru saja"
+	}
+	total := int(d / time.Minute)
+	days := total / (60 * 24)
+	hours := (total / 60) % 24
+	mins := total % 60
+	switch {
+	case days > 0 && hours > 0:
+		return strconv.Itoa(days) + "h " + strconv.Itoa(hours) + "j"
+	case days > 0:
+		return strconv.Itoa(days) + "h"
+	case hours > 0 && mins > 0:
+		return strconv.Itoa(hours) + "j " + strconv.Itoa(mins) + "m"
+	case hours > 0:
+		return strconv.Itoa(hours) + "j"
+	default:
+		return strconv.Itoa(mins) + "m"
+	}
 }
 
 // gb memformat byte sebagai GB: satu desimal ("8,4"), tanpa desimal kalau
@@ -904,6 +948,17 @@ func maskKey(hint string) string {
 		return "bd_live_…"
 	}
 	return "bd_live_" + hint + "…"
+}
+
+// maskKeyCopy mengembalikan identifier yang bisa disalin: prefix + hint tanpa
+// elipsis. Kredensial utuh tidak tersedia di server (hanya sha256 + 6 karakter
+// hint), sehingga tombol salin di tabel menyalin identifier ini.
+func maskKeyCopy(hint string) string {
+	hint = strings.TrimSpace(hint)
+	if hint == "" {
+		return "bd_live_"
+	}
+	return "bd_live_" + hint
 }
 
 // shortHash memendekkan ip_hash untuk ditampilkan (IP mentah tidak disimpan).

@@ -854,6 +854,9 @@ button.pill:hover {
 .number-box input {
   width: 100%;
   min-width: 0;
+  /* Isi penuh kotak 44 px supaya klik di padding tetap memfokuskan input. */
+  height: 100%;
+  align-self: stretch;
   border: 0;
   background: transparent;
   color: var(--ink);
@@ -1840,6 +1843,30 @@ dialog.modal[open] {
 .footer {
   margin-top: auto;
 }
+.footer__dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--success, #4ade80);
+  vertical-align: middle;
+}
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 18px;
+}
+.cta-end {
+  margin-top: 4px;
+}
+/* .list-head dideklarasikan setelah .only-mobile, jadi display-nya harus
+   direset eksplisit agar header daftar hanya muncul di mobile. */
+.list-head.only-mobile {
+  display: none;
+}
 .footer__row {
   display: flex;
   align-items: center;
@@ -2043,8 +2070,8 @@ summary:focus-visible {
     padding: 12px 0 0;
   }
   .key-card .icon-btn--sm {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
   .rule {
     display: none;
@@ -2098,6 +2125,31 @@ summary:focus-visible {
     padding: 8px 6px;
     font-size: 12px;
     line-height: 16px;
+    min-height: 44px;
+  }
+  /* Label hari grafik hanya untuk desktop; desain mobile tidak memakainya. */
+  .chart__day {
+    display: none;
+  }
+  /* Desain mobile: hanya search, tanpa select filter dan tanpa pager. */
+  .toolbar__tools,
+  .pager {
+    display: none;
+  }
+  /* Desain mobile: footer teks tidak ada, hanya dock. */
+  .footer__row {
+    display: none;
+  }
+  /* .only-mobile harus memakai display komponennya, bukan inline. */
+  .only-mobile.pill {
+    display: inline-flex;
+  }
+  .only-mobile.btn {
+    display: inline-flex;
+  }
+  .only-mobile.list-head,
+  .list-head.only-mobile {
+    display: flex;
   }
   .page-head {
     align-items: flex-start;

@@ -274,3 +274,40 @@ disk, bukan terhadap ingatan:
 > Catatan pembacaan: OCR gambar penuh sempat membaca `409` pada kartu *Budget Server*;
 > crop resolusi penuh membuktikan teks desain adalah **403**, sama dengan implementasi.
 > Temuan berbasis OCR resolusi rendah tanpa crop tidak dipakai di laporan ini.
+
+## Status penerapan usulan (sesi perbaikan)
+
+Kedelapan usulan sudah diterapkan di kode, lalu diukur ulang lewat CDP
+(`Emulation.setDeviceMetricsOverride`, bukan `--window-size`, karena Chromium
+headless mengunci lebar minimum 500 px). Screenshot keadaan setelah perbaikan:
+`design/preview/admin-impl-{ringkasan,keys,pengaturan}-{1440,390}.png`.
+
+| # | Usulan | Status | Bukti pengukuran |
+| --- | --- | --- | --- |
+| 1 | Lapisan copy mobile | diterapkan | 390: `h1="Admin Panel"`, sub `"Key, pemakaian IP & budget."`, `"Kelola key yang terbit."`, `"Batas untuk semua key. Berlaku untuk request berikutnya."`; label KPI `"Total Key"` |
+| 2 | Key penuh + salin di tabel | **disengaja menyimpang** (lihat di bawah) | sel `bd_live_5g5qfr…`, tombol salin aktif, `data-copy="bd_live_5g5qfr"`, tanpa `aria-disabled` |
+| 3 | Footer `Uptime API` | diterapkan dengan metrik nyata | kanan: `Aktif 3m`; baris footer `display:none` di 390 |
+| 4 | Struktur mobile | diterapkan | 390: 2 kartu KPI (Total Key, Budget Hari Ini); CTA simpan `inline-flex` 358×46 di akhir form, CTA kepala `display:none` |
+| 5 | Target sentuh ≥44 px | diterapkan | 390: subnav 44, ikon kartu 44×44, kotak angka 44 (input mengisi 42 px isi kotak); tidak ada target <44 |
+| 6 | Toolbar & pager mobile | diterapkan | 390: `.toolbar__tools` dan `.pager` `display:none`; tombol `Terapkan` jadi submit `sr-only` (tetap ada untuk tanpa JS) |
+| 7 | Pager & desimal | diterapkan | `Menampilkan 5 dari 5 key`; `rk` memakai titik (`3.4k`), diuji `TestRkPakaiTitikDesimal` |
+| 8 | Label hari grafik | **diputuskan: dipertahankan di desktop** | 1440: 7 label terlihat; 390: `display:none` (sama dengan desain mobile) |
+
+### Penyimpangan yang disengaja (desain perlu diperbarui)
+
+1. **Key penuh di tabel tidak mungkin ditampilkan.** Server hanya menyimpan
+   `sha256` + 6 karakter hint, jadi kredensial utuh tidak ada di mana pun setelah
+   diterbitkan. Desain menampilkan `bd_live_71c9d2e4a8f103b4` — nilai itu tidak
+   bisa berasal dari sistem ini. Yang diterapkan: `bd_live_<hint>…` dengan tombol
+   salin yang menyalin identifier itu (`bd_live_<hint>`), plus tooltip yang
+   menjelaskan kredensial penuh hanya tampil sekali.
+2. **Footer memakai umur proses, bukan persentase uptime.** `Uptime API 99,98%`
+   butuh riwayat probe yang belum disimpan; yang ditampilkan adalah `Aktif 3j 12m`
+   (umur proses konsol). Kalau persentase diinginkan, perlu tabel probe + job
+   pencatat lebih dulu.
+3. **Label hari grafik dipertahankan di desktop.** Grafik tanpa label sulit
+   dibaca; di mobile label disembunyikan sehingga tetap sama dengan desain.
+
+Perubahan lain di luar delapan usulan, karena ikut ditemukan saat mengukur:
+pill versi naik ke `v1.0.0` (mengikuti desain), dan URL aset kini memakai
+`?v=<versi>` supaya CSS baru tidak tertahan cache setelah upgrade.

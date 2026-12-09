@@ -6,7 +6,7 @@
     <div class="toolbar__search">
       <div class="input-wrap">
         {{icon "search" 15}}
-        <input class="input" type="search" name="q" value="{{.Keys.Query}}" placeholder="Cari nama addon atau key..." aria-label="Cari nama addon atau key">
+        <input class="input" type="search" name="q" value="{{.Keys.Query}}" placeholder="Cari addon atau key..." aria-label="Cari addon atau key">
       </div>
     </div>
     <div class="toolbar__tools">
@@ -22,13 +22,20 @@
         </select>
         {{icon "expand_more" 15}}
       </div>
-      <button type="submit" class="btn btn--secondary btn--sm">Terapkan</button>
+      {{/* Desain hanya punya search + dua select; HTMX sudah mengirim otomatis
+           saat select berubah. Tombol submit tetap ada untuk pemakai tanpa JS,
+           tapi tidak terlihat. */}}
+      <button type="submit" class="sr-only">Terapkan</button>
     </div>
   </form>
 
   <div class="rule"></div>
 
   {{if .Keys.Rows}}
+  <div class="list-head only-mobile">
+    <span class="t-title-md">Semua key</span>
+    <span class="t-label-sm muted">{{rp .Keys.Total}} key</span>
+  </div>
   <table class="keys-table">
     <caption>Daftar API key terbit</caption>
     <thead>
@@ -56,7 +63,7 @@
   {{if .Keys.Rows}}
   <div class="rule"></div>
   <div class="pager">
-    <span class="t-label-sm muted">Menampilkan {{.Keys.From}}–{{.Keys.To}} dari {{rp .Keys.Total}} key</span>
+    <span class="t-label-sm muted">{{if le .Keys.Pages 1}}Menampilkan {{rp .Keys.To}} dari {{rp .Keys.Total}} key{{else}}Menampilkan {{.Keys.From}}–{{.Keys.To}} dari {{rp .Keys.Total}} key{{end}}</span>
     <div class="pager__pills">
       {{if .Keys.PrevHref}}
       <a class="page-pill" href="{{.Keys.PrevHref}}">Sebelumnya</a>

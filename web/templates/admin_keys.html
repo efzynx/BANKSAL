@@ -2,11 +2,11 @@
 <div class="page-head">
   <div class="page-head__text">
     <h1 class="t-display-lg">API Key</h1>
-    <p class="t-body-lg muted">Terbitkan key baru, ubah status, salin, atau cabut akses tanpa mengganggu key lain.</p>
+    <p class="t-body-lg muted"><span class="only-desktop">Terbitkan key baru, ubah status, salin, atau cabut akses tanpa mengganggu key lain.</span><span class="only-mobile">Kelola key yang terbit.</span></p>
   </div>
   <a class="btn btn--primary" href="/admin/key?dialog=tambah"
      hx-get="/partials/dialog/tambah" hx-target="#dialog-slot" hx-swap="innerHTML">
-    {{icon "add" 15}}<span>Tambah API Key</span>
+    {{icon "add" 15}}<span class="only-desktop">Tambah API Key</span><span class="only-mobile">Tambah</span>
   </a>
 </div>
 

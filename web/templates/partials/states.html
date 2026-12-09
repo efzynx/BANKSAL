@@ -9,7 +9,7 @@
       <h2 class="t-title-lg" id="chart-title">Tren Track Harian</h2>
       <p class="t-body-md muted">Track yang diputar seluruh addon dalam 7 hari terakhir.</p>
     </div>
-    {{if .HasTraffic}}<span class="pill">Puncak: {{rp .Peak}} track</span>{{end}}
+    {{if .HasTraffic}}<span class="pill"><span class="only-desktop">Puncak: {{rp .Peak}} track</span><span class="only-mobile">7 Hari</span></span>{{else}}<span class="pill only-mobile">7 Hari</span>{{end}}
   </div>
   {{if .HasTraffic}}
   <div class="chart" role="img" aria-label="Grafik track per hari selama 7 hari terakhir, puncak {{rp .Peak}} track">
@@ -37,8 +37,11 @@
   <td><span class="t-body-md">{{.ExpiresLabel}}</span></td>
   <td>
     <div class="cell-actions">
-      <button type="button" class="icon-btn icon-btn--ghost" aria-disabled="true" title="API key hanya tampil sekali saat diterbitkan">
-        {{icon "content_copy" 15}}<span class="sr-only">Salin tidak tersedia: API key hanya tampil sekali</span>
+      {{/* Key penuh tidak disimpan (sha256 + 6 karakter hint), jadi yang
+           disalin adalah identifier yang memang kita punya. */}}
+      <button type="button" class="icon-btn icon-btn--ghost" data-copy="{{.CopyValue}}"
+              title="Salin ID key ({{.CopyValue}}) — kredensial penuh hanya tampil sekali saat diterbitkan">
+        {{icon "content_copy" 15}}<span class="sr-only">Salin ID key {{.Name}}</span>
       </button>
       <a class="icon-btn icon-btn--ghost" href="/admin/key/{{.ID}}" hx-get="/partials/dialog/edit?id={{.ID}}" hx-target="#dialog-slot" hx-swap="innerHTML">{{icon "edit" 15}}<span class="sr-only">Edit {{.Name}}</span></a>
       <a class="icon-btn icon-btn--danger" href="/admin/key?dialog=hapus&id={{.ID}}" hx-get="/partials/dialog/hapus?id={{.ID}}" hx-target="#dialog-slot" hx-swap="innerHTML">{{icon "delete" 15}}<span class="sr-only">Hapus {{.Name}}</span></a>
@@ -56,7 +59,7 @@
   <span class="key-card__key">{{.Masked}}</span>
   <div class="key-card__foot">
     <span class="key-card__meta">
-      <span class="t-label-sm">{{.ExpiresLabel}}</span>
+      <span class="t-label-sm only-desktop">{{.ExpiresLabel}}</span>
       {{if .Unlimited}}<span class="t-label-sm muted">Tanpa batas kuota</span>{{else if gt .DaysLeft 0}}<span class="t-label-sm muted">sisa {{.DaysLeft}} hari</span>{{end}}
     </span>
     <span class="key-card__actions">

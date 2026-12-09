@@ -17,9 +17,9 @@
 {{end}}
 
 {{define "kpi_card"}}
-<article class="kpi{{if .Wide}} kpi--wide{{end}}">
+<article class="kpi{{if .Wide}} kpi--wide{{end}}{{if .HideMobile}} only-desktop{{end}}">
   <div class="kpi__head">
-    <h3 class="kpi__label">{{.Label}}</h3>
+    <h3 class="kpi__label">{{if .LabelMobile}}<span class="only-desktop">{{.Label}}</span><span class="only-mobile">{{.LabelMobile}}</span>{{else}}{{.Label}}{{end}}</h3>
     <span class="icon-tile icon-tile--sm icon-tile--{{.Tone}}">{{icon .Icon 18}}</span>
   </div>
   <div class="kpi__body">
@@ -32,7 +32,7 @@
     {{with .Meter}}{{template "meter" .}}{{end}}
     {{if .Deltas}}
     <p class="kpi__delta">
-      {{- range $i, $d := .Deltas}}{{if $i}}<span class="faint" aria-hidden="true">·</span>{{end}}<span class="{{$d.Tone}}">{{$d.Text}}</span>{{end -}}
+      {{- range $i, $d := .Deltas}}{{if $i}}<span class="faint{{if $d.MobileHidden}} only-desktop{{end}}" aria-hidden="true">·</span>{{end}}<span class="{{$d.Tone}}{{if $d.MobileHidden}} only-desktop{{end}}">{{$d.Text}}</span>{{end -}}
     </p>
     {{end}}
   </div>

@@ -1,10 +1,11 @@
 {{define "page"}}
 <div class="page-head">
   <div class="page-head__text">
-    <h1 class="t-display-lg">Ringkasan Admin &amp; Penggunaan</h1>
-    <p class="t-body-lg muted">Pantau key aktif, pemakaian per alamat IP, dan budget server hari ini.</p>
+    <h1 class="t-display-lg"><span class="only-desktop">Ringkasan Admin &amp; Penggunaan</span><span class="only-mobile">Admin Panel</span></h1>
+    <p class="t-body-lg muted"><span class="only-desktop">Pantau key aktif, pemakaian per alamat IP, dan budget server hari ini.</span><span class="only-mobile">Key, pemakaian IP &amp; budget.</span></p>
   </div>
-  <a class="btn btn--primary" href="/admin/key?dialog=tambah">{{icon "add" 15}}<span>Tambah API Key</span></a>
+  {{/* Desain mobile tidak punya CTA di sini; aksi tambah ada di halaman API Key. */}}
+  <a class="btn btn--primary only-desktop" href="/admin/key?dialog=tambah">{{icon "add" 15}}<span>Tambah API Key</span></a>
 </div>
 
 {{template "subnav" .}}
@@ -21,10 +22,11 @@
   <section class="card col-5" aria-labelledby="topip-title">
     <div class="card__head">
       <div class="card__text">
-        <h2 class="t-title-lg" id="topip-title">IP Paling Aktif Hari Ini</h2>
-        <p class="t-body-md muted">Batas {{rp .Ringkasan.Limits.TracksPerIP}} track per alamat per hari.</p>
+        <h2 class="t-title-lg" id="topip-title"><span class="only-desktop">IP Paling Aktif Hari Ini</span><span class="only-mobile">IP Paling Aktif</span></h2>
+        <p class="t-body-md muted only-desktop">Batas {{rp .Ringkasan.Limits.TracksPerIP}} track per alamat per hari.</p>
       </div>
-      <span class="accent-ink">{{icon "monitoring" 18}}</span>
+      <span class="accent-ink only-desktop">{{icon "monitoring" 18}}</span>
+      <span class="pill only-mobile">cap {{rp .Ringkasan.Limits.TracksPerIP}}/hari</span>
     </div>
     {{if .Ringkasan.Top}}
     <ul class="ip-list stack gap-16">
