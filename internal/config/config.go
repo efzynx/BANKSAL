@@ -327,6 +327,10 @@ func (l *loader) list(key string) []string {
 
 // loadDotEnv membaca .env minimal: KEY=VALUE, komentar '#', nilai boleh dikutip,
 // baris kosong diabaikan. File tidak ada bukan error (map kosong).
+//
+// Komentar boleh mengawali baris, atau mengikuti nilai setelah spasi —
+// `PORT=:8080  # listener` menghasilkan ":8080". Tanda '#' di dalam nilai
+// berkutip ("a#b") dipertahankan, jadi kata sandi bertanda '#' tetap utuh.
 func loadDotEnv(path string) (map[string]string, error) {
 	out := make(map[string]string)
 	f, err := os.Open(path)
@@ -353,12 +357,40 @@ func loadDotEnv(path string) (map[string]string, error) {
 		if key == "" {
 			return nil, fmt.Errorf("%s:%d: nama kunci kosong", path, line)
 		}
-		out[key] = unquote(strings.TrimSpace(value))
+		out[key] = unquote(stripComment(strings.TrimSpace(value)))
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("config: baca %s: %w", path, err)
 	}
 	return out, nil
+}
+
+// stripComment membuang komentar di belakang nilai: '#' yang berada di awal
+// atau didahului spasi/tab. Nilai berkutip dikembalikan apa adanya sampai
+// tanda kutip penutupnya, agar '#' di dalamnya tidak dianggap komentar.
+func stripComment(v string) string {
+	if v == "" {
+		return v
+	}
+	if v[0] == '"' || v[0] == '\'' {
+		quote := v[0]
+		for i := 1; i < len(v); i++ {
+			if v[i] == '\\' && quote == '"' {
+				i++
+				continue
+			}
+			if v[i] == quote {
+				return v[:i+1]
+			}
+		}
+		return v // kutip tidak tertutup: biarkan, validasi yang menolak
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] == '#' && (i == 0 || v[i-1] == ' ' || v[i-1] == '	') {
+			return strings.TrimSpace(v[:i])
+		}
+	}
+	return v
 }
 
 // unquote membuang tanda kutip pembungkus tunggal atau ganda.
