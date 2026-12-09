@@ -42,7 +42,7 @@ karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 | 12 | Cache blok: sparse + bitmap, 6 koneksi, blok pertama 64 KiB, window 45 s/48 MB, idle 20 s, prune 60 s/2048 MB tanpa evict pembaca, stall 15 s resume | `.cache/<id>.audio` sparse + `<id>.blocks.json` (`total/firstKB/blockKB/done`), `DOWNLOAD_CONNECTIONS=6`, `DOWNLOAD_FIRST_KB=64`, `DOWNLOAD_BLOCK_KB=256`, `DOWNLOAD_AHEAD_SECONDS=45`/`_MAX_MB=48`, `DOWNLOAD_IDLE_MS=20000`, `UPSTREAM_STALL_MS=15000` (timer reset per chunk), maks 4 percobaan, resume dari `have`, `CACHE_MAX_MB=2048`, `CACHE_PRUNE_MS=60000` | Sama: layout `<id>.audio` sparse + `<id>.blocks.json` (`total/firstKB/blockKB/done`), default env di ARCHITECTURE §4 identik (6 koneksi, 64 KiB, 256 KiB, 45 s/48 MB, idle 20 s, stall 15 s, maks 4 percobaan, backoff 300 ms × attempt, prune LRU 60 s/2048 MB, job dengan pembaca aktif tidak pernah dibuang) | sama | §4b: `blocks.json` = `{"total":4194304,"firstKB":64,"blockKB":256,"done":[0..16]}`; `ls -ls` → 16 MiB logis / 8 MiB dialokasikan (sparse); `eviction-e2e.log`: cap 1 MB → track idle dihapus pada prune pertama, track yang sedang dibaca tetap ada, pembaca selesai utuh 4 194 304 byte; test `cache` (bitmap, resume, idle, prune) |
 | 13 | mime/codec dari 1 KiB pertama | Probe membaca byte awal track (`parseStreamInfo` FLAC) + `magicMime` dari byte awal; `/stream` menunggu probe ≤2500 ms lalu memakai hint | `Probe()` membaca 64 byte pertama (STREAMINFO FLAC) → `sampleRate/bitDepth/channels/bitrate`; `Content-Type` dari 8 byte pertama; `/stream` menunggu ≤2500 ms lalu hint dari cache pencarian | sama | §3/§4: `/stream` → `codec=flac container=flac mimeType=audio/flac sampleRate=96000 bitDepth=24 bitrate=4608000`; `/media` `Content-Type: audio/flac`; `TestProbeReadsFlacStreamInfo`, `TestStreamUsesHintWhenProbeSlow`; **live belum** (lihat §4c, §9) |
 | 14 | Manifest `bitchordAuth` hanya mode `enforce` | `...(AUTH_MODE === 'enforce' ? { bitchordAuth: true } : {})` | `BitchordAuth: authMode == "enforce"` (`omitempty`) | sama | §6 smoke port: manifest mode `log` tanpa `bitchordAuth` di kedua sistem; `TestManifestAuthModes` (off/log tanpa flag, enforce `true`) |
-| 15 | Sesi admin 12 jam, cookie HttpOnly/SameSite=Strict/Secure, CSRF + Origin | Sesi `bl_admin` 12 jam: `httpOnly`, `sameSite=lax`, `secure` kecuali `COOKIE_SECURE=0`; CSRF = **nonce sekali pakai** 15 menit; tidak ada cek `Origin`/`Sec-Fetch-Site`; password dibandingkan `sha256` | Sesi `bd_session` 12 jam: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`; CSRF token 32 byte per sesi + `Origin`==`Host` + `Sec-Fetch-Site ∈ {same-origin,none,''}`; password argon2id | sengaja beda (§9) | §5: `Set-Cookie` → `Path=/`, `Max-Age=43200`, `HttpOnly`, `SameSite=Strict` (tanpa `Secure` karena `BD_INSECURE=1`); `internal/auth` test CSRF/Origin |
+| 15 | Sesi admin 12 jam, cookie HttpOnly/SameSite=Strict/Secure, CSRF + Origin | Sesi `bl_admin` 12 jam: `httpOnly`, `sameSite=lax`, `secure` kecuali `COOKIE_SECURE=0`; CSRF = **nonce sekali pakai** 15 menit; tidak ada cek `Origin`/`Sec-Fetch-Site`; password dibandingkan `sha256` | Sesi `bd_session` 12 jam: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`; CSRF token 32 byte per sesi + `Origin`==`Host` + `Sec-Fetch-Site ∈ {same-origin,none,''}`; password argon2id. Form **publik** (portal, cabut, `/masuk`) memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte base64url, `SameSite=Strict`, `Path=/`, `Secure` kecuali `BD_INSECURE=1`, `Max-Age=7200`, dirender server ke `<input name="csrf">` (jalan tanpa JS) dan dibandingkan `subtle.ConstantTimeCompare`; `Host` wajib cocok `BD_PUBLIC_BASE_URL` bila diisi (anti DNS rebinding) | sengaja beda (§9) | §5: `Set-Cookie` sesi → `Path=/`, `Max-Age=43200`, `HttpOnly`, `SameSite=Strict` (tanpa `Secure` karena `BD_INSECURE=1`); `Set-Cookie` anonim → `Path=/`, `Max-Age=7200`, `SameSite=Strict`; `POST / csrf=` kosong → `403` + `keys` tetap 0; GET `/` → token HTML == cookie; `POST /masuk` tanpa token → 403, dengan token → 303 `/admin`; `internal/auth` test CSRF/Origin (`TestAnonymousCSRFSetsCookie`, `TestCheckAnonymousCSRF`, `TestHostMatchesBaseURL`), `internal/console` (`TestPublicPOSTRequiresAnonCSRF`, `TestPublicFormSetsAnonCSRFCookie`, `TestPortalFormTanpaJavaScript`, `TestLoginPOSTRequiresAnonCSRF`, `TestPublicPOSTRejectsForeignHost`) |
 | 16 | `/api/status` (JSON) | tidak ada; status hanya halaman HTML `/?k=` | `GET /api/status?key=` JSON §6.3 tanpa password | sengaja beda (endpoint baru, §6.3) | §3: `tracks_today:2 tracks_cap:2 budget_used:1174405120 budget_cap:1073741824`; key asing → `{"valid":false,"status":"tidak-valid"}` |
 | 17 | `/healthz` addon | flat `usedBytes/usedGb/budgetGb`, `keyDaily.usedMb/capMb` | `daily.used_bytes/budget_bytes/tracks_per_ip/addresses`, `keyDaily.used_bytes/cap_bytes/tracks/tracks_cap/slots` (§6.3) | sengaja beda (bentuk field §6.3) | §5 `healthz` JSON |
 | 18 | Manifest: id stabil | `id: st.efzyn.monochrome`, `name: BitChord Desktop Addon (Monochrome)`, `version: 1.0.1` | `id` sama, `name: BD Addon (Monochrome)`, `version: 2.0.0`, `resources`/`settings`/`allowDownloads`/`checkValidLossless` identik | sengaja beda (§15.4) | §6 smoke port `diff` manifest: hanya `name` + `version` |
@@ -329,6 +329,37 @@ Cookie sesi (login admin benar, `BD_INSECURE=1`):
 
 ```
 Set-Cookie: bd_session=<token>; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict
+```
+
+Token CSRF anonim untuk form publik (double-submit, `BD_INSECURE=1`, `:8099`):
+
+```
+$ curl -s -D - -c jar.txt http://127.0.0.1:8099/ | grep -i '^set-cookie: bd_csrf' | tr ';' '\n'
+Set-Cookie: bd_csrf=rD73dCRiBu0XOmZ3TmGF0Tn02j2xdweo_7wZFD1JyaM
+Path=/
+Max-Age=7200
+SameSite=Strict
+$ grep -o 'name="csrf" value="[^"]*"' portal.html | head -1
+name="csrf" value="rD73dCRiBu0XOmZ3TmGF0Tn02j2xdweo_7wZFD1JyaM"   ← sama dengan cookie
+
+$ curl -s -X POST -d "csrf=&nama=Celah&password=rahasia123" http://127.0.0.1:8099/
+HTTP 403  →  <h1 class="t-display-lg">Akses ditolak</h1>
+$ sqlite3 run2/bd.db "select count(*) from keys;"  →  0             ← tidak ada baris baru
+
+$ curl -s -b jar.txt -X POST -d "csrf=$TOKEN&nama=Tanpa+JS&password=rahasia123" http://127.0.0.1:8099/
+HTTP 200  →  "Kredensial baru" + bd_live_wveicxk6nvthem6emzkhwf6opi  ← alur tanpa JS
+$ sqlite3 run2/bd.db "select id,note from keys;"  →  1|Tanpa JS
+
+$ curl -s -X POST -d "password=x" http://127.0.0.1:8099/masuk            →  HTTP 403
+$ curl -s -b jar2.txt -X POST -d "csrf=$T4&password=x" http://127.0.0.1:8099/masuk
+HTTP 303 ; Location: /admin
+Set-Cookie: bd_session=…; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict
+
+$ curl -s -b jar2.txt -X POST -d "nama=TanpaCSRFSesi" http://127.0.0.1:8099/admin/key  →  HTTP 403
+
+Host rebinding (BD_PUBLIC_BASE_URL=http://127.0.0.1:8097, token + cookie sah):
+$ curl -H 'Host: evil.test' -X POST -d "csrf=$T&…" http://127.0.0.1:8097/  →  HTTP 403
+$ curl                      -X POST -d "csrf=$T&…" http://127.0.0.1:8097/  →  HTTP 200 ; keys → 1|Host Cocok
 ```
 
 `https://…/healthz` addon (bentuk §6.3):

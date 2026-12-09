@@ -177,16 +177,26 @@ func (s *server) adminPOST(h http.HandlerFunc) http.Handler {
 	return s.sess.RequireSession(s.sess.RequireCSRF(h))
 }
 
-// publicPOST menjaga form publik: Origin/Sec-Fetch-Site diperiksa bila ada, dan
-// badan form dibatasi 64 KiB. Tidak ada token CSRF karena portal tidak punya
-// sesi — pembatasnya rate limit per IP (§7.5).
+// publicPOST menjaga form publik (tanpa sesi): Origin/Sec-Fetch-Site diperiksa
+// bila header-nya dikirim, Host harus cocok dengan BD_PUBLIC_BASE_URL bila
+// variabel itu diisi (menutup DNS rebinding), dan field csrf wajib sama dengan
+// cookie bd_csrf (double-submit, dibaca constant time). Badan form dibatasi
+// 64 KiB. Rate limit per IP (§7.5) tetap menjadi pembatas kedua.
 func (s *server) publicPOST(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth.SameOrigin(r) {
 			s.denied(w, r, auth.ReasonOrigin)
 			return
 		}
+		if !auth.HostMatchesBaseURL(r, s.cfg.PublicBaseURL) {
+			s.denied(w, r, auth.ReasonOrigin)
+			return
+		}
 		if !s.sess.ParseForm(w, r) {
+			return
+		}
+		if !auth.CheckAnonymousCSRF(r) {
+			s.denied(w, r, auth.ReasonCSRF)
 			return
 		}
 		h(w, r)
@@ -230,7 +240,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, name string, p *
 		s.fail(w, r, fmt.Errorf("console: halaman %q tidak dikenal", name))
 		return
 	}
-	s.prepare(r, p)
+	s.prepare(w, r, p)
 
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
@@ -252,7 +262,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, name string, p *
 // renderPartial menulis satu blok template (respons HTMX) tanpa layout. r
 // diperlukan supaya token CSRF di dialog ikut terisi.
 func (s *server) renderPartial(w http.ResponseWriter, r *http.Request, name string, p *Page) {
-	s.prepare(r, p)
+	s.prepare(w, r, p)
 
 	var buf bytes.Buffer
 	if err := s.partials.ExecuteTemplate(&buf, name, p); err != nil {
@@ -276,20 +286,38 @@ func (s *server) renderPartial(w http.ResponseWriter, r *http.Request, name stri
 	}
 }
 
-// prepare mengisi field bersama: versi, hasil ping DB, dan token CSRF sesi.
-func (s *server) prepare(r *http.Request, p *Page) {
+// prepare mengisi field bersama: versi, hasil ping DB, dan token CSRF.
+//
+// Halaman yang form-nya adalah form publik (portal dan /masuk) selalu memakai
+// token anonim double-submit, karena POST-nya divalidasi terhadap cookie
+// bd_csrf — termasuk bila operator sedang login, supaya portal tetap bisa
+// dipakai dari browser yang sama. Halaman admin memakai token sesi.
+//
+// w dan r boleh nil (render tanpa request, mis. uji template).
+func (s *server) prepare(w http.ResponseWriter, r *http.Request, p *Page) {
 	if p == nil {
 		return
 	}
 	p.Version = Version
 	p.Healthy = s.ping(r)
-	if r != nil {
-		if sess, ok := auth.FromContext(r.Context()); ok {
-			p.CSRF = sess.CSRF
-		} else if sess, ok := s.sess.Get(r); ok {
-			p.CSRF = sess.CSRF
-		}
+	if r == nil {
+		return
 	}
+	if p.Portal != nil || p.Login != nil {
+		p.CSRF = s.sess.AnonymousCSRF(w, r)
+		return
+	}
+	if sess, ok := auth.FromContext(r.Context()); ok {
+		p.CSRF = sess.CSRF
+		return
+	}
+	if sess, ok := s.sess.Get(r); ok {
+		p.CSRF = sess.CSRF
+		return
+	}
+	// Halaman tanpa sesi dan tanpa form publik (mis. 403): token anonim tetap
+	// aman dirender, tidak ada yang memakainya untuk POST.
+	p.CSRF = s.sess.AnonymousCSRF(w, r)
 }
 
 // ping memeriksa DB dengan timeout pendek; hasilnya hanya dipakai untuk titik
