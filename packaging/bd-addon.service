@@ -1,0 +1,62 @@
+# systemd --user unit untuk bd-addon (satu binary, dua listener: konsol + addon).
+#
+# Pasang:
+#   install -Dm644 packaging/bd-addon.service ~/.config/systemd/user/bd-addon.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now bd-addon
+#
+# Tata letak yang diharapkan (lihat docs/DEPLOY.md):
+#   binary  ~/.local/bin/bd-addon
+#   data    ~/.local/share/bd-addon/   (data/, .cache/, .media-secret)
+#   env     ~/.config/bd-addon/env
+#
+# Unit ini TIDAK memakai User=/Group=: ini user unit, sudah berjalan sebagai
+# pengguna pemiliknya.
+[Unit]
+Description=bd-addon — BitChord addon + konsol admin
+Documentation=file:///home/efzyn/Project/bd-addon/docs/DEPLOY.md
+# Jangan menyerah saat port masih dipakai proses lain sesaat setelah restart.
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/bd-addon
+# CWD = direktori data supaya path relatif default (data/, .cache/,
+# .media-secret) tidak pernah mendarat di dalam source tree.
+WorkingDirectory=%h/.local/share/bd-addon
+# Berkas env berisi BD_ADMIN_PASSWORD (wajib), PORTAL_ADDR, ADDON_ADDR, dst.
+# Nilai dari EnvironmentFile MENIMPA Environment= dan menimpa .env di CWD.
+EnvironmentFile=%h/.config/bd-addon/env
+
+Restart=always
+RestartSec=3
+# Aplikasi melakukan graceful shutdown 15 s (stream aktif didrain lebih dulu),
+# jadi beri ruang sebelum SIGKILL.
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+# ── Hardening ────────────────────────────────────────────────────────────────
+# Aman untuk streaming byte-range dan keep-alive: tidak ada fitur server yang
+# butuh privilege, device, atau tulis di luar direktori data.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Satu-satunya lokasi yang boleh ditulis. Awalan "-" = jangan gagalkan start
+# bila belum ada; DEPLOY.md menyuruh `mkdir -p` bila memakai cache XDG.
+ReadWritePaths=%h/.local/share/bd-addon
+ReadWritePaths=-%h/.cache/bd-addon
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# DB berisi hash key/kata sandi: berkas baru jangan bisa dibaca pengguna lain.
+UMask=0077
+
+[Install]
+WantedBy=default.target

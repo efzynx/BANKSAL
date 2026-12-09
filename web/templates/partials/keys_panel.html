@@ -1,0 +1,82 @@
+{{define "keys_panel"}}
+<div class="card card--flush">
+  <form class="toolbar" method="get" action="/admin/key" role="search"
+        hx-get="/admin/key" hx-target="#keys-panel" hx-swap="outerHTML" hx-push-url="true"
+        hx-trigger="submit, change, input changed delay:400ms">
+    <div class="toolbar__search">
+      <div class="input-wrap">
+        {{icon "search" 15}}
+        <input class="input" type="search" name="q" value="{{.Keys.Query}}" placeholder="Cari nama addon atau key..." aria-label="Cari nama addon atau key">
+      </div>
+    </div>
+    <div class="toolbar__tools">
+      <div class="select-wrap">
+        <select class="select" name="status" aria-label="Filter status">
+          {{range .Keys.StatusOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select>
+        {{icon "expand_more" 15}}
+      </div>
+      <div class="select-wrap">
+        <select class="select" name="sort" aria-label="Urutan daftar">
+          {{range .Keys.SortOptions}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select>
+        {{icon "expand_more" 15}}
+      </div>
+      <button type="submit" class="btn btn--secondary btn--sm">Terapkan</button>
+    </div>
+  </form>
+
+  <div class="rule"></div>
+
+  {{if .Keys.Rows}}
+  <table class="keys-table">
+    <caption>Daftar API key terbit</caption>
+    <thead>
+      <tr>
+        <th scope="col">Nama Addon</th>
+        <th scope="col">API Key</th>
+        <th scope="col">Status</th>
+        <th scope="col">Kedaluwarsa</th>
+        <th scope="col">Aksi</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Keys.Rows}}{{template "key_row" .}}{{end}}
+    </tbody>
+  </table>
+  <ul class="keys-cards">
+    {{range .Keys.Rows}}{{template "key_card" .}}{{end}}
+  </ul>
+  {{else if .Keys.Filtered}}
+  {{template "empty" (emptyState "Tidak ada key yang cocok" "Coba kata kunci lain atau ubah filter status." "search")}}
+  {{else}}
+  {{template "empty" (emptyStateAction "Belum ada API key" "Terbitkan key pertama untuk mulai memakai addon." "inbox" "Tambah API Key" "/admin/key?dialog=tambah" "add")}}
+  {{end}}
+
+  {{if .Keys.Rows}}
+  <div class="rule"></div>
+  <div class="pager">
+    <span class="t-label-sm muted">Menampilkan {{.Keys.From}}–{{.Keys.To}} dari {{rp .Keys.Total}} key</span>
+    <div class="pager__pills">
+      {{if .Keys.PrevHref}}
+      <a class="page-pill" href="{{.Keys.PrevHref}}">Sebelumnya</a>
+      {{else}}
+      <span class="page-pill" aria-disabled="true">Sebelumnya</span>
+      {{end}}
+      <span class="page-pill" aria-current="page">Halaman {{.Keys.Page}} / {{.Keys.Pages}}</span>
+      {{if .Keys.NextHref}}
+      <a class="page-pill" href="{{.Keys.NextHref}}">Berikutnya</a>
+      {{else}}
+      <span class="page-pill" aria-disabled="true">Berikutnya</span>
+      {{end}}
+    </div>
+  </div>
+  {{end}}
+</div>
+
+{{/* §10: fallback tanpa JavaScript untuk aksi per key. Hanya terlihat saat
+     skrip mati; pemakai normal tetap memakai ikon di tabel dan dialog HTMX. */}}
+{{if .Keys.Rows}}
+<noscript>{{template "nojs_key_actions" .}}</noscript>
+{{end}}
+{{end}}

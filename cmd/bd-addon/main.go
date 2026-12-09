@@ -1,0 +1,181 @@
+// Command bd-addon adalah satu binary dengan dua listener HTTP:
+// konsol (PORTAL_ADDR) dan addon (ADDON_ADDR).
+//
+// Alur boot: config → slog JSON → store + migrasi → dua http.Server →
+// graceful shutdown pada SIGINT/SIGTERM.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/efzynx/bd-addon/internal/addon"
+	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/console"
+	"github.com/efzynx/bd-addon/internal/limits"
+	"github.com/efzynx/bd-addon/internal/store"
+)
+
+const (
+	// readHeaderTimeout membatasi waktu baca header request.
+	readHeaderTimeout = 10 * time.Second
+	// idleTimeout membatasi koneksi keep-alive yang menganggur.
+	idleTimeout = 120 * time.Second
+	// shutdownTimeout batas total Shutdown untuk kedua server.
+	shutdownTimeout = 15 * time.Second
+)
+
+func main() {
+	// Logger darurat: dipakai sebelum config terbaca (LOG_LEVEL belum diketahui).
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
+	if err := run(); err != nil {
+		slog.Error("berhenti karena error", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+// run menjalankan seluruh siklus hidup aplikasi. Error apa pun = exit 1.
+func run() (err error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel)}))
+	slog.SetDefault(logger)
+	logger.Info("config dimuat",
+		"version", console.Version,
+		"portal_addr", cfg.PortalAddr,
+		"addon_addr", cfg.AddonAddr,
+		"db_path", cfg.DBPath,
+		"cache_dir", cfg.CacheDir,
+		"auth_mode", cfg.BitchordAuthMode,
+		"log_level", cfg.LogLevel,
+	)
+
+	db, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+
+	if err := store.Migrate(db); err != nil {
+		return err
+	}
+	logger.Info("store siap", "db_path", cfg.DBPath, "schema_version", store.SchemaVersion)
+
+	// Satu objek limits dipakai listener konsol dan addon: dua objek berarti
+	// dua counter, dan angka di layar tidak akan cocok dengan penegakan limit.
+	settings, err := store.LoadSettings(db, cfg)
+	if err != nil {
+		return err
+	}
+	lim := limits.New(db, cfg, settings)
+	// Flush terakhir + berhenti flusher harus terjadi sebelum DB ditutup.
+	defer lim.Close()
+
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+
+	portalHandler := console.New(db, cfg, lim)
+	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{Limits: lim})
+	defer addonHandler.Close()
+
+	portalServer := newServer(cfg.PortalAddr, portalHandler, baseCtx)
+	addonServer := newServer(cfg.AddonAddr, addonHandler, baseCtx)
+
+	// Buffer 2 supaya goroutine tidak pernah memblokir saat shutdown.
+	serveErr := make(chan error, 2)
+	go serve(logger, "console", cfg.PortalAddr, portalServer, serveErr)
+	go serve(logger, "addon", cfg.AddonAddr, addonServer, serveErr)
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	exitErr := error(nil)
+	select {
+	case <-sigCtx.Done():
+		logger.Info("sinyal berhenti diterima, menutup server", "timeout", shutdownTimeout.String())
+	case e := <-serveErr:
+		if e != nil && !errors.Is(e, http.ErrServerClosed) {
+			logger.Error("listener gagal", "error", e.Error())
+			exitErr = e
+		}
+	}
+
+	// Drain dulu: Shutdown menunggu request aktif selesai (penting untuk stream
+	// panjang). Base context TIDAK dibatalkan di sini — pembatalannya terjadi
+	// lewat defer setelah drain, supaya request berjalan tidak diputus paksa.
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancelShutdown()
+	if serr := shutdownAll(shutdownCtx, portalServer, addonServer); serr != nil && exitErr == nil {
+		exitErr = serr
+	}
+	logger.Info("server berhenti")
+	return exitErr
+}
+
+// newServer menyiapkan http.Server dengan timeout yang disepakati.
+// WriteTimeout sengaja 0: /media melakukan streaming byte range panjang.
+func newServer(addr string, handler http.Handler, baseCtx context.Context) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout:       idleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+	}
+}
+
+// serve menjalankan satu listener dan melaporkan error-nya ke ch.
+func serve(logger *slog.Logger, name, addr string, srv *http.Server, ch chan<- error) {
+	logger.Info("listening", "listener", name, "addr", addr)
+	err := srv.ListenAndServe()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		ch <- err
+		return
+	}
+	ch <- nil
+}
+
+// shutdownAll menutup semua server bersamaan dalam satu deadline.
+func shutdownAll(ctx context.Context, servers ...*http.Server) error {
+	var wg sync.WaitGroup
+	errs := make([]error, len(servers))
+	for i, srv := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = srv.Shutdown(ctx)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// logLevel memetakan LOG_LEVEL ke slog.Level (sudah divalidasi config.Load).
+func logLevel(s string) slog.Level {
+	switch s {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}

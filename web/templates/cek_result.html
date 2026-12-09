@@ -1,0 +1,56 @@
+{{define "cek_result"}}{{with .}}
+{{if eq .State "valid"}}
+<div class="panel panel--result" role="group" aria-label="Hasil pengecekan key">
+  <div class="panel__head">
+    <div class="card__text">
+      <h3 class="t-title-md">{{if .Name}}{{.Name}}{{else}}Tanpa nama{{end}}</h3>
+      <p class="t-label-sm muted">Berlaku sampai {{dateID .ExpiresAt}} · sisa {{.DaysLeft}} hari</p>
+    </div>
+    {{template "badge" (badge .Status "success")}}
+  </div>
+  {{template "meter" (meter "Track hari ini (IP Anda)" (printf "%s / %s" (rp .Tracks) (rp .TrackCap)) (pct .Tracks .TrackCap) "success")}}
+  {{template "meter" (meter "Budget server hari ini" (printf "%s / %s GB" (gb .BudgetUsed) (gb .BudgetTotal)) (pct .BudgetUsed .BudgetTotal) "tertiary")}}
+  <div class="spread">
+    <span class="t-label-sm muted">Pulih 00:00 WIB</span>
+    <span class="t-label-sm muted">Sisa budget {{gb (sub .BudgetTotal .BudgetUsed)}} GB</span>
+  </div>
+</div>
+
+{{else if eq .State "invalid"}}
+<div class="panel panel--result panel--danger" role="group" aria-label="Hasil pengecekan key">
+  <div class="row gap-12" style="align-items:center">
+    <span class="icon-tile icon-tile--sm icon-tile--error">{{icon "error" 18}}</span>
+    <div class="card__text">
+      <h3 class="t-title-md error-ink">Key tidak ditemukan</h3>
+      <p class="t-label-sm muted">Periksa kembali penulisannya, atau key sudah dicabut.</p>
+    </div>
+  </div>
+  <p class="t-label-sm muted">Tidak ada kuota yang dipakai. Kalau ini key Anda, minta key baru di portal.</p>
+</div>
+
+{{else if eq .State "expired"}}
+<div class="panel panel--result panel--warning" role="group" aria-label="Hasil pengecekan key">
+  <div class="panel__head">
+    <div class="card__text">
+      <h3 class="t-title-md">{{if .Name}}{{.Name}}{{else}}Tanpa nama{{end}}</h3>
+      <p class="t-label-sm muted">Kedaluwarsa {{dateID .ExpiresAt}}</p>
+    </div>
+    {{template "badge" (badge .Status "warning")}}
+  </div>
+  <p class="t-label-sm muted">Key berlaku {{.MaxDays}} hari sejak terbit dan tidak bisa diperpanjang. Terbitkan key baru dari portal.</p>
+</div>
+
+{{else if eq .State "spent"}}
+<div class="panel panel--result panel--danger" role="group" aria-label="Hasil pengecekan key">
+  <div class="panel__head">
+    <div class="card__text">
+      <h3 class="t-title-md">{{if .Name}}{{.Name}}{{else}}Tanpa nama{{end}}</h3>
+      <p class="t-label-sm error-ink">Budget server hari ini habis</p>
+    </div>
+    {{template "badge" (badge .Status "error")}}
+  </div>
+  {{template "alert" (flash "error" (printf "%s · request baru ditolak sampai 00:00 WIB (Retry-After %s)." .Reason .Retry))}}
+  {{template "meter" (meter "Budget server hari ini" (printf "%s / %s GB" (gb .BudgetUsed) (gb .BudgetTotal)) 100 "error")}}
+</div>
+{{end}}
+{{end}}{{end}}

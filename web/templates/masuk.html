@@ -1,0 +1,33 @@
+{{define "page"}}
+<div class="auth__card">
+  <div class="auth__head">
+    <span class="brand__mark" style="width:40px;height:40px">{{iconFilled "graphic_eq" true 20}}</span>
+    <h1 class="t-headline-md">Masuk ke Admin Panel</h1>
+    <p class="t-body-md muted">Masuk dengan kata sandi operator addon.</p>
+  </div>
+  <form class="auth__form" method="post" action="/masuk">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label class="field__label" for="login-password">Kata Sandi Admin</label>
+      <div class="input-wrap">
+        {{icon "shield_lock" 15}}
+        <input class="input" id="login-password" name="password" type="password" autocomplete="current-password" required autofocus>
+        <button type="button" class="input-wrap__action" data-reveal="#login-password" aria-label="Tampilkan kata sandi">
+          {{icon "visibility" 15}}
+        </button>
+      </div>
+    </div>
+    {{with .Login.Error}}{{template "alert" (flash "error" .)}}{{end}}
+    <button type="submit" class="btn btn--primary btn--block">{{icon "shield_lock" 15}}<span>Masuk</span></button>
+    <div class="auth__meta">
+      <span class="t-label-sm muted">Sesi berakhir 12 jam</span>
+      <a class="t-label-sm accent-ink" href="/">Kembali ke portal</a>
+    </div>
+  </form>
+  <div class="auth__foot">
+    {{icon "shield_lock" 13}}
+    <span>Hanya untuk operator. Portal publik tidak butuh kata sandi.</span>
+  </div>
+</div>
+<p class="auth__caption">BD Addon · BitChord Desktop Console</p>
+{{end}}

@@ -1,0 +1,1252 @@
+package console_test
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/efzynx/bd-addon/internal/addon"
+	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/console"
+	"github.com/efzynx/bd-addon/internal/limits"
+	"github.com/efzynx/bd-addon/internal/store"
+)
+
+const testAdminPassword = "rahasia-operator"
+
+// ---- harness -------------------------------------------------------------
+
+// fakeClock memungkinkan test memajukan waktu (jeda login 15 menit) tanpa
+// menunggu 15 menit nyata. Mulai dari sekarang supaya perhitungan masa berlaku
+// key tetap masuk akal.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: time.Now()} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// harness adalah satu konsol + addon + DB sementara untuk satu test.
+type harness struct {
+	t     *testing.T
+	db    *sql.DB
+	cfg   *config.Config
+	clock *fakeClock
+	srv   *httptest.Server
+	addon *addon.Server
+	lim   *limits.Limits
+	web   *http.Client
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	dir := t.TempDir()
+
+	cfg := &config.Config{
+		DBPath:            dir + "/bd.db",
+		CacheDir:          dir + "/cache",
+		AdminPassword:     testAdminPassword,
+		Insecure:          true, // httptest memakai http; cookie Secure tidak akan dikirim
+		MediaSecret:       strings.Repeat("k", 40),
+		BitchordAuthMode:  "log",
+		CatalogBase:       "https://catalog.test",
+		UpstreamUserAgent: "bd-addon-test",
+		// Settings kecil: batas mudah dicapai di test tanpa data besar.
+		DailyTracksPerIP:  7,
+		DailyBudgetGB:     2,
+		MediaConcurrency:  2,
+		KeyTTLDays:        30,
+		KeyMaxDailyTracks: 10,
+		KeyCreatePerHour:  5,
+	}
+
+	db, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	settings, err := store.LoadSettings(db, cfg)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+
+	lim := limits.New(db, cfg, settings)
+	t.Cleanup(lim.Close)
+
+	clock := newFakeClock()
+	handler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Now: clock.Now})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	addonSrv := addon.NewServerWith(db, cfg, addon.Deps{Limits: lim})
+	t.Cleanup(addonSrv.Close)
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	return &harness{t: t, db: db, cfg: cfg, clock: clock, srv: srv, addon: addonSrv, lim: lim, web: client}
+}
+
+// do menjalankan satu request dan mengembalikan respons + body.
+func (h *harness) do(method, path string, form url.Values, headers map[string]string) (*http.Response, string) {
+	h.t.Helper()
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequest(method, h.srv.URL+path, body)
+	if err != nil {
+		h.t.Fatalf("NewRequest %s: %v", path, err)
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := h.web.Do(req)
+	if err != nil {
+		h.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		h.t.Fatalf("baca body %s: %v", path, err)
+	}
+	return resp, string(raw)
+}
+
+func (h *harness) get(path string) (*http.Response, string) {
+	h.t.Helper()
+	return h.do(http.MethodGet, path, nil, nil)
+}
+
+func (h *harness) post(path string, form url.Values, headers map[string]string) (*http.Response, string) {
+	h.t.Helper()
+	return h.do(http.MethodPost, path, form, headers)
+}
+
+var csrfPattern = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+// csrf mengambil token CSRF dari halaman yang memuatnya (form pengaturan).
+func (h *harness) csrf() string {
+	h.t.Helper()
+	_, body := h.get("/admin/pengaturan")
+	m := csrfPattern.FindStringSubmatch(body)
+	if len(m) != 2 {
+		h.t.Fatalf("token CSRF tidak ditemukan di /admin/pengaturan")
+	}
+	return m[1]
+}
+
+// login membuat sesi operator dan mengembalikan token CSRF-nya.
+func (h *harness) login() string {
+	h.t.Helper()
+	resp, body := h.post("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		h.t.Fatalf("login = %d (%s), mau 303", resp.StatusCode, firstLine(body))
+	}
+	if loc := resp.Header.Get("Location"); loc != "/admin" {
+		h.t.Fatalf("login redirect = %q, mau /admin", loc)
+	}
+	return h.csrf()
+}
+
+// keysOf membaca seluruh baris keys sebagai potret sederhana.
+func (h *harness) keys() []store.Key {
+	h.t.Helper()
+	rows, _, err := store.ListKeys(h.db, store.ListOpts{Limit: 100})
+	if err != nil {
+		h.t.Fatalf("ListKeys: %v", err)
+	}
+	out := make([]store.Key, 0, len(rows))
+	for _, k := range rows {
+		out = append(out, *k)
+	}
+	return out
+}
+
+func (h *harness) keyCount() int {
+	h.t.Helper()
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM keys`).Scan(&n); err != nil {
+		h.t.Fatalf("hitung keys: %v", err)
+	}
+	return n
+}
+
+// addonStatus memanggil manifest addon untuk satu key.
+func (h *harness) addonStatus(key string) int {
+	h.t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/"+key+"/manifest.json", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	h.addon.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+// ipHashFor menghitung ip_hash yang dipakai handler untuk alamat test.
+func (h *harness) ipHashFor(ip string) string {
+	h.t.Helper()
+	salt, err := store.IPSalt(h.db)
+	if err != nil {
+		h.t.Fatalf("IPSalt: %v", err)
+	}
+	return store.HashIP(salt, ip)
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+var keyPattern = regexp.MustCompile(`bd_live_[a-z2-7]{26}`)
+
+func plainKeyIn(t *testing.T, body string) string {
+	t.Helper()
+	m := keyPattern.FindString(body)
+	if m == "" {
+		t.Fatalf("key tidak ditemukan di respons (%d byte)", len(body))
+	}
+	return m
+}
+
+// ---- login ---------------------------------------------------------------
+
+func TestLoginLockout(t *testing.T) {
+	h := newHarness(t)
+
+	// Empat kegagalan pertama: pesan 09b dengan sisa percobaan menurun.
+	for want := 4; want >= 1; want-- {
+		resp, body := h.post("/masuk", url.Values{"password": {"salah"}}, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("kegagalan ke-%d = %d, mau 401", 5-want, resp.StatusCode)
+		}
+		msg := "Sisa " + string(rune('0'+want)) + " percobaan sebelum jeda 15 menit."
+		if !strings.Contains(body, msg) {
+			t.Fatalf("body tanpa %q: %s", msg, firstLine(body))
+		}
+	}
+
+	// Kegagalan kelima memulai jeda.
+	resp, body := h.post("/masuk", url.Values{"password": {"salah"}}, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("kegagalan ke-5 = %d, mau 429", resp.StatusCode)
+	}
+	if !strings.Contains(body, "Coba lagi dalam 15 menit") {
+		t.Fatalf("body tanpa pesan jeda: %s", firstLine(body))
+	}
+
+	// Percobaan ke-6 dengan kata sandi BENAR tetap ditolak selama jeda.
+	resp, body = h.post("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("percobaan ke-6 = %d, mau 429 (jeda)", resp.StatusCode)
+	}
+	if !strings.Contains(body, "Coba lagi dalam") {
+		t.Fatalf("body tanpa pesan jeda: %s", firstLine(body))
+	}
+	for _, c := range h.web.Jar.Cookies(mustURL(t, h.srv.URL)) {
+		if c.Name == "bd_session" {
+			t.Fatal("tidak boleh ada cookie sesi selama jeda")
+		}
+	}
+
+	// Setelah 15 menit, kata sandi benar diterima lagi.
+	h.clock.Advance(16 * time.Minute)
+	resp, body = h.post("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("setelah jeda = %d (%s), mau 303", resp.StatusCode, firstLine(body))
+	}
+	resp, body = h.get("/admin")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin setelah login = %d, mau 200", resp.StatusCode)
+	}
+	if !strings.Contains(body, "Ringkasan Admin") {
+		t.Fatal("halaman admin tidak ter-render")
+	}
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return u
+}
+
+// ---- CSRF ----------------------------------------------------------------
+
+func TestAdminPOSTRequiresCSRF(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	t.Run("tanpa token", func(t *testing.T) {
+		resp, body := h.post("/admin/key", url.Values{"nama": {"Tanpa CSRF"}}, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("code = %d, mau 403", resp.StatusCode)
+		}
+		if !strings.Contains(body, "Akses ditolak") {
+			t.Fatal("halaman 403 tidak memuat copy 'Akses ditolak'")
+		}
+		if h.keyCount() != 0 {
+			t.Fatal("key tidak boleh terbit tanpa CSRF")
+		}
+	})
+
+	t.Run("origin asing", func(t *testing.T) {
+		resp, body := h.post("/admin/key",
+			url.Values{"csrf": {csrf}, "nama": {"Origin Evil"}},
+			map[string]string{"Origin": "https://evil.test"})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("code = %d, mau 403", resp.StatusCode)
+		}
+		if !strings.Contains(body, "Akses ditolak") {
+			t.Fatal("halaman 403 tidak memuat copy 'Akses ditolak'")
+		}
+		if h.keyCount() != 0 {
+			t.Fatal("key tidak boleh terbit dari origin asing")
+		}
+	})
+
+	t.Run("sec-fetch-site lintas situs", func(t *testing.T) {
+		resp, _ := h.post("/admin/key",
+			url.Values{"csrf": {csrf}, "nama": {"Lintas Situs"}},
+			map[string]string{"Sec-Fetch-Site": "cross-site"})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("code = %d, mau 403", resp.StatusCode)
+		}
+	})
+
+	t.Run("token benar", func(t *testing.T) {
+		resp, body := h.post("/admin/key",
+			url.Values{"csrf": {csrf}, "nama": {"StudioEQ"}, "unlimited": {"0"}},
+			map[string]string{"Origin": h.srv.URL, "Sec-Fetch-Site": "same-origin"})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("code = %d, mau 200", resp.StatusCode)
+		}
+		if !strings.Contains(body, "API Key Terbit") {
+			t.Fatal("dialog 'API Key Terbit' tidak muncul")
+		}
+	})
+
+	t.Run("tanpa sesi", func(t *testing.T) {
+		h2 := newHarness(t)
+		resp, body := h2.post("/admin/cabut-semua", url.Values{"csrf": {"apa saja"}}, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("code = %d, mau 403", resp.StatusCode)
+		}
+		if !strings.Contains(body, "Sesi berakhir") && !strings.Contains(body, "Akses ditolak") {
+			t.Fatalf("body 403 tak dikenal: %s", firstLine(body))
+		}
+	})
+}
+
+// ---- portal --------------------------------------------------------------
+
+func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
+	h := newHarness(t)
+
+	resp, body := h.post("/", url.Values{"nama": {"Portal Key"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d (%s), mau 200 (kredensial sekali tampil)", resp.StatusCode, firstLine(body))
+	}
+	plain := plainKeyIn(t, body)
+	if !strings.Contains(body, "Kredensial baru") {
+		t.Fatal("panel kredensial tidak dirender")
+	}
+	if !strings.Contains(body, `data-copy="`+plain+`"`) {
+		t.Fatal("tombol salin tidak memuat key")
+	}
+	if strings.Contains(body, "rahasia123") {
+		t.Fatal("password tidak boleh dipantulkan ke halaman")
+	}
+
+	row, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	sum := sha256.Sum256([]byte(plain))
+	if want := hex.EncodeToString(sum[:]); row.Hash != want {
+		t.Fatalf("hash di DB = %s, mau %s", row.Hash, want)
+	}
+	if row.PasswordHash == nil || !strings.HasPrefix(*row.PasswordHash, "$argon2id$") {
+		t.Fatalf("password_hash bukan argon2id: %v", row.PasswordHash)
+	}
+	if row.Note != "Portal Key" {
+		t.Fatalf("note = %q", row.Note)
+	}
+	if row.IPHash == nil || *row.IPHash != h.ipHashFor("127.0.0.1") {
+		t.Fatalf("ip_hash = %v, mau hash IP peminta", row.IPHash)
+	}
+	if row.ExpiresAt-row.CreatedAt != 30*store.DaySeconds {
+		t.Fatalf("masa berlaku = %d detik, mau 30 hari", row.ExpiresAt-row.CreatedAt)
+	}
+
+	t.Run("password terlalu pendek", func(t *testing.T) {
+		before := h.keyCount()
+		resp, body := h.post("/", url.Values{"nama": {"Pendek"}, "password": {"pendek"}}, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("code = %d, mau 400", resp.StatusCode)
+		}
+		if !strings.Contains(body, "Password Key minimal 8 karakter.") {
+			t.Fatal("copy kesalahan tidak muncul")
+		}
+		if h.keyCount() != before {
+			t.Fatal("key tidak boleh terbit saat password terlalu pendek")
+		}
+	})
+
+	t.Run("nama terlalu panjang", func(t *testing.T) {
+		before := h.keyCount()
+		resp, _ := h.post("/", url.Values{"nama": {strings.Repeat("a", 41)}, "password": {"rahasia123"}}, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("code = %d, mau 400", resp.StatusCode)
+		}
+		if h.keyCount() != before {
+			t.Fatal("key tidak boleh terbit saat nama > 40 karakter")
+		}
+	})
+}
+
+func TestPortalCheckStates(t *testing.T) {
+	h := newHarness(t)
+
+	// Tidak ada key → state "tidak valid" dengan copy States.
+	_, body := h.post("/cek", url.Values{"key": {"bd_live_tidakada"}}, nil)
+	if !strings.Contains(body, "Key tidak ditemukan") {
+		t.Fatal("state tidak valid tidak dirender")
+	}
+
+	resp, created := h.post("/", url.Values{"nama": {"Cek Key"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	plain := plainKeyIn(t, created)
+
+	_, body = h.post("/cek", url.Values{"key": {plain}}, nil)
+	if !strings.Contains(body, "Berlaku sampai") {
+		t.Fatal("state valid tidak dirender")
+	}
+	if !strings.Contains(body, "Track hari ini (IP Anda)") {
+		t.Fatal("meter track IP tidak dirender")
+	}
+
+	// Cabut lalu cek lagi: tidak valid (dicabut tidak dibedakan).
+	if err := store.RevokeWithPassword(h.db, plain, "rahasia123"); err != nil {
+		t.Fatalf("RevokeWithPassword: %v", err)
+	}
+	_, body = h.post("/cek", url.Values{"key": {plain}}, nil)
+	if !strings.Contains(body, "Key tidak ditemukan") {
+		t.Fatal("key dicabut harus tampil sebagai tidak valid")
+	}
+}
+
+func TestPortalRevoke(t *testing.T) {
+	h := newHarness(t)
+
+	resp, created := h.post("/", url.Values{"nama": {"Cabut Portal"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	plain := plainKeyIn(t, created)
+
+	row, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	if h.addonStatus(plain) != http.StatusOK {
+		t.Fatalf("manifest key aktif = %d, mau 200", h.addonStatus(plain))
+	}
+
+	// Password salah: pesan gagal, revoked_at tetap NULL.
+	resp, _ = h.post("/", url.Values{"key": {plain}, "password": {"salah-banget"}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("cabut salah = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/?flash=cabut-gagal" {
+		t.Fatalf("Location = %q, mau /?flash=cabut-gagal", loc)
+	}
+	still, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey setelah gagal: %v", err)
+	}
+	if still.RevokedAt != nil {
+		t.Fatal("revoked_at harus tetap NULL setelah password salah")
+	}
+	_, page := h.get("/?flash=cabut-gagal")
+	if !strings.Contains(page, "Key tidak bisa dicabut") {
+		t.Fatal("alert 'Key tidak bisa dicabut' tidak dirender")
+	}
+
+	// Password benar: dicabut, addon 404.
+	resp, _ = h.post("/", url.Values{"key": {plain}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("cabut benar = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/?flash=cabut" {
+		t.Fatalf("Location = %q, mau /?flash=cabut", loc)
+	}
+	revoked, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey setelah cabut: %v", err)
+	}
+	if revoked.RevokedAt == nil {
+		t.Fatal("revoked_at harus terisi")
+	}
+	if got := h.addonStatus(plain); got != http.StatusNotFound {
+		t.Fatalf("manifest key dicabut = %d, mau 404", got)
+	}
+	_ = row
+}
+
+func TestPortalCreateRateLimit(t *testing.T) {
+	h := newHarness(t)
+
+	codes := make([]int, 0, 6)
+	for i := 0; i < 6; i++ {
+		resp, body := h.post("/", url.Values{
+			"nama":     {"Banjir " + string(rune('A'+i))},
+			"password": {"rahasia123"},
+		}, nil)
+		codes = append(codes, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if !strings.Contains(body, "Batas 5 key per jam tercapai. Coba lagi dalam") {
+				t.Fatalf("copy rate limit tidak muncul: %s", firstLine(body))
+			}
+			if !strings.Contains(body, "menit.") {
+				t.Fatal("copy rate limit tanpa satuan menit")
+			}
+		}
+	}
+	// 5 pertama diterima, ke-6 ditolak 429.
+	for i := 0; i < 5; i++ {
+		if codes[i] != http.StatusOK {
+			t.Fatalf("percobaan ke-%d = %d, mau 200", i+1, codes[i])
+		}
+	}
+	if codes[5] != http.StatusTooManyRequests {
+		t.Fatalf("percobaan ke-6 = %d, mau 429", codes[5])
+	}
+	if h.keyCount() != 5 {
+		t.Fatalf("key di DB = %d, mau 5", h.keyCount())
+	}
+}
+
+// ---- admin CRUD ----------------------------------------------------------
+
+func TestAdminCreateAndCrud(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	// Buat tanpa Password Key: password_hash harus NULL.
+	resp, body := h.post("/admin/key", url.Values{
+		"csrf": {csrf}, "nama": {"Admin Key"}, "daily_tracks": {"5"},
+		"daily_mb": {"2"}, "slots": {"1"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat admin = %d (%s), mau 200", resp.StatusCode, firstLine(body))
+	}
+	plain := plainKeyIn(t, body)
+	if !strings.Contains(body, "API Key Terbit") {
+		t.Fatal("dialog API Key Terbit tidak dirender")
+	}
+
+	key, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	if key.PasswordHash != nil {
+		t.Fatal("key admin tidak boleh punya password_hash")
+	}
+	if key.DailyTracks == nil || *key.DailyTracks != 5 {
+		t.Fatalf("daily_tracks = %v, mau 5", key.DailyTracks)
+	}
+	if key.DailyMB == nil || *key.DailyMB != 2*1024 {
+		t.Fatalf("daily_mb = %v, mau %d (2 GB → MB)", key.DailyMB, 2*1024)
+	}
+	if key.Slots == nil || *key.Slots != 1 {
+		t.Fatalf("slots = %v, mau 1", key.Slots)
+	}
+	if got := h.addonStatus(plain); got != http.StatusOK {
+		t.Fatalf("manifest key baru = %d, mau 200", got)
+	}
+
+	id := key.ID
+
+	// Ubah status → dicabut (lewat path yang dipakai dialog Edit).
+	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
+		"csrf": {csrf}, "nama": {"Admin Key"}, "status": {"dicabut"},
+		"hari": {"30"}, "slots": {"1"}, "daily_tracks": {"5"}, "daily_mb": {"2"},
+		"unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("ubah = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/admin/key?flash=ubah" {
+		t.Fatalf("Location = %q", loc)
+	}
+	revoked, err := store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if revoked.RevokedAt == nil {
+		t.Fatal("status dicabut tidak tersimpan")
+	}
+	if got := h.addonStatus(plain); got != http.StatusNotFound {
+		t.Fatalf("manifest setelah dicabut = %d, mau 404", got)
+	}
+
+	// Pulihkan.
+	resp, _ = h.post("/admin/pulihkan", url.Values{"csrf": {csrf}, "id": {itoa(id)}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("pulihkan = %d, mau 303", resp.StatusCode)
+	}
+	restored, err := store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if restored.RevokedAt != nil {
+		t.Fatal("pulihkan tidak mengosongkan revoked_at")
+	}
+	if got := h.addonStatus(plain); got != http.StatusOK {
+		t.Fatalf("manifest setelah pulih = %d, mau 200", got)
+	}
+
+	// Ubah masa berlaku: 30 hari dihitung dari created_at.
+	resp, _ = h.post("/admin/ubah", url.Values{
+		"csrf": {csrf}, "id": {itoa(id)}, "nama": {"Admin Key (ubah)"},
+		"status": {"aktif"}, "hari": {"10"}, "slots": {"0"},
+		"daily_tracks": {"0"}, "daily_mb": {"0"}, "unlimited": {"1"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("ubah kedua = %d, mau 303", resp.StatusCode)
+	}
+	changed, err := store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if changed.ExpiresAt != changed.CreatedAt+10*store.DaySeconds {
+		t.Fatalf("expires_at = %d, mau created_at+10 hari (%d)", changed.ExpiresAt, changed.CreatedAt+10*store.DaySeconds)
+	}
+	if changed.Note != "Admin Key (ubah)" {
+		t.Fatalf("note = %q", changed.Note)
+	}
+	if !changed.Unlimited {
+		t.Fatal("unlimited tidak tersimpan")
+	}
+	if changed.DailyTracks != nil || changed.DailyMB != nil || changed.Slots != nil {
+		t.Fatalf("override harus jadi NULL: tracks=%v mb=%v slots=%v",
+			changed.DailyTracks, changed.DailyMB, changed.Slots)
+	}
+
+	// Hapus permanen (jalur dialog Hapus).
+	resp, _ = h.post("/admin/key/"+itoa(id)+"/hapus", url.Values{"csrf": {csrf}, "id": {itoa(id)}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("hapus = %d, mau 303", resp.StatusCode)
+	}
+	if _, err := store.FindByID(h.db, id); err == nil {
+		t.Fatal("key masih ada setelah hapus permanen")
+	}
+}
+
+// TestAdminUpdateRejectsOverLimit menjamin nilai di atas batas ditolak tanpa
+// mengubah baris. daily_mb ikut diperiksa karena dialog Edit Fase 4 mem-prefill
+// nilai MB ke field berlabel GB: tanpa batas ini, menyimpan ulang bisa
+// melipatgandakan override 1024×.
+func TestAdminUpdateRejectsOverLimit(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	resp, body := h.post("/admin/key", url.Values{
+		"csrf": {csrf}, "nama": {"Batas"}, "daily_tracks": {"5"},
+		"daily_mb": {"0"}, "slots": {"0"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	plain := plainKeyIn(t, body)
+	k, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	id := k.ID
+
+	// kuota_maks_per_key = 10 → 11 harus ditolak dan tidak mengubah apa pun.
+	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
+		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
+		"slots": {"0"}, "daily_tracks": {"11"}, "daily_mb": {"0"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("ubah = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/admin/key?flash=gagal" {
+		t.Fatalf("Location = %q, mau /admin/key?flash=gagal", loc)
+	}
+	_, page := h.get("/admin/key?flash=gagal")
+	if !strings.Contains(page, "Nilai tidak valid") {
+		t.Fatal("alert 'Nilai tidak valid' tidak dirender")
+	}
+	after, err := store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if after.DailyTracks == nil || *after.DailyTracks != 5 {
+		t.Fatalf("daily_tracks berubah jadi %v, mau tetap 5", after.DailyTracks)
+	}
+
+	// daily_mb 2048 "GB" (prefill MB dari dialog Edit) di atas budget 2 GB →
+	// ditolak, tidak ada yang berubah.
+	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
+		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
+		"slots": {"0"}, "daily_tracks": {"5"}, "daily_mb": {"2048"}, "unlimited": {"0"},
+	}, nil)
+	if loc := resp.Header.Get("Location"); loc != "/admin/key?flash=gagal" {
+		t.Fatalf("Location daily_mb = %q, mau /admin/key?flash=gagal", loc)
+	}
+	after, err = store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if after.DailyMB != nil {
+		t.Fatalf("daily_mb berubah jadi %v, mau tetap NULL", *after.DailyMB)
+	}
+
+	// Nilai sah tetap tersimpan: 1 GB → 1024 MB.
+	resp, _ = h.post("/admin/key/"+itoa(id), url.Values{
+		"csrf": {csrf}, "nama": {"Batas"}, "status": {"aktif"}, "hari": {"30"},
+		"slots": {"0"}, "daily_tracks": {"5"}, "daily_mb": {"1"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("ubah sah = %d, mau 303", resp.StatusCode)
+	}
+	after, err = store.FindByID(h.db, id)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if after.DailyMB == nil || *after.DailyMB != 1024 {
+		t.Fatalf("daily_mb = %v, mau 1024 (1 GB → MB)", after.DailyMB)
+	}
+}
+
+func TestAdminRevokeAll(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	for i := 0; i < 3; i++ {
+		resp, _ := h.post("/admin/key", url.Values{
+			"csrf": {csrf}, "nama": {"Massal " + string(rune('A'+i))},
+			"unlimited": {"0"},
+		}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("buat ke-%d = %d", i+1, resp.StatusCode)
+		}
+	}
+
+	resp, _ := h.post("/admin/cabut-semua", url.Values{"csrf": {csrf}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("cabut-semua = %d, mau 303", resp.StatusCode)
+	}
+	for _, k := range h.keys() {
+		if k.RevokedAt == nil {
+			t.Fatalf("key #%d masih aktif setelah cabut-semua", k.ID)
+		}
+	}
+}
+
+// ---- pengaturan ----------------------------------------------------------
+
+func TestSettingsValidation(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+
+	base := url.Values{
+		"csrf":                {csrf},
+		"durasi_maksimal_key": {"30"},
+		"kuota_per_ip":        {"7"},
+		"kuota_maks_per_key":  {"10"},
+		"budget_harian":       {"2"},
+		"stream_bersamaan":    {"2"},
+		"buat_key_per_jam":    {"5"},
+	}
+
+	// Durasi 31 ditolak; nilai lama (30) tetap.
+	bad := cloneValues(base)
+	bad.Set("durasi_maksimal_key", "31")
+	resp, _ := h.post("/admin/pengaturan", bad, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("set 31 = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/admin/pengaturan?flash=invalid&p=durasi_maksimal_key" {
+		t.Fatalf("Location = %q", loc)
+	}
+	saved, err := store.LoadSettings(h.db, h.cfg)
+	if err != nil {
+		t.Fatalf("LoadSettings: %v", err)
+	}
+	if saved.DurasiMaksimalKey != 30 {
+		t.Fatalf("durasi = %d, mau tetap 30", saved.DurasiMaksimalKey)
+	}
+	_, page := h.get("/admin/pengaturan?flash=invalid&p=durasi_maksimal_key")
+	if !strings.Contains(page, "Durasi maksimal tidak boleh lebih dari 30 hari. Nilai lama dipakai.") {
+		t.Fatal("alert invalid tidak dirender")
+	}
+
+	// Nilai nol ditolak tanpa menulis apa pun.
+	zero := cloneValues(base)
+	zero.Set("kuota_per_ip", "0")
+	resp, _ = h.post("/admin/pengaturan", zero, nil)
+	if loc := resp.Header.Get("Location"); loc != "/admin/pengaturan?flash=invalid&p=kuota_per_ip" {
+		t.Fatalf("Location = %q", loc)
+	}
+	if got, _ := store.LoadSettings(h.db, h.cfg); got.KuotaPerIP != 7 {
+		t.Fatalf("kuota_per_ip = %d, mau tetap 7", got.KuotaPerIP)
+	}
+
+	// Durasi 7 diterima dan langsung dipakai request berikutnya.
+	good := cloneValues(base)
+	good.Set("durasi_maksimal_key", "7")
+	resp, _ = h.post("/admin/pengaturan", good, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("set 7 = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/admin/pengaturan?flash=simpan" {
+		t.Fatalf("Location = %q", loc)
+	}
+	if got, _ := store.LoadSettings(h.db, h.cfg); got.DurasiMaksimalKey != 7 {
+		t.Fatalf("durasi = %d, mau 7", got.DurasiMaksimalKey)
+	}
+	_, page = h.get("/admin/pengaturan?flash=simpan")
+	if !strings.Contains(page, "Pengaturan disimpan. Berlaku untuk request berikutnya.") {
+		t.Fatal("alert tersimpan tidak dirender")
+	}
+	_, portal := h.get("/")
+	if !strings.Contains(portal, "7 hari") {
+		t.Fatal("portal tidak memakai durasi baru")
+	}
+
+	// Key portal berikutnya benar-benar memakai 7 hari.
+	resp, body := h.post("/", url.Values{"nama": {"Tujuh Hari"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	k, err := store.FindByKey(h.db, plainKeyIn(t, body))
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	if got := k.ExpiresAt - k.CreatedAt; got != 7*store.DaySeconds {
+		t.Fatalf("masa berlaku = %d detik, mau 7 hari", got)
+	}
+}
+
+func cloneValues(v url.Values) url.Values {
+	out := make(url.Values, len(v))
+	for k, vals := range v {
+		out[k] = append([]string(nil), vals...)
+	}
+	return out
+}
+
+// ---- /api/status ---------------------------------------------------------
+
+func TestAPIStatus(t *testing.T) {
+	h := newHarness(t)
+
+	resp, created := h.post("/", url.Values{"nama": {"Status Key"}, "password": {"rahasia123"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	plain := plainKeyIn(t, created)
+	row, err := store.FindByKey(h.db, plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+
+	// Pemakaian nyata: 3 track dan 1.500 byte dari IP peminta hari ini.
+	day := config.WIBDay(h.clock.Now())
+	ipHash := h.ipHashFor("127.0.0.1")
+	if err := store.AddUsageIP(h.db, day, ipHash, 1500, 3); err != nil {
+		t.Fatalf("AddUsageIP: %v", err)
+	}
+	if err := store.AddUsage(h.db, row.ID, day, 1500, 3); err != nil {
+		t.Fatalf("AddUsage: %v", err)
+	}
+
+	resp, body := h.get("/api/status?key=" + plain)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("api/status = %d, mau 200", resp.StatusCode)
+	}
+	got := decodeJSON(t, body)
+	for k, want := range map[string]any{
+		"valid":        true,
+		"status":       "aktif",
+		"note":         "Status Key",
+		"tracks_today": float64(3),
+		"tracks_cap":   float64(7),
+		"budget_used":  float64(1500),
+		"budget_cap":   float64(2) * float64(1<<30),
+		"day":          day,
+		"reset_at":     "00:00 WIB",
+	} {
+		if got[k] != want {
+			t.Errorf("%s = %v, mau %v", k, got[k], want)
+		}
+	}
+	if _, ok := got["expires_at"]; !ok {
+		t.Error("expires_at tidak ada")
+	}
+	if _, ok := got["days_left"]; !ok {
+		t.Error("days_left tidak ada")
+	}
+	if strings.Contains(body, "rahasia123") || strings.Contains(body, row.Hash) {
+		t.Fatal("api/status tidak boleh memuat password atau hash")
+	}
+
+	// Key tidak dikenal: 200 + valid:false (bukan 404).
+	resp, body = h.get("/api/status?key=bd_live_asing")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("key asing = %d, mau 200", resp.StatusCode)
+	}
+	got = decodeJSON(t, body)
+	if got["valid"] != false || got["status"] != "tidak-valid" {
+		t.Fatalf("key asing = %v", got)
+	}
+
+	// Key dicabut: valid:false dengan status dicabut.
+	if err := store.RevokeByID(h.db, row.ID); err != nil {
+		t.Fatalf("RevokeByID: %v", err)
+	}
+	_, body = h.get("/api/status?key=" + plain)
+	if got := decodeJSON(t, body); got["valid"] != false || got["status"] != "dicabut" {
+		t.Fatalf("key dicabut = %v", got)
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	h := newHarness(t)
+	resp, body := h.get("/healthz")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz = %d, mau 200", resp.StatusCode)
+	}
+	got := decodeJSON(t, body)
+	if got["ok"] != true || got["db"] != "ok" || got["version"] == "" || got["day"] == "" {
+		t.Fatalf("healthz = %v", got)
+	}
+}
+
+// ---- halaman admin -------------------------------------------------------
+
+func TestAdminPagesRequireSession(t *testing.T) {
+	h := newHarness(t)
+
+	for _, path := range []string{"/admin", "/admin/key", "/admin/pengaturan", "/partials/dialog/tambah"} {
+		resp, _ := h.get(path)
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("GET %s tanpa sesi = %d, mau 303 ke /masuk", path, resp.StatusCode)
+		}
+		if loc := resp.Header.Get("Location"); loc != "/masuk" {
+			t.Fatalf("GET %s redirect = %q", path, loc)
+		}
+	}
+
+	// Logout menghapus sesi.
+	h.login()
+	resp, _ := h.post("/keluar", nil, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("keluar = %d, mau 303", resp.StatusCode)
+	}
+	if resp, _ := h.get("/admin"); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("GET /admin setelah keluar = %d, mau 303", resp.StatusCode)
+	}
+}
+
+func TestAdminPagesRender(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+
+	for _, path := range []string{"/admin", "/admin/key", "/admin/pengaturan"} {
+		resp, body := h.get(path)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, mau 200", path, resp.StatusCode)
+		}
+		if path == "/admin/pengaturan" && !strings.Contains(body, `name="csrf"`) {
+			t.Fatalf("GET %s tidak memuat token CSRF", path)
+		}
+	}
+
+	// Dialog yang diambil HTMX wajib membawa token sesi yang sedang aktif.
+	// (Daftar key sendiri sudah memuat form fallback tanpa JavaScript; lihat
+	// TestAdminKeyNoJSFallback.)
+	want := h.csrf()
+	resp, dialog := h.get("/partials/dialog/tambah")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dialog tambah = %d, mau 200", resp.StatusCode)
+	}
+	if !strings.Contains(dialog, `name="csrf" value="`+want+`"`) {
+		t.Fatal("dialog tambah tidak memuat token CSRF sesi")
+	}
+
+	// Dialog tanpa JavaScript (?dialog=tambah) tetap dirender penuh.
+	resp, dialogPage := h.get("/admin/key?dialog=tambah")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/key?dialog=tambah = %d, mau 200", resp.StatusCode)
+	}
+	if !strings.Contains(dialogPage, "Tambah API Key") || !strings.Contains(dialogPage, `name="csrf"`) {
+		t.Fatal("dialog Tambah (fallback non-HTMX) tidak lengkap")
+	}
+
+	// Edit fallback (?id= dan /admin/key/{id}).
+	resp, created := h.post("/admin/key", url.Values{
+		"csrf": {h.csrf()}, "nama": {"Edit Fallback"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat = %d", resp.StatusCode)
+	}
+	k, err := store.FindByKey(h.db, plainKeyIn(t, created))
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	for _, path := range []string{"/admin/key?id=" + itoa(k.ID), "/admin/key/" + itoa(k.ID)} {
+		resp, body := h.get(path)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, mau 200", path, resp.StatusCode)
+		}
+		if !strings.Contains(body, "Edit API Key") {
+			t.Fatalf("GET %s bukan halaman edit", path)
+		}
+	}
+}
+
+// ---- fallback tanpa JavaScript (§10) -------------------------------------
+
+// noscriptPattern mengambil isi setiap blok <noscript> di halaman. Blok itu
+// satu-satunya tempat markup fallback tanpa JavaScript dipasang: browser yang
+// menjalankan skrip tidak pernah merendernya, jadi tata letak desain tetap.
+var noscriptPattern = regexp.MustCompile(`(?s)<noscript>(.*?)</noscript>`)
+
+// noscriptHTML menggabungkan seluruh isi <noscript> menjadi satu string.
+func noscriptHTML(body string) string {
+	var parts []string
+	for _, m := range noscriptPattern.FindAllStringSubmatch(body, -1) {
+		parts = append(parts, m[1])
+	}
+	return strings.Join(parts, "\n")
+}
+
+// TestAdminKeyNoJSFallback menjamin keempat alur admin (tambah, edit, hapus,
+// cabut/pulihkan) punya form POST biasa + token CSRF sesi di dalam <noscript>,
+// dan bahwa kiriman form itu benar-benar diproses sebagai halaman penuh
+// (303 + flash), bukan partial HTMX. Tanpa ini, pemakai dengan JavaScript mati
+// tidak bisa mengelola key sama sekali.
+func TestAdminKeyNoJSFallback(t *testing.T) {
+	h := newHarness(t)
+	token := h.login()
+
+	// 1. Halaman daftar kosong: form Tambah harus sudah ada, tanpa dialog HTMX.
+	resp, body := h.get("/admin/key")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/key = %d, mau 200", resp.StatusCode)
+	}
+	fallback := noscriptHTML(body)
+	if !strings.Contains(fallback, `method="post" action="/admin/key">`) {
+		t.Fatal("form Tambah fallback tidak ada di <noscript> /admin/key")
+	}
+	if !strings.Contains(fallback, `name="csrf" value="`+token+`"`) {
+		t.Fatal("form Tambah fallback tidak memuat token CSRF sesi")
+	}
+	// Fallback hanya aman kalau tidak bocor ke luar <noscript>: pemakai dengan
+	// JavaScript hidup tetap melihat desain aslinya (dialog + HTMX). Satu-satunya
+	// form di luar <noscript> adalah toolbar pencarian (GET).
+	if outside := strings.Count(body, "<form") - strings.Count(fallback, "<form"); outside != 1 {
+		t.Fatalf("form di luar <noscript> = %d, mau 1 (toolbar GET)", outside)
+	}
+
+	// 2. Setelah ada key: form cabut + tautan konfirmasi hapus per baris.
+	resp, created := h.post("/admin/key", url.Values{
+		"csrf": {token}, "nama": {"Fallback NoJS"}, "daily_tracks": {"0"},
+		"daily_mb": {"0"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat key = %d, mau 200", resp.StatusCode)
+	}
+	k, err := store.FindByKey(h.db, plainKeyIn(t, created))
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	id := itoa(k.ID)
+
+	resp, body = h.get("/admin/key")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/key berisi key = %d, mau 200", resp.StatusCode)
+	}
+	if n := len(noscriptPattern.FindAllStringSubmatch(body, -1)); n < 2 {
+		t.Fatalf("blok <noscript> = %d, mau 2 (Tambah + aksi per key)", n)
+	}
+	fallback = noscriptHTML(body)
+	if !strings.Contains(fallback, `<form method="post" action="/admin/cabut">`) {
+		t.Fatal("form Cabut fallback tidak ada di /admin/key")
+	}
+	if !strings.Contains(fallback, `name="id" value="`+id+`"`) {
+		t.Fatal("form Cabut fallback tidak membawa id key")
+	}
+	if !strings.Contains(fallback, `href="/admin/key?dialog=hapus&amp;id=`+id+`"`) {
+		t.Fatal("tautan konfirmasi Hapus fallback tidak ada di /admin/key")
+	}
+	if !strings.Contains(fallback, `name="csrf" value="`+token+`"`) {
+		t.Fatal("form aksi fallback tidak memuat token CSRF sesi")
+	}
+
+	// 3. Kirim form fallback apa adanya: hasilnya halaman penuh (303 + flash).
+	resp, _ = h.post("/admin/cabut", url.Values{"csrf": {token}, "id": {id}}, nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/key?flash=cabut" {
+		t.Fatalf("cabut fallback = %d %q, mau 303 /admin/key?flash=cabut",
+			resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if revoked, err := store.FindByID(h.db, k.ID); err != nil || revoked.RevokedAt == nil {
+		t.Fatal("key tidak tercabut lewat form fallback")
+	}
+
+	// Key yang dicabut harus menampilkan form Pulihkan, bukan Cabut.
+	resp, body = h.get("/admin/key")
+	fallback = noscriptHTML(body)
+	if !strings.Contains(fallback, `<form method="post" action="/admin/pulihkan">`) {
+		t.Fatal("form Pulihkan fallback tidak muncul untuk key yang dicabut")
+	}
+	resp, _ = h.post("/admin/pulihkan", url.Values{"csrf": {token}, "id": {id}}, nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/key?flash=pulihkan" {
+		t.Fatalf("pulihkan fallback = %d %q, mau 303 /admin/key?flash=pulihkan",
+			resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// 4. Hapus: konfirmasi tetap halaman penuh, form-nya menunjuk path berbasis id.
+	resp, confirm := h.get("/admin/key?dialog=hapus&id=" + id)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET konfirmasi hapus = %d, mau 200", resp.StatusCode)
+	}
+	if !strings.Contains(confirm, `action="/admin/key/`+id+`/hapus"`) {
+		t.Fatal("form Hapus fallback tidak menunjuk /admin/key/{id}/hapus")
+	}
+	if !strings.Contains(confirm, `name="csrf" value="`+token+`"`) {
+		t.Fatal("form Hapus fallback tidak memuat token CSRF sesi")
+	}
+	resp, _ = h.post("/admin/key/"+id+"/hapus", url.Values{"csrf": {token}, "id": {id}}, nil)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/key?flash=hapus" {
+		t.Fatalf("hapus fallback = %d %q, mau 303 /admin/key?flash=hapus",
+			resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if _, err := store.FindByID(h.db, k.ID); err == nil {
+		t.Fatal("key masih ada setelah hapus lewat form fallback")
+	}
+
+	// 5. Halaman Edit: form POST biasa untuk menyimpan, plus form cabut/pulihkan
+	// pengganti kontrol segmented yang butuh JavaScript.
+	resp, created = h.post("/admin/key", url.Values{
+		"csrf": {token}, "nama": {"Fallback Edit"}, "daily_tracks": {"0"},
+		"daily_mb": {"0"}, "unlimited": {"0"},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat key kedua = %d, mau 200", resp.StatusCode)
+	}
+	k2, err := store.FindByKey(h.db, plainKeyIn(t, created))
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+	id2 := itoa(k2.ID)
+
+	resp, edit := h.get("/admin/key/" + id2)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/key/%s = %d, mau 200", id2, resp.StatusCode)
+	}
+	if !strings.Contains(edit, `method="post" action="/admin/key/`+id2+`"`) {
+		t.Fatal("form Edit (POST /admin/key/{id}) tidak ada")
+	}
+	editFallback := noscriptHTML(edit)
+	for _, action := range []string{"/admin/cabut", "/admin/pulihkan"} {
+		if !strings.Contains(editFallback, `<form method="post" action="`+action+`">`) {
+			t.Fatalf("form %s fallback tidak ada di halaman Edit", action)
+		}
+	}
+	if !strings.Contains(editFallback, `name="csrf" value="`+token+`"`) {
+		t.Fatal("form status fallback di halaman Edit tanpa token CSRF sesi")
+	}
+	if !strings.Contains(editFallback, `name="id" value="`+id2+`"`) {
+		t.Fatal("form status fallback di halaman Edit tanpa id key")
+	}
+	// Form simpan tetap satu-satunya form di luar <noscript> pada halaman Edit.
+	if outside := strings.Count(edit, "<form") - strings.Count(editFallback, "<form"); outside != 1 {
+		t.Fatalf("form di luar <noscript> di halaman Edit = %d, mau 1 (form simpan)", outside)
+	}
+
+	// 6. Permintaan HTMX tetap menerima panel, bukan halaman penuh.
+	resp, partial := h.do(http.MethodGet, "/admin/key", nil, map[string]string{"HX-Request": "true"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/key (HTMX) = %d, mau 200", resp.StatusCode)
+	}
+	if strings.Contains(partial, "<html") {
+		t.Fatal("respons HTMX tidak boleh memuat layout halaman penuh")
+	}
+	if !strings.Contains(partial, "Daftar API key terbit") {
+		t.Fatal("respons HTMX bukan panel daftar key")
+	}
+}
+
+// itoa mengubah id key menjadi string tanpa memanggil strconv di banyak tempat.
+func itoa(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+// decodeJSON membaca body JSON menjadi map sederhana.
+func decodeJSON(t *testing.T, body string) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("JSON tidak valid: %v (%s)", err, firstLine(body))
+	}
+	return out
+}

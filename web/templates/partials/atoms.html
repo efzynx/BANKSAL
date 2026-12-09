@@ -1,0 +1,51 @@
+{{define "badge"}}<span class="badge badge--{{.Tone}}{{if .Small}} badge--sm{{end}}">{{.Label}}</span>{{end}}
+
+{{define "alert"}}{{with .}}<div class="alert alert--{{.Kind}}">{{icon (alertIcon .Kind) 15}}<span class="alert__text">{{.Text}}</span></div>{{end}}{{end}}
+
+{{define "toast"}}{{with .}}<div class="toast toast--{{.Kind}}">{{icon (alertIcon .Kind) 15}}<span>{{.Text}}</span></div>{{end}}{{end}}
+
+{{define "meter"}}
+<div class="meter">
+  <div class="meter__head">
+    <span class="meter__label">{{.Label}}</span>
+    <span class="meter__value">{{.Value}}</span>
+  </div>
+  <div class="track{{if .Thin}} track--thin{{end}}" role="progressbar" aria-label="{{.Label}}" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100">
+    <span class="track__fill track__fill--{{.Tone}}" style="width:{{.Pct}}%"></span>
+  </div>
+</div>
+{{end}}
+
+{{define "kpi_card"}}
+<article class="kpi{{if .Wide}} kpi--wide{{end}}">
+  <div class="kpi__head">
+    <h3 class="kpi__label">{{.Label}}</h3>
+    <span class="icon-tile icon-tile--sm icon-tile--{{.Tone}}">{{icon .Icon 18}}</span>
+  </div>
+  <div class="kpi__body">
+    <p class="kpi__value{{if .Small}} kpi__value--sm{{end}}">{{.Value}}</p>
+    {{if .Bar}}
+    <div class="track" role="progressbar" aria-label="Pemakaian budget hari ini" aria-valuenow="{{.Bar}}" aria-valuemin="0" aria-valuemax="100">
+      <span class="track__fill track__fill--{{.BarTone}}" style="width:{{.Bar}}%"></span>
+    </div>
+    {{end}}
+    {{with .Meter}}{{template "meter" .}}{{end}}
+    {{if .Deltas}}
+    <p class="kpi__delta">
+      {{- range $i, $d := .Deltas}}{{if $i}}<span class="faint" aria-hidden="true">·</span>{{end}}<span class="{{$d.Tone}}">{{$d.Text}}</span>{{end -}}
+    </p>
+    {{end}}
+  </div>
+</article>
+{{end}}
+
+{{define "empty"}}
+<div class="empty{{if .Large}} empty--large{{end}}{{if .Compact}} empty--compact{{end}}{{if .Tight}} empty--tight{{end}}">
+  <span class="empty__icon">{{icon .Icon 22}}</span>
+  <h3 class="{{if .Large}}t-title-lg{{else}}t-title-md{{end}}">{{.Title}}</h3>
+  {{with .Text}}<p class="t-label-sm muted">{{.}}</p>{{end}}
+  {{if .ActionLabel}}
+  <a class="btn btn--primary btn--sm {{if .Large}}empty__action{{end}}" href="{{.ActionHref}}">{{icon .ActionIcon 15}}<span>{{.ActionLabel}}</span></a>
+  {{end}}
+</div>
+{{end}}

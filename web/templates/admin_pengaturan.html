@@ -1,0 +1,130 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Pengaturan</h1>
+    <p class="t-body-lg muted">Batas yang berlaku untuk semua key. Perubahan dipakai request berikutnya, bukan mengubah key yang sudah terbit.</p>
+  </div>
+  <button type="submit" class="btn btn--primary" form="form-pengaturan">{{icon "check" 15}}<span>Simpan Perubahan</span></button>
+</div>
+
+{{template "subnav" .}}
+
+{{with .Settings.Feedback}}{{template "alert" .}}{{end}}
+<div id="settings-dirty" hidden>{{template "alert" (flash "info" "Ada perubahan yang belum disimpan.")}}</div>
+
+{{template "alert" (flash "info" "Menyimpan perubahan mencatat satu event audit. Key yang sudah terbit tetap memakai durasi saat diterbitkan.")}}
+
+<form id="form-pengaturan" method="post" action="/admin/pengaturan" data-dirty-form>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="settings-grid">
+    <div class="stack-24 col-7">
+      <section class="setting-card" aria-labelledby="set-durasi">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="set-durasi">Masa Berlaku Key</h2>
+            <p class="t-label-sm muted">Batas atas umur key baru</p>
+          </div>
+          <span class="icon-tile icon-tile--sm">{{icon "key" 18}}</span>
+        </div>
+        <div class="setting-card__rows">
+          <div class="setting">
+            <label class="setting__label" for="set-durasi-input">Durasi maksimal</label>
+            <div class="number-box">
+              <input id="set-durasi-input" name="durasi_maksimal_key" type="number" min="1" max="30" inputmode="numeric" value="{{.Settings.Limits.Days}}" required>
+              <span class="number-box__unit">hari</span>
+            </div>
+            <p class="setting__hint">Key baru kedaluwarsa otomatis setelah {{.Settings.Limits.Days}} hari.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="setting-card" aria-labelledby="set-kuota">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="set-kuota">Kuota Harian</h2>
+            <p class="t-label-sm muted">Track per alamat IP dan batas atas per key</p>
+          </div>
+          <span class="icon-tile icon-tile--sm icon-tile--info">{{icon "monitoring" 18}}</span>
+        </div>
+        <div class="setting-card__rows">
+          <div class="setting">
+            <label class="setting__label" for="set-kuota-ip">Kuota per IP</label>
+            <div class="number-box">
+              <input id="set-kuota-ip" name="kuota_per_ip" type="number" min="1" max="10000" inputmode="numeric" value="{{.Settings.Limits.TracksPerIP}}" required>
+              <span class="number-box__unit">track / hari</span>
+            </div>
+            <p class="setting__hint">Fairness: satu alamat tidak bisa menghabiskan katalog.</p>
+          </div>
+          <div class="setting">
+            <label class="setting__label" for="set-kuota-key">Kuota maksimal per key</label>
+            <div class="number-box">
+              <input id="set-kuota-key" name="kuota_maks_per_key" type="number" min="1" max="1000" inputmode="numeric" value="{{.Settings.Limits.MaxPerKey}}" required>
+              <span class="number-box__unit">track / hari</span>
+            </div>
+            <p class="setting__hint">Batas atas kalau admin memberi kuota khusus ke satu key.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack-24 col-5">
+      <section class="setting-card" aria-labelledby="set-budget">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="set-budget">Budget Server</h2>
+            <p class="t-label-sm muted">Batas total byte yang boleh dikirim per hari</p>
+          </div>
+          <span class="icon-tile icon-tile--sm icon-tile--success">{{icon "speed" 18}}</span>
+        </div>
+        <div class="setting-card__rows">
+          <div class="setting">
+            <label class="setting__label" for="set-budget-input">Budget harian</label>
+            <div class="number-box">
+              <input id="set-budget-input" name="budget_harian" type="number" min="1" max="10000" inputmode="numeric" value="{{.Settings.Limits.BudgetGB}}" required>
+              <span class="number-box__unit">GB</span>
+            </div>
+            <p class="setting__hint">Kalau habis, request baru ditolak 403 sampai 00:00 WIB.</p>
+          </div>
+          <div class="setting-meter">
+            <div class="meter__head">
+              <span class="meter__label">Terpakai hari ini</span>
+              <span class="meter__value">{{gb .Settings.BudgetUsed}} / {{gb .Settings.BudgetTotal}} GB</span>
+            </div>
+            <div class="track" role="progressbar" aria-label="Budget terpakai hari ini" aria-valuenow="{{pct .Settings.BudgetUsed .Settings.BudgetTotal}}" aria-valuemin="0" aria-valuemax="100">
+              <span class="track__fill track__fill--tertiary" style="width:{{pct .Settings.BudgetUsed .Settings.BudgetTotal}}%"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="setting-card" aria-labelledby="set-teknis">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="set-teknis">Batasan Teknis</h2>
+            <p class="t-label-sm muted">Perlindungan dasar di lapisan HTTP</p>
+          </div>
+          <span class="icon-tile icon-tile--sm">{{icon "shield_lock" 18}}</span>
+        </div>
+        <div class="setting-card__rows">
+          <div class="setting">
+            <label class="setting__label" for="set-slots">Stream bersamaan</label>
+            <div class="number-box">
+              <input id="set-slots" name="stream_bersamaan" type="number" min="1" max="64" inputmode="numeric" value="{{.Settings.Limits.Slots}}" required>
+              <span class="number-box__unit">stream</span>
+            </div>
+            <p class="setting__hint">Per alamat IP, dihitung per track.</p>
+          </div>
+          <div class="setting">
+            <label class="setting__label" for="set-buat">Pembuatan key</label>
+            <div class="number-box">
+              <input id="set-buat" name="buat_key_per_jam" type="number" min="1" max="120" inputmode="numeric" value="{{.Settings.Limits.KeysPerHour}}" required>
+              <span class="number-box__unit">per jam</span>
+            </div>
+            <p class="setting__hint">Per alamat IP, mencegah spam key.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</form>
+{{end}}

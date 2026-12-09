@@ -1,0 +1,613 @@
+# BD Addon — Arsitektur
+
+Rewrite **BitChord Desktop Addon** dari Node/Fastify (`BitChord-Addon-efzyn`) menjadi
+satu binary Go. Dokumen ini adalah acuan tunggal untuk semua fase: skema, endpoint,
+semantik limit, layout paket, dan batas kepemilikan file per tiket Kanban.
+Desain UI tidak diubah; sumber visual tetap `design/bd-addon-ui.figcraft` +
+`design/preview/*.png`, aturan token di `design/README.md`.
+
+Status: disetujui untuk implementasi (Fase 0–7 di §11).
+
+---
+
+## 1. Batasan yang mengikat
+
+- Go 1.27, satu module `github.com/efzynx/bd-addon`.
+- HTTP: `net/http` + `ServeMux` pattern (Go 1.22+). Tanpa framework/router eksternal.
+- DB: SQLite `modernc.org/sqlite` (pure Go, `CGO_ENABLED=0`), `database/sql`.
+  `journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, migrasi
+  forward-only via `PRAGMA user_version`.
+- Password hashing: `golang.org/x/crypto/argon2` (argon2id) — satu-satunya
+  dependency non-stdlib selain driver SQLite.
+- UI: `html/template` SSR + HTMX (satu file, di-embed). CSS ditulis tangan dari
+  token desain. Tanpa Tailwind, tanpa Node/npm/bundler, tanpa CDN saat runtime.
+- Satu binary, dua listener: konsol `PORTAL_ADDR` (default `:8080`) dan addon
+  `ADDON_ADDR` (default `:8081`). Semua aset lewat `go:embed`.
+- Log: `log/slog` JSON ke stdout. Config: `.env` (parser minimal buatan sendiri)
+  lalu env asli menang; satu struct tervalidasi saat boot.
+- `design/` hanya dibaca. Tidak ada file di sana yang boleh berubah.
+- Tanpa Node/Next.js di runtime. Tanpa secret di repo.
+
+---
+
+## 2. Model produk (ringkas, mengikat)
+
+- **Key = tiket akses, bukan pemegang kuota.** Kuota melekat pada IP dan pada
+  budget server, bukan pada key.
+- Format key: `bd_live_` + 26 karakter base32 huruf kecil (alphabet RFC 4648
+  `abcdefghijklmnopqrstuvwxyz234567`), total 34 karakter. 16 byte acak
+  (`crypto/rand`) → 26 karakter base32 tanpa padding.
+- Disimpan: `sha256(key)` hex + `hint` = 6 karakter pertama setelah prefix
+  (ditampilkan sebagai `bd_live_xxxxxx…`).
+- Masa berlaku: **30 hari, default dan maksimum**, dipaksa server
+  (`expires_at = created_at + durasi_maksimal_key hari`). Tidak ada input tanggal
+  dari klien mana pun. Admin boleh memperpendek lewat dialog Edit (jumlah hari
+  1..durasi maksimal, dihitung dari `created_at`), tidak boleh memperpanjang
+  melewati durasi maksimal.
+- Password Key: dipilih pembuat key di portal, minimal 8 karakter, disimpan
+  argon2id. Wajib untuk mencabut lewat portal. Key buatan admin `password_hash`
+  NULL dan dicabut dari tabel admin tanpa kata sandi.
+- Status turunan: `revoked_at != NULL` → **Dicabut**; `expires_at <= now` →
+  **Kedaluwarsa**; selain itu **Aktif**. `unlimited=1` ditandai **Tanpa Kuota**
+  dan tidak mengubah aturan kedaluwarsa.
+- Cabut (portal & admin) = soft: set `revoked_at`. Pulihkan = `revoked_at = NULL`.
+  Hapus (admin) = hard delete baris + usage-nya.
+- Hari dihitung di Go pada zona `Asia/Jakarta` (`time.FixedZone("WIB", 7*3600)`),
+  disimpan `YYYY-MM-DD`. Bukan `date('now')` SQLite.
+- Tanpa akun, tanpa email, tanpa sesi pengguna portal.
+
+---
+
+## 3. Struktur repo & kepemilikan
+
+```
+cmd/bd-addon/main.go              config → store → dua listener → graceful shutdown
+internal/config/config.go         .env + env, validasi, default
+internal/store/store.go           Open, PRAGMA, migrasi user_version
+internal/store/keys.go            CRUD key, status, password argon2id
+internal/store/usage.go           usage, usage_ip, agregat 7 hari, top IP
+internal/store/settings.go        settings + cache 1 detik + seed dari env
+internal/store/events.go          audit event
+internal/auth/password.go         argon2id hash/verify (key & operator)
+internal/auth/session.go          sesi 12 jam, cookie, CSRF, Origin check
+internal/limits/limits.go         counter harian, slot stream, flush 5 detik
+internal/upstream/client.go       HTTP client katalog (search, release, track)
+internal/addon/server.go          mux listener addon + manifest + healthz
+internal/addon/search.go          proxy /search
+internal/addon/stream.go          metadata track + signed URL + booking kuota
+internal/addon/media.go           range proxy, mime dari byte, byte accounting
+internal/addon/cache/job.go       job per track, layout blok, bitmap
+internal/addon/cache/fetch.go     fetch paralel, singleflight, retry/resume
+internal/addon/cache/prune.go     LRU prune, stop idle
+internal/console/server.go        mux konsol + render + template funcs
+internal/console/handlers_public.go   portal: /, /buat, /cek, /hapus
+internal/console/handlers_admin.go    admin: CRUD, pengaturan, /admin/key
+internal/console/handlers_api.go      /api/status, /healthz
+web/templates/*.html              layout, portal, masuk, admin, partial, dialog
+web/static/app.css                token desain → CSS tangan
+web/static/htmx.min.js            HTMX satu file (vendored, versi dipin)
+web/static/icons/*.svg            ikon Material Symbols (inline via template)
+docs/ARCHITECTURE.md              dokumen ini
+docs/PARITY.md                    (Fase 6) tabel paritas vs sistem lama
+docs/DEPLOY.md                    (Fase 7) systemd, PKGBUILD, akses HP
+packaging/bd-addon.service        (Fase 7) systemd user unit
+packaging/PKGBUILD                (Fase 7)
+```
+
+Kepemilikan per fase ada di §11. Satu penulis per file: fase yang tidak
+disebut pemilik file tidak boleh mengeditnya.
+
+---
+
+## 4. Konfigurasi
+
+`.env` di root repo (tidak di-commit) dibaca lebih dulu, lalu env asli menimpa.
+Semua nilai divalidasi saat boot; gagal validasi = keluar dengan pesan jelas.
+
+| Env | Default | Catatan |
+|---|---|---|
+| `PORTAL_ADDR` | `:8080` | listener konsol |
+| `ADDON_ADDR` | `:8081` | listener addon |
+| `BD_DB_PATH` | `data/bd-addon.db` | direktori dibuat otomatis |
+| `BD_CACHE_DIR` | `.cache` | blok media + bitmap |
+| `BD_ADMIN_PASSWORD` | — | **wajib**; kata sandi operator tunggal |
+| `BD_INSECURE` | `0` | `1` = cookie tanpa `Secure` (hanya dev/http) |
+| `BD_MEDIA_SECRET` | — | kosong → dibaca/dibuat di `.media-secret` (0600) |
+| `BD_PUBLIC_BASE_URL` | — | kosong → skema+Host dari request |
+| `BITCHORD_AUTH_MODE` | `log` | `off` \| `log` \| `enforce` (lihat §8.1) |
+| `BITCHORD_HOSTS` | — | hostname publik, dipakai log/healthz saja |
+| `CATALOG_BASE` | `https://tracks.monochrome.st` | katalog |
+| `UPSTREAM_FALLBACKS` | — | koma, dicoba setelah `CATALOG_BASE` |
+| `STREAM_BASE` | — | koma, host audio; default = katalog |
+| `UPSTREAM_USER_AGENT` | UA Chrome desktop | override |
+| `DAILY_TRACKS_PER_IP` | `120` | seed `kuota_per_ip` |
+| `DAILY_BUDGET_GB` | `20` | seed `budget_harian` |
+| `MEDIA_CONCURRENCY` | `3` | seed `stream_bersamaan` |
+| `KEY_TTL_DAYS` | `30` | seed `durasi_maksimal_key` |
+| `KEY_MAX_DAILY_TRACKS` | `60` | seed `kuota_maks_per_key` |
+| `KEY_CREATE_PER_HOUR` | `5` | seed `buat_key_per_jam` |
+| `STREAM_TTL_SECONDS` | `21600` | umur signed URL (6 jam) |
+| `DOWNLOAD_CONNECTIONS` | `6` | fetch paralel per track |
+| `DOWNLOAD_BLOCK_KB` | `256` | ukuran blok |
+| `DOWNLOAD_FIRST_KB` | `64` | blok pertama |
+| `DOWNLOAD_AHEAD_SECONDS` | `45` | window baca ke depan |
+| `DOWNLOAD_AHEAD_MAX_MB` | `48` | plafon window |
+| `DOWNLOAD_IDLE_MS` | `20000` | stop fetch tanpa pembaca |
+| `UPSTREAM_STALL_MS` | `15000` | abort koneksi diam |
+| `CACHE_MAX_MB` | `2048` | plafon disk cache |
+| `CACHE_PRUNE_MS` | `60000` | interval prune |
+| `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
+
+**Settings runtime** (tabel `settings`) adalah sumber kebenaran untuk enam angka
+yang bisa diubah admin. Nilainya di-*seed* dari env di atas hanya bila baris
+belum ada (`INSERT OR IGNORE`) saat boot. Setelah itu admin yang berwenang;
+env tidak menimpa. Kunci: `durasi_maksimal_key`, `kuota_per_ip`,
+`kuota_maks_per_key`, `budget_harian`, `stream_bersamaan`, `buat_key_per_jam`.
+Perubahan berlaku untuk request berikutnya (cache settings 1 detik); key yang
+sudah terbit tidak berubah.
+
+---
+
+## 5. Database
+
+`PRAGMA user_version` = 1 setelah migrasi pertama. Migrasi berikutnya hanya
+menambah (`ALTER TABLE`/`CREATE`), tidak pernah merusak data.
+
+```sql
+CREATE TABLE keys (
+  id            INTEGER PRIMARY KEY,
+  hash          TEXT NOT NULL UNIQUE,      -- sha256 hex dari key
+  hint          TEXT NOT NULL,             -- 6 char setelah prefix
+  password_hash TEXT,                      -- argon2id PHC; NULL = key admin
+  note          TEXT,                      -- nama addon, <= 40 char
+  created_at    INTEGER NOT NULL,          -- unix detik
+  expires_at    INTEGER NOT NULL,          -- unix detik, = created_at + durasi
+  revoked_at    INTEGER,
+  unlimited     INTEGER NOT NULL DEFAULT 0,
+  daily_mb      INTEGER,                   -- override, NULL = global
+  daily_tracks  INTEGER,                   -- override, NULL = global
+  slots         INTEGER,                   -- override, NULL = global
+  ip_hash       TEXT                       -- override, NULL = bebas
+);
+
+CREATE TABLE usage (
+  key_id INTEGER NOT NULL,
+  day    TEXT NOT NULL,                    -- YYYY-MM-DD WIB
+  bytes  INTEGER NOT NULL DEFAULT 0,
+  tracks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key_id, day)
+);
+
+CREATE TABLE usage_ip (
+  day     TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  tracks  INTEGER NOT NULL DEFAULT 0,
+  bytes   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, ip_hash)
+);
+
+CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+
+CREATE TABLE events (
+  id      INTEGER PRIMARY KEY,
+  at      INTEGER NOT NULL,
+  kind    TEXT NOT NULL,
+  key_id  INTEGER,
+  ip_hash TEXT,
+  detail  TEXT
+);
+CREATE INDEX events_at    ON events(at DESC);
+CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
+```
+
+`ip_hash` = `sha256(ip_salt + "|" + ip)[:32]`; `ip_salt` acak per instalasi,
+disimpan di `settings` (`ip_salt`) dan dibuat saat pertama dipakai.
+
+---
+
+## 6. Permukaan HTTP
+
+### 6.1 Konsol — `PORTAL_ADDR`
+
+| Method | Path | Auth | Hasil |
+|---|---|---|---|
+| GET | `/` | publik | portal + form buat, cek, cabut; info batas dari settings |
+| POST | `/buat` | publik | buat key; sukses → halaman kredensial inline (bukan redirect, key tampil sekali); rate limit 5/jam/IP |
+| POST | `/cek` | publik | hasil cek key: status, sisa hari, track hari ini (IP peminta), budget server |
+| POST | `/hapus` | key + Password Key | cabut (soft) key; salah → pesan gagal, tidak membocorkan apakah key ada |
+| GET | `/masuk` | publik | form login admin (sama dengan `/admin` saat belum login) |
+| POST | `/masuk` | publik | verifikasi kata sandi operator; sukses → cookie sesi 12 jam |
+| POST | `/keluar` | sesi | hapus sesi, redirect `/` |
+| GET | `/admin` | sesi | Ringkasan admin |
+| GET | `/admin/key?id=` | sesi | halaman/dialog Edit Key (fallback non-HTMX) |
+| POST | `/admin/buat` | sesi + CSRF | buat key admin (tanpa Password Key) |
+| POST | `/admin/ubah` | sesi + CSRF | ubah nama, status, masa berlaku, slots, daily_tracks, daily_mb, unlimited |
+| POST | `/admin/cabut` | sesi + CSRF | set `revoked_at = now` |
+| POST | `/admin/pulihkan` | sesi + CSRF | `revoked_at = NULL` |
+| POST | `/admin/hapus` | sesi + CSRF | hapus permanen + usage |
+| POST | `/admin/cabut-semua` | sesi + CSRF | cabut semua key aktif |
+| GET | `/admin/pengaturan` | sesi | form 6 setelan |
+| POST | `/admin/pengaturan` | sesi + CSRF | simpan; validasi; gagal → nilai lama dipakai + pesan |
+| GET | `/api/status?key=` | publik | JSON status/kuota (lihat §6.3) |
+| GET | `/healthz` | publik | JSON `{ok, version, db, day}` |
+
+Semua POST destruktif/kreatif memakai token CSRF per sesi (hidden input `csrf`)
+dan wajib lolos cek `Origin`/`Sec-Fetch-Site` (§9). Portal memakai pola
+Post/Redirect/Get, kecuali `/buat` sukses (kredensial harus tampil sekali tanpa
+redirect).
+
+### 6.2 Addon — `ADDON_ADDR`
+
+Semua route di bawah prefix `/<key>/`; key dicocokkan lewat `sha256` dan harus
+**Aktif** (tidak dicabut, belum kedaluwarsa, dan cocok `ip_hash` bila di-set).
+Key tidak dikenal/dicabut/kedaluwarsa → `404 {"error":"not found"}`.
+
+| Method | Path | Hasil |
+|---|---|---|
+| GET | `/<key>/manifest.json` | manifest BitChord |
+| GET | `/<key>/healthz` | diagnostik JSON |
+| GET | `/<key>/search?q=` | proxy katalog, bentuk respons seperti sistem lama |
+| GET | `/<key>/stream/<id>` | JSON metadata track + URL bertanda tangan |
+| GET/HEAD | `/<key>/media/<id>?exp=&sig=` | byte range audio (signed) |
+| lain | apa pun | `404 {"error":"not found"}` |
+
+`/stream` dan `/media` **tidak** memeriksa attestation per request (§8.1).
+
+### 6.3 Bentuk JSON penting
+
+`GET /api/status?key=` (tanpa password):
+
+```json
+{ "valid": true, "status": "aktif|dicabut|kedaluwarsa", "note": "AudioBridge Pro",
+  "expires_at": 1798761600, "days_left": 26,
+  "tracks_today": 14, "tracks_cap": 120,
+  "budget_used": 9019431321, "budget_cap": 21474836480,
+  "day": "2026-12-09", "reset_at": "00:00 WIB" }
+```
+
+`GET /<key>/healthz`:
+
+```json
+{ "ok": true, "auth": "log", "hosts": [], "catalogue": "https://tracks.monochrome.st",
+  "cached": 3, "key": "am94f8", "unlimited": false,
+  "daily": { "day": "2026-12-09", "used_bytes": 9019431321, "budget_bytes": 21474836480,
+             "tracks_per_ip": 120, "addresses": 96 },
+  "keyDaily": { "used_bytes": 0, "cap_bytes": null, "tracks": 0, "tracks_cap": 60, "slots": 3 } }
+```
+
+`GET /<key>/stream/<id>`:
+
+```json
+{ "url": "https://host/<key>/media/<id>?exp=1798761600&sig=...",
+  "format": "flac", "quality": "LOSSLESS", "codec": "flac", "container": "flac",
+  "mimeType": "audio/flac", "manifest": "none", "encrypted": false,
+  "sampleRate": 96000, "bitDepth": 24, "bitrate": 4608000, "channels": 2 }
+```
+
+Field `sampleRate`/`bitDepth`/`bitrate`/`channels` hanya dikirim bila berhasil
+dibaca dari 1 KiB pertama (FLAC STREAMINFO). `format` = container atau codec.
+
+### 6.4 Kode status & header
+
+- Kuota harian habis: **403** (bukan 429), body teks polos persis
+  `daily-tracks` atau `daily-budget`, plus `Retry-After: <detik ke 00:00 WIB>`
+  dan `Cache-Control: no-store`.
+- Rate limit (slot stream, buat key, login): **429** untuk addon
+  (body `rate-limit` + `Retry-After`); untuk konsol dirender sebagai halaman
+  dengan copy dari States.
+- Track tidak ada di katalog: `404`. Upstream 502/timeout saat track valid:
+  `503` + `Retry-After: 3`.
+- Signed URL salah/kedaluwarsa: `403 {"error":"link expired or invalid"}`.
+- Range tidak bisa diparse: `416` + `Content-Range: bytes */<total|*>`.
+- Manifest: `Cache-Control: public, max-age=600`. Media: `private, max-age=3600`.
+  JSON lain: `no-store`.
+
+---
+
+## 7. Meteran & rate limit
+
+Semua counter hidup di `internal/limits`, aman `-race`, di-*flush* ke DB tiap
+**5 detik** dan saat shutdown. DB adalah catatan; memori adalah hot path.
+
+### 7.1 Per-IP per hari (fairness)
+
+- Set `trackID` distinct per `ip_hash` per hari; cap `settings.kuota_per_ip`.
+- Replay/seek/reconnect gratis: track yang sudah ada di set tidak menambah.
+- Track yang tidak ada (404) tidak pernah dibooking.
+- Booking terjadi saat `/stream` **akan** menjawab 200 (setelah metadata siap).
+
+### 7.2 Budget byte global per hari (tagihan)
+
+- Jumlah byte yang benar-benar ditulis ke klien (bukan `Content-Length`).
+- Cap `settings.budget_harian` × 1024³.
+- Habis → request track baru ditolak `403 daily-budget`; stream yang sedang
+  berjalan dibiarkan selesai.
+- Byte dari key `unlimited=1` **tidak** masuk total ini.
+
+### 7.3 Override per key (hanya memperketat)
+
+`daily_tracks` (distinct track key itu per hari), `daily_mb` (byte key itu per
+hari), `slots` (track bersamaan key itu), `ip_hash` (key hanya sah dari satu
+alamat). NULL/0 = ikut global. Override di atas nilai global diabaikan
+(di-clamp ke global) — label "memperketat" harus benar.
+
+### 7.4 Slot stream
+
+- Distinct track bersamaan per IP ≤ `settings.stream_bersamaan`
+  (override `slots` per key bila lebih kecil).
+- Range request untuk track yang sama tidak menambah slot.
+- Slot dilepas saat response selesai/klien memutus.
+
+### 7.5 Rate limit lain
+
+- Buat key (portal): 5 per jam per IP (`buat_key_per_jam`), jendela bergulir.
+- Login admin: 5 kegagalan beruntun → jeda 15 menit per IP; pesan memuat sisa
+  percobaan.
+- Tidak ada token bucket request/min (sengaja tidak dibawa dari sistem lama).
+
+### 7.6 Restart
+
+Saat boot, counter hari ini di-seed dari `usage`/`usage_ip` (jumlah, bukan
+daftar track). Konsekuensi yang diterima: setelah restart, replay track yang
+sudah dibooking bisa terhitung sekali lagi sampai cap. Tidak ada tabel track
+per hari; jangan menambahkannya tanpa keputusan produk baru.
+
+---
+
+## 8. Data plane
+
+### 8.1 Manifest
+
+```json
+{ "id": "st.efzyn.monochrome",
+  "name": "BD Addon (Monochrome)",
+  "version": "2.0.0",
+  "description": "BitChord bridge to the Monochrome catalogue. Codec and bit depth are read from the real stream.",
+  "resources": ["search", "stream"],
+  "allowDownloads": 0,
+  "checkValidLossless": 0,
+  "settings": [{ "key": "quality", "type": "select", "label": "Audio quality",
+                 "default": "max",
+                 "options": [{ "label": "Best available (as stored upstream)", "value": "max" }] }] }
+```
+
+`bitchordAuth: true` **hanya** bila `BITCHORD_AUTH_MODE=enforce`. Verifikasi
+attestation per request **tidak** diport pada rewrite ini (lihat §14); mode
+hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
+`["search","stream"]`.
+
+### 8.2 Search
+
+`GET /<key>/search?q=` → proxy `CATALOG_BASE/search?q=`, lalu:
+
+- buang `playable === false`, ambil maksimal 15 track;
+- ambil judul album untuk maksimal 8 `releaseId`, paralel 4;
+- bentuk track: `id,title,artist,album,duration,artworkURL,format,audioQuality,isrc`;
+- `duration` dalam detik; `format` default `flac`; `audioQuality` `LOSSLESS`
+  kecuali container `mp4` (`HIGH`);
+- cache hasil 10 menit per query (case-insensitive), `X-Cache: HIT|MISS`;
+- upstream 429 → teruskan `Retry-After` dan 429; upstream mati → 502.
+
+### 8.3 Stream metadata
+
+1. Cari key; kalau tidak aktif → 404.
+2. Ambil slot stream (429 bila penuh).
+3. Cek kuota (403 bila habis).
+4. Pastikan job cache untuk track dimulai; tunggu metadata maksimal 2500 ms
+   (mime/codec dari 1 KiB pertama, total byte, bitrate).
+5. Unknown track → 404; upstream gagal → 503 + `Retry-After: 3`.
+6. Booking unit track, lalu kirim JSON + signed URL. Slot dilepas setelah
+   response selesai.
+
+### 8.4 Signed URL
+
+- `exp` = unix detik sekarang + `STREAM_TTL_SECONDS` (21600).
+- `sig` = `base64url_raw(HMAC-SHA256(MEDIA_SECRET, path + "." + exp))`,
+  `path` = `EscapedPath()` request (`/<key>/media/<id>`).
+- Verifikasi: `exp` numerik & belum lewat, lalu bandingkan HMAC dengan
+  `hmac.Equal`.
+- Secret dari `BD_MEDIA_SECRET`; bila kosong baca `.media-secret`, bila tidak
+  ada/`<32` char buat baru 32 byte hex mode 0600.
+
+### 8.5 Media (range proxy)
+
+- Layout: `.cache/<id>.audio` (sparse) + `.cache/<id>.blocks.json`
+  (`{total, firstKB, blockKB, done:[index]}`). Tanpa bitmap = fetch ulang.
+- Ukuran total: `Range: bytes=0-0` ke `STREAM_BASE/track/<id>`; baca
+  `Content-Range`/`Content-Length`. Gagal di semua base → error.
+- Blok: pertama 64 KiB, sisanya 256 KiB. Fetch paralel
+  `DOWNLOAD_CONNECTIONS=6`; satu fetch per `(track, blok)` (singleflight).
+- Fetch blok: `Range: bytes=<start+have>-<end>`, tulis dengan `WriteAt`,
+  resume dari `have` bila putus; maksimal 4 percobaan, backoff 300 ms × attempt;
+  abort bila tidak ada byte selama `UPSTREAM_STALL_MS` (15 s).
+- Window: `DOWNLOAD_AHEAD_SECONDS × bitrate/8`, plafon
+  `DOWNLOAD_AHEAD_MAX_MB`; bila bitrate tidak diketahui pakai 24 blok.
+- Pembaca menunggu blok yang diminta (timeout 90 s); blok yang gagal dicoba
+  sekali lagi sebelum error.
+- Job berhenti fetch setelah `DOWNLOAD_IDLE_MS` tanpa pembaca; file + bitmap
+  tetap untuk request berikutnya.
+- Prune tiap `CACHE_PRUNE_MS`: total > `CACHE_MAX_MB` → hapus LRU (mtime
+  terakhir dipakai); jangan evict file yang punya pembaca aktif.
+- Range diteruskan apa adanya: `200` untuk tanpa Range, `206` untuk Range sah,
+  `416` untuk Range tidak sah, dukung `HEAD`.
+- Content-Type ditentukan dari 8 byte pertama: `fLaC`→audio/flac,
+  `OggS`→audio/ogg, `ID3`/MPEG sync→audio/mpeg, `RIFF`/`FORM`→audio/wav,
+  `ftyp`→audio/mp4; fallback `application/octet-stream`.
+- Byte accounting hanya untuk byte yang benar-benar ditulis; `HEAD` = 0;
+  unlimited tidak menambah budget global.
+
+### 8.6 Upstream
+
+- Search: `GET <CATALOG_BASE>/search?q=`.
+- Judul album: `GET <CATALOG_BASE>/release/<id>` (baca field judul; cache 10 mnt).
+- Audio: `GET <STREAM_BASE atau CATALOG_BASE>/track/<id>` dengan `Range`.
+- UA dari `UPSTREAM_USER_AGENT`; timeout 15 s; fallback base berurutan.
+- Jangan mengubah/menambah endpoint upstream di luar ini.
+
+---
+
+## 9. Auth admin, sesi, CSRF
+
+- Kata sandi operator: `BD_ADMIN_PASSWORD`, di-hash argon2id (m=64 MiB, t=3,
+  p=2, salt 16 B) saat boot, disimpan di memori sebagai string PHC. Login
+  memverifikasi dengan `argon2.IDKey` + `subtle.ConstantTimeCompare`.
+- Sesi: token 32 byte acak (base64url) → `map[token]{expires, csrf}` di memori.
+  TTL 12 jam. Restart = semua sesi keluar (satu operator, dapat diterima).
+- Cookie `bd_session`: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali
+  `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`.
+- CSRF: token 32 byte per sesi, dikirim sebagai hidden `csrf`; semua POST wajib
+  cocok (`subtle.ConstantTimeCompare`). Selain itu: bila `Origin` ada, host-nya
+  harus sama dengan `Host` request; bila `Sec-Fetch-Site` ada, nilainya harus
+  `same-origin` atau `none`. Gagal → 403.
+- `/admin*` tanpa sesi → redirect `/masuk` (GET) atau 403 (POST non-form).
+- Pesan gagal login memakai copy States: "Kata sandi salah. Sisa N percobaan
+  sebelum jeda 15 menit."
+
+---
+
+## 10. UI (SSR + HTMX)
+
+- Sumber copy: halaman **01 Screens** + **03 States** di
+  `design/bd-addon-ui.figcraft`. Copy di States **final**; jangan dikarang.
+  Ekstraksi teks dari file desain boleh memakai skrip baca-saja; hasilnya tidak
+  di-commit sebagai sumber baru.
+- Token (dari `design/README.md`): canvas `#050507`, surface `#08090D`, kaca
+  `#FFFFFF0B` + border `#FFFFFF17`, radius 26/18/999, shadow
+  `0 20 50 #00000080`; ink `#F5F5F7`, soft `#B4B4BC`; accent `#FF2D55`, primary
+  `#D81139`; success `#22C55E`, warning `#F59E0B`, error `#FF6B7B`.
+  Font: Alata (display), Instrument Sans (UI), Spline Sans Mono (angka/key).
+  Di-*self-host*: salin TTF dari
+  `~/.var/app/ai.storyteller.figcraft/data/fonts/{Alata-Regular,InstrumentSans,SplineSansMono}.ttf`
+  ke `web/static/fonts/` (ketiga font OFL; sertakan catatan lisensi singkat),
+  lalu `@font-face` lokal — tanpa CDN. Fallback sistem bila file tidak ada.
+- Grid: ≥1024 px 12 kolom, lebar maks 1240 px (portal 7/5); 640–1023 px dua
+  kolom KPI dan **tabel wajib jadi kartu** (bukan scroll horizontal);
+  <640 px satu kolom + dock bawah (Beranda / Admin).
+- Target sentuh ≥44 px di mobile; kontras teks ≥4.5:1.
+- Ikon: SVG inline (Material Symbols, path 24-grid dari `design/icons24.json`).
+  Tanpa emoji.
+- HTMX untuk dialog (Tambah/Edit/Hapus/Key Terbit), toast, dan filter tabel;
+  semua alur tetap berfungsi tanpa JS (form POST + halaman penuh).
+- State yang wajib ada: cek valid/tidak valid/kedaluwarsa/kuota habis, rate
+  limit buat key, gagal simpan, tabel kosong, filter kosong, traffic kosong,
+  feedback pengaturan (tersimpan/invalid/belum disimpan), toast
+  sukses/disalin/error, sesi habis, akses ditolak.
+- Format angka `id-ID`: ribuan `.`, desimal `,`, GB satu desimal
+  (`8,4 / 20 GB`), tanggal `4 Jan 2027`, "sisa N hari".
+- Halaman wajib: Portal, Login, Admin Ringkasan, Admin API Key, Admin
+  Pengaturan, dialog Tambah/Edit/Hapus/Key Terbit, dialog Cabut portal.
+
+---
+
+## 11. Fase & tiket Kanban
+
+Board `bd-addon`, workspace `dir:/home/efzyn/Project/bd-addon`, urutan ketat.
+Fase 3 dan 4 boleh paralel setelah Fase 2; Fase 5 menunggu keduanya.
+
+| Fase | Owner | Isi | File yang dimiliki | Depends |
+|---|---|---|---|---|
+| 0 | helm | scaffold: git init, go.mod, config, store+migrasi, main dua listener, `/healthz`, graceful shutdown, `CGO_ENABLED=0` build | `go.mod`, `go.sum`, `cmd/`, `internal/config/`, `internal/store/store.go`, `.gitignore`, stub `internal/addon/server.go`, stub `internal/console/server.go` | — |
+| 1 | forge | store + keys: generate/hint/sha256, argon2id password, status, revoke/restore/delete, override fields, settings + seed | `internal/store/keys.go`, `internal/store/events.go`, `internal/store/settings.go`, `internal/auth/password.go` | 0 |
+| 2 | forge | limits: counter per-IP/budget/per-key, WIB, snapshot 5 s, slot, lock, `-race` | `internal/limits/`, `internal/store/usage.go` | 1 |
+| 3 | forge | data plane: upstream client, manifest, search, stream, media, cache blok, signed URL | `internal/upstream/`, `internal/addon/**` | 2 |
+| 4 | pixel | konsol SSR: semua layar + state, HTMX, responsif, CSS token | `web/**`, `internal/console/server.go`, `internal/console/*_view.go` | 2 |
+| 5 | forge | wiring: sesi+CSRF, CRUD admin, pengaturan, `/api/status`, form portal | `internal/auth/session.go`, `internal/console/handlers_*.go`, `cmd/bd-addon/main.go` | 3, 4 |
+| 6 | sentry | verifikasi: `docs/PARITY.md`, smoke test port, uji kuota e2e, uji stream (range, seek, 2 pembaca, eviction) | `docs/PARITY.md`, `*_test.go`, perbaikan bug minimal | 5 |
+| 7 | helm | packaging: systemd user unit, PKGBUILD, `docs/DEPLOY.md`, akses HP | `packaging/`, `docs/DEPLOY.md` | 6 |
+
+Aturan per tiket:
+
+- Baca `docs/ARCHITECTURE.md` lebih dulu; dokumen itu menang atas tebakan.
+- Baca hanya file sistem lama yang relevan:
+  `/home/efzyn/Project/BitChord-Addon-efzyn/src/addon/server.mjs`,
+  `src/shared/store.mjs`, `src/portal/routes/*.mjs`.
+- Jangan mengedit file milik fase lain; jangan menyentuh `design/`.
+- Jangan commit/push kecuali diminta. Tanpa remote.
+- Bukti = perintah + output asli (exit code), bukan klaim. Kalau gagal,
+  laporkan apa adanya dan blokir dengan alasan konkret.
+
+---
+
+## 12. Verifikasi (definisi selesai)
+
+Semua fase: `CGO_ENABLED=0 go build ./...` dan `go vet ./...` bersih; `go test
+-race ./...` untuk paket yang punya test.
+
+Fase 0:
+```bash
+CGO_ENABLED=0 go build -o bin/bd-addon ./cmd/bd-addon && ./bin/bd-addon &   # gagal tanpa BD_ADMIN_PASSWORD
+curl -s localhost:8080/healthz          # {"ok":true,...}
+kill %1
+sqlite3 data/bd-addon.db 'PRAGMA user_version; PRAGMA journal_mode;'   # 1|wal
+```
+
+Fase 1: unit test status key (aktif/dicabut/kedaluwarsa), expiry dipaksa 30
+hari, argon2id verify/tolak, revoke portal salah password ditolak, delete
+menghapus usage.
+
+Fase 2: unit test batas per-IP (track ke-121 ditolak), replay gratis, budget
+habis, unlimited tidak menambah budget, override memperketat, hari WIB, dan
+`go test -race`.
+
+Fase 3: integrasi dengan `httptest` upstream palsu — manifest flag per mode,
+search memetakan 15/8, `/stream` menolak kuota dengan 403 + Retry-After,
+`/media` 200/206/416/HEAD, signed URL kedaluwarsa 403, cache menulis bitmap,
+dua pembaca bersamaan, eviction tidak memutus pembaca. Smoke live ke
+`tracks.monochrome.st` hanya bila jaringan tersedia (tandai "live").
+
+Fase 4: render tiap halaman/state tanpa error template; screenshot 390 px dan
+1440 px; tabel berubah jadi kartu di 800 px; tidak ada scroll horizontal;
+kontras dan target sentuh diperiksa.
+
+Fase 5: login (salah 5× → jeda), sesi 12 jam, CSRF tanpa token → 403, Origin
+asing → 403, CRUD admin, pengaturan invalid ditolak, `/api/status` benar.
+
+Fase 6: `docs/PARITY.md` (tabel perilaku lama vs baru, termasuk yang sengaja
+tidak dibawa), port smoke test Node lama vs Go pada input sama, uji kuota
+end-to-end, uji stream (range, seek, 2 pembaca, eviction).
+
+Fase 7: `systemctl --user` unit terpasang & hidup, build PKGBUILD sukses,
+`docs/DEPLOY.md` memuat peringatan `BD_ADMIN_PASSWORD` wajib saat bind
+`0.0.0.0` + Tailscale/Caddy.
+
+---
+
+## 13. Operasional (ringkas)
+
+- Binary tunggal, dijalankan systemd user unit; `Restart=always`,
+  `RestartSec=3`; `EnvironmentFile=%h/.config/bd-addon/env`.
+- Data persisten: `data/`, `.cache/`, `.media-secret`. Backup `data/`.
+- Bind `0.0.0.0` hanya bila `BD_ADMIN_PASSWORD` diisi dan akses dibatasi
+  Tailscale/Caddy; `BD_INSECURE=1` hanya untuk http lokal.
+- Log JSON; jangan pernah mencetak key/password/sig mentah.
+
+---
+
+## 14. Yang sengaja tidak dibawa dari sistem lama
+
+| Lama | Baru | Alasan |
+|---|---|---|
+| `ADDON_KEYS`/`ADDON_PATH` env | tabel `keys` | key diterbitkan lewat portal/admin |
+| `MEDIA_MODE=direct` | selalu proxy bertanda tangan | melindungi katalog & kuota |
+| Verifikasi attestation BitChord (`bitchord-addon-auth.mjs`) | tidak diport; mode hanya mengatur flag manifest | di luar cakupan §6; dicatat di PARITY |
+| `RATE_LIMIT_PER_MIN`/burst | tidak ada | tidak diminta §3 |
+| `max_active_keys`, `signup_per_ip_per_day`, Turnstile | tidak ada | diganti 5 key/jam/IP |
+| Input tanggal kedaluwarsa per key | durasi hari ≤ maksimal | §2 |
+| Quota per key sebagai pemegang kuota | kuota per IP + budget server | §2 |
+
+---
+
+## 15. Keputusan implementasi (spesifikasi diam; bisa dikoreksi)
+
+1. Key base32 **huruf kecil** RFC 4648, 26 karakter; `hint` = 6 karakter
+   setelah prefix.
+2. Signed URL: `HMAC(path + "." + exp)`, base64url tanpa padding, `exp` unix.
+3. Body 403/429 teks polos (`daily-tracks`, `daily-budget`, `rate-limit`),
+   bukan JSON — sesuai §3 "403 body".
+4. Manifest `id` tetap `st.efzyn.monochrome` agar identitas addon stabil;
+   `name`/`version` baru (`BD Addon (Monochrome)`, `2.0.0`).
+5. DB default `data/bd-addon.db`; cache `.cache`.
+6. Sesi disimpan di memori (restart = logout), CSRF per sesi.
+7. Body request dibatasi 64 KiB; form hanya `application/x-www-form-urlencoded`.
+8. `/api/status` tidak butuh password (key itu sendiri rahasianya), tanpa rate
+   limit tambahan.

@@ -1,0 +1,32 @@
+{{define "dialog_key_terbit"}}{{with .Keys}}{{with .Issued}}
+<dialog class="modal" id="dlg-terbit" aria-labelledby="dlg-terbit-title"{{if $.Keys.Dialog}} open{{end}}>
+  <div class="modal__head">
+    <span class="icon-tile icon-tile--success">{{icon "check_circle" 18}}</span>
+    <div class="modal__text">
+      <h2 class="t-title-lg" id="dlg-terbit-title">API Key Terbit</h2>
+      <p class="t-body-md muted">Satu key baru aktif dan siap dipakai addon.</p>
+    </div>
+  </div>
+  <div class="modal__body">
+    {{template "alert" (flash "success" "Key terbit. Salin sekarang — API key tidak bisa dilihat lagi.")}}
+    <div class="cred">
+      <div class="cred__head"><span class="panel__label">API Key</span></div>
+      <div class="cred__row">
+        <code class="cred__value">{{.Plain}}</code>
+        <button type="button" class="icon-btn icon-btn--lg" data-copy="{{.Plain}}" aria-label="Salin API key">
+          {{icon "content_copy" 15}}
+        </button>
+      </div>
+    </div>
+    <div class="spread">
+      <span class="t-label-sm">{{.Name}}</span>
+      <span class="t-label-sm muted">Berlaku {{.Days}} hari</span>
+    </div>
+    <p class="t-label-sm muted">Simpan sekarang. Key tidak bisa dilihat lagi setelah dialog ini ditutup.</p>
+    <div class="modal__footer">
+      <a class="btn btn--secondary" href="/admin/key" data-close>Tutup</a>
+      <button type="button" class="btn btn--primary" data-copy="{{.Plain}}">{{icon "content_copy" 15}}<span>Salin Key</span></button>
+    </div>
+  </div>
+</dialog>
+{{end}}{{end}}{{end}}

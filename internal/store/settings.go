@@ -1,0 +1,321 @@
+package store
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/efzynx/bd-addon/internal/config"
+)
+
+// Kunci tabel settings (docs/ARCHITECTURE.md §4 dan §5).
+const (
+	SettingDurasiMaksimalKey = "durasi_maksimal_key"
+	SettingKuotaPerIP        = "kuota_per_ip"
+	SettingKuotaMaksPerKey   = "kuota_maks_per_key"
+	SettingBudgetHarian      = "budget_harian"
+	SettingStreamBersamaan   = "stream_bersamaan"
+	SettingBuatKeyPerJam     = "buat_key_per_jam"
+	SettingIPSalt            = "ip_salt"
+)
+
+// DefaultSettings dipakai sebagai cadangan bila baris settings belum di-seed
+// (mis. pemanggil memakai DB yang belum lewat LoadSettings). Nilainya sama
+// dengan default env §4.
+var DefaultSettings = Settings{
+	DurasiMaksimalKey: 30,
+	KuotaPerIP:        120,
+	KuotaMaksPerKey:   60,
+	BudgetHarian:      20,
+	StreamBersamaan:   3,
+	BuatKeyPerJam:     5,
+}
+
+// Settings adalah enam angka runtime yang boleh diubah admin. Sumber kebenaran
+// adalah tabel settings, bukan env; env hanya nilai seed saat boot.
+type Settings struct {
+	DurasiMaksimalKey int // hari, 1..30 — default dan maksimum masa berlaku key
+	KuotaPerIP        int // distinct track per IP per hari
+	KuotaMaksPerKey   int // batas atas override daily_tracks per key
+	BudgetHarian      int // GB byte global per hari
+	StreamBersamaan   int // slot stream bersamaan per IP
+	BuatKeyPerJam     int // pembuatan key portal per IP per jam
+}
+
+// bound adalah rentang sah tiap setelan (tiket Fase 1 / §6.1).
+type bound struct{ min, max int }
+
+var settingBounds = map[string]bound{
+	SettingDurasiMaksimalKey: {1, 30},
+	SettingKuotaPerIP:        {1, 10000},
+	SettingKuotaMaksPerKey:   {1, 1000},
+	SettingBudgetHarian:      {1, 10000},
+	SettingStreamBersamaan:   {1, 64},
+	SettingBuatKeyPerJam:     {1, 120},
+}
+
+// clampSetting memaksa nilai masuk rentang sah kunci tersebut. Dipakai saat
+// membaca settings supaya batas produk berlaku walau tabel ditulis langsung.
+func clampSetting(name string, n int) int {
+	b, ok := settingBounds[name]
+	if !ok {
+		return n
+	}
+	return min(max(n, b.min), b.max)
+}
+
+// settingSeedFn memetakan nama setelan ke nilai env pada Config.
+var settingSeedFn = map[string]func(*config.Config) int{
+	SettingDurasiMaksimalKey: func(c *config.Config) int { return c.KeyTTLDays },
+	SettingKuotaPerIP:        func(c *config.Config) int { return c.DailyTracksPerIP },
+	SettingKuotaMaksPerKey:   func(c *config.Config) int { return c.KeyMaxDailyTracks },
+	SettingBudgetHarian:      func(c *config.Config) int { return c.DailyBudgetGB },
+	SettingStreamBersamaan:   func(c *config.Config) int { return c.MediaConcurrency },
+	SettingBuatKeyPerJam:     func(c *config.Config) int { return c.KeyCreatePerHour },
+}
+
+// TTL cache settings: perubahan admin berlaku untuk request berikutnya, dengan
+// toleransi satu detik (docs/ARCHITECTURE.md §4).
+const settingsTTL = time.Second
+
+type cachedSettings struct {
+	at time.Time
+	s  Settings
+	// seeded menandai cache yang berasal dari LoadSettings (baris settings sudah
+	// di-seed). Cache dari loadSettings saja tidak boleh dipakai ulang sebelum
+	// seed, atau panggilan pertama yang datang dari CreateKey membuat LoadSettings
+	// berikutnya mengembalikan DefaultSettings dan barisnya tidak pernah dibuat.
+	seeded bool
+}
+
+var (
+	settingsMu    sync.Mutex
+	settingsCache = make(map[*sql.DB]cachedSettings)
+)
+
+// Invalidate membuang cache settings. Panggil setelah admin menulis setelan
+// (SetSettings sudah melakukannya sendiri).
+func Invalidate() {
+	settingsMu.Lock()
+	settingsCache = make(map[*sql.DB]cachedSettings)
+	settingsMu.Unlock()
+}
+
+// LoadSettings men-seed baris settings dari config (INSERT OR IGNORE, sehingga
+// nilai yang sudah ada tidak pernah ditimpa env), lalu membaca keenam nilai.
+// Hasilnya di-cache 1 detik per *sql.DB — termasuk seed-nya, supaya jalur
+// request tidak menulis (dan tidak mengunci WAL) tiap panggilan.
+func LoadSettings(db *sql.DB, cfg *config.Config) (Settings, error) {
+	if db == nil {
+		return Settings{}, errors.New("store: LoadSettings: db nil")
+	}
+	if cfg == nil {
+		return Settings{}, errors.New("store: LoadSettings: config nil")
+	}
+	if s, ok := cachedSettingsFor(db); ok {
+		return s, nil
+	}
+	if err := seedSettings(db, cfg); err != nil {
+		return Settings{}, err
+	}
+	s, err := loadSettings(db)
+	if err != nil {
+		return Settings{}, err
+	}
+	settingsMu.Lock()
+	settingsCache[db] = cachedSettings{at: time.Now(), s: s, seeded: true}
+	settingsMu.Unlock()
+	return s, nil
+}
+
+// cachedSettingsFor mengembalikan cache yang belum kedaluwarsa untuk db. Cache
+// yang belum lewat seed diabaikan (lihat cachedSettings.seeded).
+func cachedSettingsFor(db *sql.DB) (Settings, bool) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if c, ok := settingsCache[db]; ok && c.seeded && time.Since(c.at) < settingsTTL {
+		return c.s, true
+	}
+	return Settings{}, false
+}
+
+// seedSettings menulis nilai env hanya untuk kunci yang belum ada.
+func seedSettings(db *sql.DB, cfg *config.Config) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: seed settings: %w", err)
+	}
+	defer tx.Rollback()
+
+	for name, pick := range settingSeedFn {
+		b := settingBounds[name]
+		// Env di luar rentang di-clamp, bukan disimpan apa adanya: settings
+		// harus selalu berisi nilai yang sah.
+		v := min(max(pick(cfg), b.min), b.max)
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO settings (k, v) VALUES (?, ?)`,
+			name, strconv.Itoa(v),
+		); err != nil {
+			return fmt.Errorf("store: seed settings %s: %w", name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit seed settings: %w", err)
+	}
+	return nil
+}
+
+// loadSettings membaca settings dengan cache 1 detik. Baris yang hilang jatuh
+// ke DefaultSettings; nilai di luar rentang di-clamp supaya batas produk tetap
+// berlaku walau tabel ditulis langsung; nilai bukan bilangan bulat = error.
+func loadSettings(db *sql.DB) (Settings, error) {
+	if db == nil {
+		return Settings{}, errors.New("store: loadSettings: db nil")
+	}
+	if s, ok := cachedSettingsFor(db); ok {
+		return s, nil
+	}
+
+	rows, err := db.Query(`SELECT k, v FROM settings`)
+	if err != nil {
+		return Settings{}, fmt.Errorf("store: baca settings: %w", err)
+	}
+	defer rows.Close()
+
+	s := DefaultSettings
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return Settings{}, fmt.Errorf("store: scan settings: %w", err)
+		}
+		// ip_salt dan kunci non-numerik lain (mis. yang ditambahkan di masa
+		// depan) dilewati sebelum parsing: tabel settings juga menyimpan nilai
+		// bukan angka, dan satu baris seperti itu tidak boleh membuat seluruh
+		// pembacaan gagal.
+		if _, numeric := settingBounds[k]; !numeric {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return Settings{}, fmt.Errorf("store: settings %s bukan bilangan bulat: %q", k, v)
+		}
+		n = clampSetting(k, n)
+		switch k {
+		case SettingDurasiMaksimalKey:
+			s.DurasiMaksimalKey = n
+		case SettingKuotaPerIP:
+			s.KuotaPerIP = n
+		case SettingKuotaMaksPerKey:
+			s.KuotaMaksPerKey = n
+		case SettingBudgetHarian:
+			s.BudgetHarian = n
+		case SettingStreamBersamaan:
+			s.StreamBersamaan = n
+		case SettingBuatKeyPerJam:
+			s.BuatKeyPerJam = n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Settings{}, fmt.Errorf("store: iterasi settings: %w", err)
+	}
+
+	settingsMu.Lock()
+	settingsCache[db] = cachedSettings{at: time.Now(), s: s, seeded: false}
+	settingsMu.Unlock()
+	return s, nil
+}
+
+// SetSettings memvalidasi semua nilai lebih dulu, lalu menulis semuanya dalam
+// satu transaksi. Satu nilai tidak sah → error dan tidak ada yang berubah.
+func SetSettings(db *sql.DB, values map[string]string) error {
+	if db == nil {
+		return errors.New("store: SetSettings: db nil")
+	}
+	if len(values) == 0 {
+		return nil
+	}
+
+	parsed := make(map[string]int, len(values))
+	for k, raw := range values {
+		b, known := settingBounds[k]
+		if !known {
+			return fmt.Errorf("store: setelan tidak dikenal: %q", k)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("store: setelan %s bukan bilangan bulat: %q", k, raw)
+		}
+		if n < b.min || n > b.max {
+			return fmt.Errorf("store: setelan %s di luar rentang %d..%d: %d", k, b.min, b.max, n)
+		}
+		parsed[k] = n
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: SetSettings: %w", err)
+	}
+	defer tx.Rollback()
+
+	for k, n := range parsed {
+		if _, err := tx.Exec(
+			`INSERT INTO settings (k, v) VALUES (?, ?)
+			 ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+			k, strconv.Itoa(n),
+		); err != nil {
+			return fmt.Errorf("store: tulis setelan %s: %w", k, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit setelan: %w", err)
+	}
+	Invalidate()
+	return nil
+}
+
+// IPSalt mengembalikan salt per instalasi dari settings (kunci `ip_salt`),
+// membuat 16 byte acak dalam hex bila belum ada.
+func IPSalt(db *sql.DB) (string, error) {
+	if db == nil {
+		return "", errors.New("store: IPSalt: db nil")
+	}
+	var salt string
+	err := db.QueryRow(`SELECT v FROM settings WHERE k = ?`, SettingIPSalt).Scan(&salt)
+	switch {
+	case err == nil && strings.TrimSpace(salt) != "":
+		return strings.TrimSpace(salt), nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("store: baca ip_salt: %w", err)
+	}
+
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("store: baca salt acak: %w", err)
+	}
+	candidate := hex.EncodeToString(raw)
+	// INSERT OR IGNORE: bila proses lain menang balapan, nilai dialah yang sah.
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO settings (k, v) VALUES (?, ?)`,
+		SettingIPSalt, candidate,
+	); err != nil {
+		return "", fmt.Errorf("store: tulis ip_salt: %w", err)
+	}
+	if err := db.QueryRow(`SELECT v FROM settings WHERE k = ?`, SettingIPSalt).Scan(&salt); err != nil {
+		return "", fmt.Errorf("store: baca ulang ip_salt: %w", err)
+	}
+	return strings.TrimSpace(salt), nil
+}
+
+// HashIP mengembalikan 32 karakter hex pertama dari sha256(salt+"|"+ip).
+// IP mentah tidak pernah disimpan (docs/ARCHITECTURE.md §5).
+func HashIP(salt, ip string) string {
+	sum := sha256.Sum256([]byte(salt + "|" + ip))
+	return hex.EncodeToString(sum[:])[:32]
+}

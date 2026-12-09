@@ -1,0 +1,49 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Ringkasan Admin &amp; Penggunaan</h1>
+    <p class="t-body-lg muted">Pantau key aktif, pemakaian per alamat IP, dan budget server hari ini.</p>
+  </div>
+  <a class="btn btn--primary" href="/admin/key?dialog=tambah">{{icon "add" 15}}<span>Tambah API Key</span></a>
+</div>
+
+{{template "subnav" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+<div class="kpi-row">
+  {{range .Ringkasan.KPIs}}{{template "kpi_card" .}}{{end}}
+</div>
+
+<div class="grid-12">
+  {{template "chart" .Ringkasan}}
+
+  <section class="card col-5" aria-labelledby="topip-title">
+    <div class="card__head">
+      <div class="card__text">
+        <h2 class="t-title-lg" id="topip-title">IP Paling Aktif Hari Ini</h2>
+        <p class="t-body-md muted">Batas {{rp .Ringkasan.Limits.TracksPerIP}} track per alamat per hari.</p>
+      </div>
+      <span class="accent-ink">{{icon "monitoring" 18}}</span>
+    </div>
+    {{if .Ringkasan.Top}}
+    <ul class="ip-list stack gap-16">
+      {{range .Ringkasan.Top}}
+      <li class="ip-row">
+        <div class="ip-row__head">
+          <span class="ip-row__id" title="Hash IP: {{.Full}}">{{.ID}}</span>
+          <span class="ip-row__value">{{rp .Tracks}} / {{rp .Cap}}</span>
+        </div>
+        <div class="track track--thick" role="progressbar" aria-label="Pemakaian track alamat {{.ID}}" aria-valuenow="{{.Pct}}" aria-valuemin="0" aria-valuemax="100">
+          <span class="track__fill track__fill--{{.Tone}}" style="width:{{.Pct}}%"></span>
+        </div>
+      </li>
+      {{end}}
+    </ul>
+    <p class="t-label-sm faint">Alamat ditampilkan sebagai hash — IP mentah tidak pernah disimpan.</p>
+    {{else}}
+    {{template "empty" (emptyState "Belum ada track hari ini" "Grafik dan daftar IP muncul setelah addon dipakai." "bar_chart")}}
+    {{end}}
+  </section>
+</div>
+{{end}}

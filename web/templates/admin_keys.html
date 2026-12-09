@@ -1,0 +1,34 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">API Key</h1>
+    <p class="t-body-lg muted">Terbitkan key baru, ubah status, salin, atau cabut akses tanpa mengganggu key lain.</p>
+  </div>
+  <a class="btn btn--primary" href="/admin/key?dialog=tambah"
+     hx-get="/partials/dialog/tambah" hx-target="#dialog-slot" hx-swap="innerHTML">
+    {{icon "add" 15}}<span>Tambah API Key</span>
+  </a>
+</div>
+
+{{template "subnav" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+{{/* §10: tanpa JavaScript, semua aksi tetap tersedia lewat form POST biasa.
+     Blok ini hanya dirender browser saat skrip mati, jadi tata letak pemakai
+     normal (dialog + HTMX) tidak berubah. */}}
+<noscript>
+  <div class="info-line">
+    {{icon "warning" 13}}
+    <span>JavaScript mati di browser ini. Semua aksi tetap berfungsi lewat form di bawah — setiap kiriman memuat halaman penuh, bukan dialog.</span>
+  </div>
+  {{template "nojs_tambah" .}}
+</noscript>
+
+<div id="dialog-slot"></div>
+{{if eq .Keys.Dialog "tambah"}}{{template "dialog_tambah" .}}{{end}}
+{{if eq .Keys.Dialog "hapus"}}{{template "dialog_hapus" .}}{{end}}
+{{if eq .Keys.Dialog "terbit"}}{{template "dialog_key_terbit" .}}{{end}}
+
+<div id="keys-panel">{{template "keys_panel" .}}</div>
+{{end}}

@@ -1,0 +1,345 @@
+// Package console berisi mux listener konsol (PORTAL_ADDR): halaman SSR,
+// aset embed, form portal publik, CRUD admin, dan /api/status.
+package console
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/efzynx/bd-addon/internal/auth"
+	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/bd-addon/internal/limits"
+	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/bd-addon/web"
+)
+
+// Version adalah versi build yang dilaporkan /healthz dan pill header.
+const Version = "0.1.0"
+
+// pingTimeout membatasi lama db.Ping di /healthz dan saat render.
+const pingTimeout = 2 * time.Second
+
+type health struct {
+	OK      bool   `json:"ok"`
+	Version string `json:"version"`
+	DB      string `json:"db"`
+	Day     string `json:"day"`
+}
+
+type healthFail struct {
+	OK bool   `json:"ok"`
+	DB string `json:"db"`
+}
+
+// server memegang template, aset, sesi, dan dependensi data konsol.
+type server struct {
+	db       *sql.DB
+	cfg      *config.Config
+	lim      *limits.Limits
+	sess     *auth.Manager
+	keys     *auth.WindowLimiter
+	login    *auth.LoginLimiter
+	adminPHC string
+	pages    map[string]*template.Template
+	partials *template.Template
+	static   http.Handler
+	now      func() time.Time
+}
+
+// Options adalah dependensi opsional konsol.
+type Options struct {
+	// Limits adalah objek limits bersama listener addon (boleh nil). Bila nil,
+	// pemakaian budget dibaca dari DB saja.
+	Limits *limits.Limits
+	// Now mengganti sumber waktu seluruh komponen konsol (sesi, rate limit,
+	// render). Hanya dipakai test; nil berarti time.Now.
+	Now func() time.Time
+}
+
+// New merakit http.Handler konsol lengkap dengan sesi 12 jam, CSRF, rate limit,
+// CRUD admin, form portal, dan /api/status.
+//
+// lim boleh nil (mis. test murni handler): pemakaian budget lalu dibaca dari DB
+// saja. Satu objek limits dipakai bersama listener addon supaya angka di layar
+// dan angka penegakan limit berasal dari sumber yang sama.
+func New(db *sql.DB, cfg *config.Config, lim *limits.Limits) http.Handler {
+	return NewWithOptions(db, cfg, Options{Limits: lim})
+}
+
+// NewWithOptions sama seperti New dengan dependensi opsional (jam test,
+// objek limits).
+func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	sub, err := fs.Sub(web.FS, web.Static)
+	if err != nil {
+		panic(fmt.Sprintf("console: sub static: %v", err))
+	}
+
+	// Kata sandi operator di-hash argon2id sekali saat boot dan hanya PHC-nya
+	// yang disimpan di memori (§9).
+	phc := ""
+	if cfg.AdminPassword != "" {
+		h, err := auth.HashPassword(cfg.AdminPassword)
+		if err != nil {
+			panic(fmt.Sprintf("console: hash kata sandi admin: %v", err))
+		}
+		phc = h
+	}
+
+	sess := auth.NewManager(!cfg.Insecure)
+	s := &server{
+		db:       db,
+		cfg:      cfg,
+		lim:      opts.Limits,
+		sess:     sess,
+		keys:     auth.NewWindowLimiter(),
+		login:    auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		adminPHC: phc,
+		pages:    loadPages(),
+		partials: loadPartials(),
+		static:   http.FileServerFS(sub),
+		now:      time.Now,
+	}
+	if opts.Now != nil {
+		s.now = opts.Now
+		sess.SetClock(opts.Now)
+		s.keys.SetClock(opts.Now)
+		s.login.SetClock(opts.Now)
+	}
+	// Halaman 403 memakai komponen "Akses ditolak" milik desain, bukan teks
+	// polos, supaya penolakan tetap terbaca sebagai bagian konsol.
+	sess.SetDenied(func(w http.ResponseWriter, r *http.Request, reason string) {
+		s.denied(w, r, reason)
+	})
+
+	mux := http.NewServeMux()
+
+	// ---- publik ----------------------------------------------------------
+	mux.HandleFunc("GET /{$}", s.handlePortal)
+	mux.Handle("POST /", s.publicPOST(s.handlePortalPost))
+	mux.Handle("POST /buat", s.publicPOST(s.handleCreate))
+	mux.Handle("POST /cek", s.publicPOST(s.handleCheck))
+	mux.Handle("POST /hapus", s.publicPOST(s.handleRevoke))
+
+	// ---- sesi ------------------------------------------------------------
+	mux.HandleFunc("GET /masuk", s.handleLogin)
+	mux.Handle("POST /masuk", s.publicPOST(s.handleLoginPost))
+	mux.Handle("POST /keluar", s.adminOnly(s.handleLogout))
+
+	// ---- admin -----------------------------------------------------------
+	mux.Handle("GET /admin", s.adminOnly(s.handleRingkasan))
+	mux.Handle("GET /admin/key", s.adminOnly(s.handleKeys))
+	mux.Handle("GET /admin/key/{id}", s.adminOnly(s.handleKeyEdit))
+	mux.Handle("GET /admin/pengaturan", s.adminOnly(s.handleSettings))
+
+	mux.Handle("POST /admin/buat", s.adminPOST(s.handleAdminCreate))
+	mux.Handle("POST /admin/ubah", s.adminPOST(s.handleAdminUpdate))
+	mux.Handle("POST /admin/pengaturan", s.adminPOST(s.handleSettingsPost))
+	mux.Handle("POST /admin/cabut", s.adminPOST(s.handleRevokeID))
+	mux.Handle("POST /admin/pulihkan", s.adminPOST(s.handleRestoreID))
+	mux.Handle("POST /admin/hapus", s.adminPOST(s.handleDeleteID))
+	mux.Handle("POST /admin/cabut-semua", s.adminPOST(s.handleRevokeAll))
+
+	// Jalur yang dipakai markup Fase 4 (dialog Tambah/Edit/Hapus): form-nya
+	// menunjuk ke path berbasis id, bukan ke /admin/ubah. Keduanya menuju
+	// handler yang sama supaya dokumen §6.1 dan UI tetap benar.
+	mux.Handle("POST /admin/key", s.adminPOST(s.handleAdminCreate))
+	mux.Handle("POST /admin/key/{id}", s.adminPOST(s.handleAdminUpdate))
+	mux.Handle("POST /admin/key/{id}/hapus", s.adminPOST(s.handleDeleteID))
+
+	// ---- data ------------------------------------------------------------
+	mux.HandleFunc("GET /api/status", s.handleAPIStatus)
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.Handle("GET /static/", s.handleStatic())
+	mux.Handle("GET /partials/dialog/{name}", s.adminOnly(s.handleDialog))
+
+	return securityHeaders(mux)
+}
+
+// adminOnly mewajibkan sesi operator.
+func (s *server) adminOnly(h http.HandlerFunc) http.Handler {
+	return s.sess.RequireSession(h)
+}
+
+// adminPOST mewajibkan sesi operator lalu token CSRF + Origin/Sec-Fetch-Site.
+func (s *server) adminPOST(h http.HandlerFunc) http.Handler {
+	return s.sess.RequireSession(s.sess.RequireCSRF(h))
+}
+
+// publicPOST menjaga form publik: Origin/Sec-Fetch-Site diperiksa bila ada, dan
+// badan form dibatasi 64 KiB. Tidak ada token CSRF karena portal tidak punya
+// sesi — pembatasnya rate limit per IP (§7.5).
+func (s *server) publicPOST(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.SameOrigin(r) {
+			s.denied(w, r, auth.ReasonOrigin)
+			return
+		}
+		if !s.sess.ParseForm(w, r) {
+			return
+		}
+		h(w, r)
+	})
+}
+
+// ---- health & static ----------------------------------------------------
+
+func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), pingTimeout)
+	defer cancel()
+	if err := s.db.PingContext(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, healthFail{OK: false, DB: "error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, health{OK: true, Version: Version, DB: "ok", Day: config.WIBDay(s.now())})
+}
+
+// handleStatic menyajikan aset embed dengan cache header: font immutable,
+// sisanya sejam (nama file tidak ber-hash).
+func (s *server) handleStatic() http.Handler {
+	files := http.StripPrefix("/static/", s.static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/static/fonts/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		files.ServeHTTP(w, r)
+	})
+}
+
+// ---- render helpers -----------------------------------------------------
+
+// render menjalankan layout halaman ke buffer lebih dulu supaya error template
+// tidak menghasilkan 200 dengan badan setengah jadi.
+func (s *server) render(w http.ResponseWriter, r *http.Request, name string, p *Page) {
+	t, ok := s.pages[name]
+	if !ok {
+		s.fail(w, r, fmt.Errorf("console: halaman %q tidak dikenal", name))
+		return
+	}
+	s.prepare(r, p)
+
+	var buf bytes.Buffer
+	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
+		s.fail(w, r, fmt.Errorf("console: render %s: %w", name, err))
+		return
+	}
+	status := p.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		slog.Warn("console: tulis respons", "path", r.URL.Path, "err", err)
+	}
+}
+
+// renderPartial menulis satu blok template (respons HTMX) tanpa layout. r
+// diperlukan supaya token CSRF di dialog ikut terisi.
+func (s *server) renderPartial(w http.ResponseWriter, r *http.Request, name string, p *Page) {
+	s.prepare(r, p)
+
+	var buf bytes.Buffer
+	if err := s.partials.ExecuteTemplate(&buf, name, p); err != nil {
+		slog.Error("console: render partial", "name", name, "err", err)
+		http.Error(w, "Gagal merender komponen.", http.StatusInternalServerError)
+		return
+	}
+	// HX-Trigger memberi tahu klien untuk membuka dialog (lihat app.js).
+	if strings.HasPrefix(name, "dialog_") {
+		w.Header().Set("HX-Trigger", "bd:dialog")
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	status := p.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		slog.Warn("console: tulis partial", "path", r.URL.Path, "err", err)
+	}
+}
+
+// prepare mengisi field bersama: versi, hasil ping DB, dan token CSRF sesi.
+func (s *server) prepare(r *http.Request, p *Page) {
+	if p == nil {
+		return
+	}
+	p.Version = Version
+	p.Healthy = s.ping(r)
+	if r != nil {
+		if sess, ok := auth.FromContext(r.Context()); ok {
+			p.CSRF = sess.CSRF
+		} else if sess, ok := s.sess.Get(r); ok {
+			p.CSRF = sess.CSRF
+		}
+	}
+}
+
+// ping memeriksa DB dengan timeout pendek; hasilnya hanya dipakai untuk titik
+// status di header (bukan metrik uptime).
+func (s *server) ping(r *http.Request) bool {
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	return s.db.PingContext(ctx) == nil
+}
+
+// fail mencatat error dan menjawab 500 dengan teks polos.
+func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("console: permintaan gagal", "path", r.URL.Path, "err", err)
+	http.Error(w, "Kesalahan internal. Lihat log server.", http.StatusInternalServerError)
+}
+
+// securityHeaders memasang header pertahanan dasar. style-src butuh
+// 'unsafe-inline' karena tinggi bar grafik dikirim sebagai custom property.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data:; font-src 'self'; connect-src 'self'; "+
+				"form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("X-Frame-Options", "DENY")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// writeJSON menulis body JSON tanpa cache.
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// settings membaca enam angka runtime; gagal baca = nilai default produk.
+func (s *server) settings() store.Settings {
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		slog.Warn("console: settings tidak terbaca", "err", err.Error())
+		return store.DefaultSettings
+	}
+	return st
+}

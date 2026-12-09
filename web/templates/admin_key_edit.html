@@ -1,0 +1,127 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Edit API Key</h1>
+    <p class="t-body-lg muted">Semua batasan, status, dan masa berlaku bisa diubah admin.</p>
+  </div>
+  <a class="btn btn--secondary" href="/admin/key">{{icon "vpn_key" 15}}<span>Kembali ke daftar</span></a>
+</div>
+
+{{template "subnav" .}}
+
+<div class="grid-12">
+  <section class="card card--roomy col-7" aria-labelledby="edit-title">
+    <div class="card__head">
+      <div class="card__title-group">
+        <span class="icon-tile">{{icon "edit" 18}}</span>
+        <div class="card__text">
+          <h2 class="t-title-lg" id="edit-title">{{.KeyEdit.Row.Name}}</h2>
+          <p class="t-body-md muted">Halaman ini bekerja tanpa JavaScript; dialog di daftar key memakai form yang sama.</p>
+        </div>
+      </div>
+      {{template "badge" (badge .KeyEdit.Row.Status .KeyEdit.Row.Tone)}}
+    </div>
+
+    <form class="stack gap-16" method="post" action="/admin/key/{{.KeyEdit.Row.ID}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="field">
+        <label class="field__label" for="fallback-nama">Nama Addon</label>
+        <input class="input" id="fallback-nama" name="nama" type="text" value="{{.KeyEdit.Row.Name}}" maxlength="120">
+      </div>
+      <div class="field">
+        <span class="field__label">API Key</span>
+        <div class="readonly-box">
+          <span class="readonly-box__value">
+            {{icon "vpn_key" 15}}
+            <code class="t-mono-md">{{.KeyEdit.Row.Masked}}</code>
+          </span>
+          <span class="t-label-sm faint">tidak bisa berubah</span>
+        </div>
+      </div>
+      <div class="spread">
+        <div class="card__text">
+          <span class="t-title-md">Status</span>
+          <span class="t-label-sm muted">Dicabut bisa dipulihkan; hapus tidak.</span>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Status key">
+          <button type="button" class="segmented__item" role="radio" aria-checked="{{if not .KeyEdit.Row.Revoked}}true{{else}}false{{end}}" data-status-pill="aktif">{{icon "check" 13}}<span>Aktif</span></button>
+          <button type="button" class="segmented__item is-off" role="radio" aria-checked="{{if .KeyEdit.Row.Revoked}}true{{else}}false{{end}}" data-status-pill="dicabut">{{icon "close" 13}}<span>Dicabut</span></button>
+        </div>
+        <input type="hidden" name="status" value="{{if .KeyEdit.Row.Revoked}}dicabut{{else}}aktif{{end}}" data-status-input>
+      </div>
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label" for="fallback-hari">Masa berlaku</label>
+          <div class="number-box">
+            <input id="fallback-hari" name="hari" type="number" min="1" max="{{.KeyEdit.Limits.Days}}" inputmode="numeric" value="{{.KeyEdit.Row.DaysLeft}}">
+            <span class="number-box__unit">hari</span>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="fallback-slot">Stream bersamaan</label>
+          <div class="number-box">
+            <input id="fallback-slot" name="slots" type="number" min="0" max="64" inputmode="numeric" value="{{with .KeyEdit.Row.Slots}}{{.}}{{end}}">
+            <span class="number-box__unit">per IP</span>
+          </div>
+        </div>
+      </div>
+      <p class="t-label-sm muted">Maksimal {{.KeyEdit.Limits.Days}} hari, mengikuti Pengaturan — berlaku s/d {{.KeyEdit.Row.ExpiresLabel}}.</p>
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label" for="fallback-track">Kuota harian (track)</label>
+          <div class="number-box">
+            <input id="fallback-track" name="daily_tracks" type="number" min="0" inputmode="numeric" value="{{with .KeyEdit.Row.DailyTracks}}{{.}}{{end}}">
+            <span class="number-box__unit">track/hari</span>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="fallback-data">Batas data harian</label>
+          <div class="number-box">
+            <input id="fallback-data" name="daily_mb" type="number" min="0" inputmode="numeric" value="{{with .KeyEdit.Row.DailyMB}}{{.}}{{end}}">
+            <span class="number-box__unit">GB/hari</span>
+          </div>
+        </div>
+      </div>
+      <div class="toggle-row" data-unlimited-row{{if .KeyEdit.Row.Unlimited}} data-on="true"{{end}}>
+        <div class="toggle-row__text">
+          <span class="t-title-md">Tanpa batas (unlimited)</span>
+          <span class="t-label-sm muted" data-unlimited-note data-off="Melewati kuota per IP dan budget server." data-on="Key ini tidak dihitung ke kuota per IP maupun budget.">{{if .KeyEdit.Row.Unlimited}}Key ini tidak dihitung ke kuota per IP maupun budget.{{else}}Melewati kuota per IP dan budget server.{{end}}</span>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="{{if .KeyEdit.Row.Unlimited}}true{{else}}false{{end}}" aria-label="Tanpa batas (unlimited)" data-switch="unlimited"></button>
+        <input type="hidden" name="unlimited" value="{{if .KeyEdit.Row.Unlimited}}1{{else}}0{{end}}" data-unlimited-input>
+      </div>
+      <div class="spread">
+        <p class="t-label-sm muted">Perubahan berlaku untuk request berikutnya.</p>
+        <div class="row gap-8">
+          <a class="btn btn--secondary" href="/admin/key">Batal</a>
+          <button type="submit" class="btn btn--primary">{{icon "check" 15}}<span>Simpan Perubahan</span></button>
+        </div>
+      </div>
+    </form>
+
+    {{/* §10: kontrol Aktif/Dicabut di atas hanya bekerja dengan JavaScript;
+       blok ini memberi jalan cabut/pulihkan berupa form POST biasa. */}}
+    <noscript>{{template "nojs_status" .}}</noscript>
+  </section>
+
+  <section class="card col-5" aria-labelledby="hapus-title">
+    <div class="card__head">
+      <div class="card__title-group">
+        <span class="icon-tile icon-tile--error">{{icon "delete_forever" 18}}</span>
+        <div class="card__text">
+          <h2 class="t-title-lg" id="hapus-title">Hapus API Key</h2>
+          <p class="t-body-md muted">Addon yang memakai key ini langsung kehilangan akses.</p>
+        </div>
+      </div>
+    </div>
+    <div class="info-line">
+      {{icon "warning" 13}}
+      <span>Admin tidak perlu Password Key. Cukup konfirmasi — ini satu-satunya pengaman.</span>
+    </div>
+    <div class="spread">
+      <span class="t-label-sm muted">Tidak bisa dibatalkan.</span>
+      <a class="btn btn--destructive" href="/admin/key?dialog=hapus&amp;id={{.KeyEdit.Row.ID}}">Hapus Permanen</a>
+    </div>
+  </section>
+</div>
+{{end}}

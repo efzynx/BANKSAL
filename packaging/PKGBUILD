@@ -1,0 +1,49 @@
+# PKGBUILD untuk bd-addon — satu binary Go, dua listener, tanpa Node.
+#
+# Sumber: arsip lokal bd-addon-$pkgver.tar.gz di direktori ini. Arsip TIDAK
+# di-commit; buat ulang dari repo sebelum makepkg:
+#
+#   tar --exclude=.git --exclude=bin --exclude=data --exclude=.cache \
+#       --exclude=design --exclude='*.db' --exclude=.env --exclude=.media-secret \
+#       --transform "s,^\.,bd-addon-$pkgver," -czf bd-addon-$pkgver.tar.gz .
+#
+# sha256sums=('SKIP') karena tarball dibuat ulang setiap kali verifikasi. Untuk
+# rilis sungguhan, ganti dengan keluaran `sha256sum bd-addon-$pkgver.tar.gz`
+# atau pakai URL + checksum tetap.
+
+pkgname=bd-addon
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="BitChord addon: proxy katalog + konsol admin dalam satu binary Go (tanpa Node)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/efzynx/bd-addon"
+# Belum ada berkas lisensi di repo; ganti dengan SPDX id bila lisensi dipilih.
+license=('custom')
+# Seluruh dependensi sudah ditautkan statis (pure Go, SQLite via modernc).
+depends=()
+makedepends=('go')
+options=('!strip' '!debug')   # binary sudah -s -w; biarkan apa adanya
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+
+  export CGO_ENABLED=0
+  export GO111MODULE=on
+  # Bangun di dalam $srcdir; modul diambil dari cache pengguna (GOFLAGS=-mod=mod
+  # tidak dipakai supaya go.sum tetap dihormati dan build offline tetap jalan).
+  go build -trimpath -ldflags "-s -w" -o bd-addon ./cmd/bd-addon
+}
+
+package() {
+  install -Dm755 "$pkgname-$pkgver/bd-addon" "$pkgdir/usr/bin/bd-addon"
+  install -Dm644 "$pkgname-$pkgver/packaging/bd-addon.service" \
+    "$pkgdir/usr/lib/systemd/user/bd-addon.service"
+  # Unit menunjuk %h/.local/bin/bd-addon; paket memasang binary di /usr/bin,
+  # jadi ExecStart diarahkan ulang lewat drop-in.
+  install -Dm644 "$pkgname-$pkgver/packaging/10-execstart.conf" \
+    "$pkgdir/usr/lib/systemd/user/bd-addon.service.d/10-execstart.conf"
+  install -Dm644 "$pkgname-$pkgver/docs/DEPLOY.md" \
+    "$pkgdir/usr/share/doc/$pkgname/DEPLOY.md"
+}

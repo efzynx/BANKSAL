@@ -1,0 +1,55 @@
+{{define "dialog_tambah"}}{{with .Keys}}
+<dialog class="modal modal--md" id="dlg-tambah" aria-labelledby="dlg-tambah-title"{{if eq .Dialog "tambah"}} open{{end}}>
+  <div class="modal__head">
+    <span class="icon-tile">{{icon "vpn_key" 18}}</span>
+    <div class="modal__text">
+      <h2 class="t-title-lg" id="dlg-tambah-title">Tambah API Key</h2>
+      <p class="t-body-md muted">Atur batas khusus untuk key ini, atau biarkan ikut global.</p>
+    </div>
+  </div>
+  <form class="modal__body" method="post" action="/admin/key">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="field">
+      <label class="field__label field__label--sm" for="tambah-nama">Nama Addon</label>
+      <input class="input" id="tambah-nama" name="nama" type="text" placeholder="Contoh: StudioEQ Addon" autocomplete="off" maxlength="120" required>
+    </div>
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label field__label--sm" for="tambah-track"><span class="only-desktop">Kuota harian (track)</span><span class="only-mobile">Track/hari</span></label>
+        <div class="number-box">
+          <input id="tambah-track" name="daily_tracks" type="number" min="0" inputmode="numeric" aria-describedby="tambah-track-hint">
+          <span class="number-box__unit">track/hari</span>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field__label field__label--sm" for="tambah-data"><span class="only-desktop">Batas data harian</span><span class="only-mobile">Data/hari</span></label>
+        <div class="number-box">
+          <input id="tambah-data" name="daily_mb" type="number" min="0" inputmode="numeric" aria-describedby="tambah-track-hint">
+          <span class="number-box__unit">GB/hari</span>
+        </div>
+      </div>
+    </div>
+    <div class="toggle-row" data-unlimited-row>
+      <div class="toggle-row__text">
+        <span class="t-title-md">Tanpa batas (unlimited)</span>
+        <span class="t-label-sm muted" data-unlimited-note data-off="Melewati kuota per IP dan budget server." data-on="Key ini tidak dihitung ke kuota per IP maupun budget.">Melewati kuota per IP dan budget server.</span>
+      </div>
+      <button type="button" class="switch" role="switch" aria-checked="false" aria-label="Tanpa batas (unlimited)" data-switch="unlimited"></button>
+      <input type="hidden" name="unlimited" value="0" data-unlimited-input>
+    </div>
+    <p class="t-label-sm muted" id="tambah-track-hint">Kosongkan angka untuk ikut batas global. Maksimal per key mengikuti Pengaturan.</p>
+    <div class="info-line">
+      {{icon "shield_lock" 13}}
+      <span>Key buatan admin tidak memakai Password Key — pencabutan dilakukan dari tabel, tanpa kata sandi.</span>
+    </div>
+    <div class="info-line">
+      {{icon "shield_lock" 13}}
+      <span>Masa berlaku {{.Limits.Days}} hari, mengikuti Pengaturan.</span>
+    </div>
+    <div class="modal__footer">
+      <a class="btn btn--secondary" href="/admin/key" data-close>Batal</a>
+      <button type="submit" class="btn btn--primary">{{icon "check" 15}}<span>Terbitkan Key</span></button>
+    </div>
+  </form>
+</dialog>
+{{end}}{{end}}
