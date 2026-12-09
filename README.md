@@ -163,6 +163,14 @@ Semua lewat environment atau `.env` di direktori kerja. **Env asli menang** atas
 `.env`, dan `.env` menang atas default. Daftar lengkap dengan komentar ada di
 [`.env.example`](.env.example).
 
+File itu hanya memuat dua jenis nilai: **bootstrap** (listener, path DB, kata
+sandi operator — harus ada sebelum web hidup) dan **operasional** (proxy,
+upstream, tuning cache, log — butuh restart). Setelan produk seperti durasi key,
+kuota per IP, budget harian, dan stream bersamaan **tidak** diatur di sini:
+semuanya di `/admin/pengaturan`. Env hanya dipakai sebagai nilai awal saat DB
+dibuat pertama kali; setelah itu tabel `settings` yang menang dan mengubah env
+tidak berefek.
+
 Wajib:
 
 | Variabel | Arti |
@@ -182,17 +190,21 @@ Sering diubah:
 | `BITCHORD_AUTH_MODE` | `log` | `off` / `log` / `enforce` (attestation) |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
-Seed batas (dipakai **hanya** saat baris `settings` belum ada; setelah itu
-nilai di menu Pengaturan yang menang):
+Seed batas produk (opsional; **default di kode sudah sama**, dan hanya dipakai
+saat baris `settings` belum ada — setelah itu menu **Pengaturan** yang menang,
+mengubah env tidak berefek):
 
-| Variabel | Default |
-|---|---|
-| `KEY_TTL_DAYS` | 30 (durasi maksimal key) |
-| `DAILY_TRACKS_PER_IP` | 120 (kuota per IP/hari) |
-| `KEY_MAX_DAILY_TRACKS` | 60 (batas atas kuota satu key) |
-| `DAILY_BUDGET_GB` | 20 |
-| `MEDIA_CONCURRENCY` | 3 (stream bersamaan per IP) |
-| `KEY_CREATE_PER_HOUR` | 5 |
+| Variabel | Default | Setelan web |
+|---|---|---|
+| `KEY_TTL_DAYS` | 30 | durasi maksimal key (hari) |
+| `DAILY_TRACKS_PER_IP` | 120 | kuota track distinct per IP/hari |
+| `KEY_MAX_DAILY_TRACKS` | 60 | batas atas override kuota satu key |
+| `DAILY_BUDGET_GB` | 20 | budget byte global/hari (GiB) |
+| `MEDIA_CONCURRENCY` | 3 | stream bersamaan per IP |
+| `KEY_CREATE_PER_HOUR` | 5 | pembuatan key per jam per IP |
+
+Baris-baris ini sengaja dikomentari di `.env.example`; uncomment hanya bila
+ingin nilai awal berbeda untuk DB yang benar-benar baru.
 
 Tuning cache/upstream (`DOWNLOAD_*`, `CACHE_*`, `UPSTREAM_STALL_MS`) jarang perlu
 disentuh — default-nya sudah hasil pengukuran addon lama. Catatan satuan:

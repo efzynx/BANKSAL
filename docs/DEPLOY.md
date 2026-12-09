@@ -223,13 +223,17 @@ CATALOG_BASE=https://tracks.monochrome.st
 # UPSTREAM_FALLBACKS=https://cadangan.example.com
 # STREAM_BASE=            # kosong = host audio ikut katalog
 
-# ── Seed setelan (hanya dipakai saat baris settings belum ada) ────────────
-DAILY_TRACKS_PER_IP=120
-DAILY_BUDGET_GB=20
-MEDIA_CONCURRENCY=3
-KEY_TTL_DAYS=30
-KEY_MAX_DAILY_TRACKS=60
-KEY_CREATE_PER_HOUR=5
+# ── Seed setelan produk — opsional, hanya saat DB baru ────────────────────
+# Tidak perlu diisi. Default di kode sama dengan nilai di bawah, dan baris
+# `settings` yang sudah ada TIDAK PERNAH ditimpa env. Setelah instalasi ubah
+# lewat /admin/pengaturan, bukan file ini.
+# DAILY_TRACKS_PER_IP=120
+# DAILY_BUDGET_GB=20
+# MEDIA_CONCURRENCY=3
+# KEY_TTL_DAYS=30
+# KEY_MAX_DAILY_TRACKS=60
+# KEY_CREATE_PER_HOUR=5
+# Umur signed URL — operasional, bukan setelan admin.
 STREAM_TTL_SECONDS=21600
 
 # ── Cache media ───────────────────────────────────────────────────────────

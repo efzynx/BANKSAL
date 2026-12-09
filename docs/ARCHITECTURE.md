@@ -139,12 +139,18 @@ Semua nilai divalidasi saat boot; gagal validasi = keluar dengan pesan jelas.
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 
 **Settings runtime** (tabel `settings`) adalah sumber kebenaran untuk enam angka
-yang bisa diubah admin. Nilainya di-*seed* dari env di atas hanya bila baris
-belum ada (`INSERT OR IGNORE`) saat boot. Setelah itu admin yang berwenang;
-env tidak menimpa. Kunci: `durasi_maksimal_key`, `kuota_per_ip`,
+yang bisa diubah admin. Env hanya **nilai awal** saat DB pertama kali dibuat
+(`INSERT OR IGNORE`); tidak ada penimpaan setelahnya, jadi mengubah env pada
+instalasi yang sudah berjalan tidak berefek dan bisa menyesatkan. Karena itu
+`.env.example` mengomentari keenam variabel tersebut dan mengarahkan ke
+`/admin/pengaturan`. Kunci: `durasi_maksimal_key`, `kuota_per_ip`,
 `kuota_maks_per_key`, `budget_harian`, `stream_bersamaan`, `buat_key_per_jam`.
 Perubahan berlaku untuk request berikutnya (cache settings 1 detik); key yang
 sudah terbit tidak berubah.
+
+Yang tetap wajib env karena harus ada sebelum web/DB hidup: listener, path DB
+dan cache, kata sandi operator, secret media, dan daftar proxy tepercaya.
+Sisanya (upstream, tuning cache, log) adalah operasional dan butuh restart.
 
 ---
 
