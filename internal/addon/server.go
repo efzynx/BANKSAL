@@ -130,6 +130,10 @@ type Server struct {
 type searchEntry struct {
 	at     time.Time
 	tracks []searchTrack
+	// gen adalah store.TracksVersion() saat hasil ini disimpan. Kalau katalog
+	// berubah (impor, indeks objek R2, prune), entri lama tidak boleh dipakai:
+	// tanpa ini, track yang baru diindeks tidak muncul sampai TTL 10 menit habis.
+	gen uint64
 }
 
 // keyCacheEntry adalah satu hasil resolusi key. key nil berarti hash itu

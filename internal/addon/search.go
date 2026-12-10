@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/efzynx/banksal/internal/store"
 	"github.com/efzynx/banksal/internal/upstream"
 )
 
@@ -186,6 +187,10 @@ func (s *Server) searchGet(key string) (searchEntry, bool) {
 	if !ok {
 		return searchEntry{}, false
 	}
+	if entry.gen != store.TracksVersion() {
+		delete(s.searches, key)
+		return searchEntry{}, false
+	}
 	if s.now().Sub(entry.at) >= searchTTL {
 		delete(s.searches, key)
 		return searchEntry{}, false
@@ -204,7 +209,7 @@ func (s *Server) searchPut(key string, tracks []searchTrack) {
 	if old, exists := s.searches[key]; exists {
 		s.dropFormatsLocked(old.tracks)
 	}
-	s.searches[key] = searchEntry{at: s.now(), tracks: tracks}
+	s.searches[key] = searchEntry{at: s.now(), tracks: tracks, gen: store.TracksVersion()}
 	for _, row := range tracks {
 		if row.ID == "" {
 			continue
