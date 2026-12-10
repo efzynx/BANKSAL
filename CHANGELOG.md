@@ -135,6 +135,18 @@ Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
   akun bila diketahui.
 - Password Key per key dihapus bersama portal; pencabutan lewat sesi.
 
+### Penjelajah bucket R2 di panel admin
+
+- `/admin/storage` (owner): daftar folder/objek per prefix, ukuran, waktu,
+  status `Terindeks`/`Belum`, tautan unduh presigned 5 menit.
+- Tombol **Indeks** memasukkan satu objek bucket ke katalog tanpa berkas lokal:
+  objek diunduh sekali ke berkas sementara sambil di-hash, tag dibaca, baris
+  `tracks` ditulis, berkas sementara dihapus (`library.IndexObject`).
+- `ListObjectsV2` diimplementasikan sendiri di `internal/storage/r2` (tanpa SDK),
+  dengan uji query/pagination dan penolakan prefix `..`.
+- Belum ada unggah/hapus dari web: unggah butuh presigned PUT + JS, hapus butuh
+  keputusan cascade katalog.
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai

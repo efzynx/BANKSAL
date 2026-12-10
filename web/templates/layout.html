@@ -133,6 +133,9 @@
   <a class="subnav__item" href="/admin/pengguna"{{if eq .Active "pengguna"}} aria-current="page"{{end}}>
     {{iconFilled "verified_user" (eq .Active "pengguna") 15}}<span>Pengguna</span>
   </a>
+  <a class="subnav__item" href="/admin/storage"{{if eq .Active "storage"}} aria-current="page"{{end}}>
+    {{iconFilled "cloud" (eq .Active "storage") 15}}<span>Penyimpanan</span>
+  </a>
   <a class="subnav__item" href="/admin/pengaturan"{{if eq .Active "pengaturan"}} aria-current="page"{{end}}>
     {{iconFilled "shield_lock" (eq .Active "pengaturan") 15}}<span>Pengaturan</span>
   </a>

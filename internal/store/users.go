@@ -122,7 +122,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		return nil, fmt.Errorf("store: id user baru: %w", err)
 	}
 
-	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("user #%d %s (%s)", id, username, role))
+	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("%s (%s)", username, role))
 	return &User{
 		ID:           id,
 		Username:     username,
@@ -216,7 +216,7 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if n == 0 {
 		return ErrUserNotFound
 	}
-	LogEventUser(db, "user_password", &id, nil, nil, fmt.Sprintf("user #%d", id))
+	LogEventUser(db, "user_password", &id, nil, nil, usernameOf(db, id))
 	return nil
 }
 
@@ -243,7 +243,7 @@ func DisableUser(db *sql.DB, id int64) error {
 		}
 		return nil // sudah nonaktif
 	}
-	LogEventUser(db, "user_disable", &id, nil, nil, fmt.Sprintf("user #%d", id))
+	LogEventUser(db, "user_disable", &id, nil, nil, usernameOf(db, id))
 	return nil
 }
 
@@ -364,4 +364,14 @@ func hashNewPassword(password string) (string, error) {
 // detail SQLite.
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// usernameOf mengembalikan username untuk detail event audit. Best-effort:
+// nama yang tidak terbaca tidak boleh menggagalkan operasi yang sudah berhasil.
+func usernameOf(db *sql.DB, id int64) string {
+	var name string
+	if err := db.QueryRow(`SELECT username FROM users WHERE id = ?`, id).Scan(&name); err != nil {
+		return fmt.Sprintf("user #%d", id)
+	}
+	return name
 }

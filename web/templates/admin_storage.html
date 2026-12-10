@@ -1,0 +1,101 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Penyimpanan</h1>
+    <p class="t-body-lg muted">Isi bucket R2. Yang tampil adalah path relatif terhadap prefix, sama dengan kunci objek di katalog.</p>
+  </div>
+  {{if .Storage.Available}}<span class="pill">{{.Storage.Bucket}}</span>{{end}}
+</div>
+
+{{template "subnav" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+{{if not .Storage.Available}}
+<section class="card card--roomy">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg">Penjelajah tidak aktif</h2>
+      <p class="t-body-md muted">{{.Storage.Reason}}</p>
+    </div>
+  </div>
+</section>
+{{else}}
+
+<nav class="row gap-8" aria-label="Lokasi folder" style="flex-wrap:wrap;margin-bottom:16px">
+  <a class="t-label-sm accent-ink" href="/admin/storage">{{icon "cloud" 14}} {{.Storage.Bucket}}</a>
+  {{range .Storage.Segments}}
+  <span class="t-label-sm muted">/</span>
+  <a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">{{.Name}}</a>
+  {{end}}
+</nav>
+
+<section class="card card--flush" aria-labelledby="storage-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="storage-title">{{if .Storage.Prefix}}{{.Storage.Prefix}}{{else}}Akar bucket{{end}}</h2>
+      <p class="t-body-md muted">Folder adalah prefix S3, bukan direktori nyata. "Indeks" membaca tag dan hash dari objek tanpa mengunduhnya ke disk permanen.</p>
+    </div>
+    <span class="pill">{{len .Storage.Objects}} objek</span>
+  </div>
+
+  {{if or .Storage.Folders .Storage.Objects}}
+  <table class="keys-table">
+    <caption>Isi {{.Storage.Prefix}}{{if not .Storage.Prefix}}bucket{{end}}</caption>
+    <thead>
+      <tr>
+        <th scope="col">Nama</th>
+        <th scope="col">Ukuran</th>
+        <th scope="col">Diubah</th>
+        <th scope="col">Katalog</th>
+        <th scope="col">Aksi</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Storage.Folders}}
+      <tr>
+        <td><a class="cell-name accent-ink" href="/admin/storage?prefix={{.Path}}">{{icon "folder" 15}} {{.Name}}</a></td>
+        <td><span class="t-body-md muted">—</span></td>
+        <td><span class="t-body-md muted">—</span></td>
+        <td><span class="t-label-sm muted">folder</span></td>
+        <td><a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">Buka</a></td>
+      </tr>
+      {{end}}
+      {{range .Storage.Objects}}
+      <tr>
+        <td><span class="cell-name">{{.Name}}</span></td>
+        <td><span class="t-body-md nowrap">{{.Size}}</span></td>
+        <td><span class="t-body-md nowrap">{{.Modified}}</span></td>
+        <td>
+          {{if .TrackID}}{{template "badge" (badgeSmall "Terindeks" "success")}}
+          {{else}}{{template "badge" (badgeSmall "Belum" "neutral")}}{{end}}
+        </td>
+        <td>
+          <div class="row gap-8">
+            {{if .DownloadURL}}<a class="t-label-sm accent-ink" href="{{.DownloadURL}}" target="_blank" rel="noopener">Unduh</a>{{end}}
+            {{if not .TrackID}}
+            <form method="post" action="/admin/storage/indeks">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="prefix" value="{{$.Storage.Prefix}}">
+              <input type="hidden" name="key" value="{{.Key}}">
+              <button type="submit" class="t-label-sm accent-ink" style="background:none;border:0;padding:0;cursor:pointer">Indeks</button>
+            </form>
+            {{end}}
+          </div>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  {{template "empty" (emptyState "Folder kosong" "Tidak ada objek di bawah prefix ini. Unggah lewat dashboard Cloudflare, lalu kembali dan tekan Indeks." "folder_open")}}
+  {{end}}
+
+  {{if .Storage.Next}}
+  <div class="card__foot">
+    <a class="btn btn--secondary btn--sm" href="/admin/storage?prefix={{.Storage.Prefix}}&after={{.Storage.Next}}">Halaman berikutnya</a>
+  </div>
+  {{end}}
+</section>
+{{end}}
+{{end}}

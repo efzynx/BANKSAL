@@ -60,6 +60,10 @@ const (
 	TrackDuplicate
 )
 
+// TrackNone menandai "katalog tidak disentuh" — dipakai jalur yang gagal
+// sebelum menulis (mis. indeks objek R2 yang tag-nya tidak terbaca).
+const TrackNone UpsertOutcome = -1
+
 // String memudahkan laporan impor.
 func (o UpsertOutcome) String() string {
 	switch o {
@@ -71,6 +75,8 @@ func (o UpsertOutcome) String() string {
 		return "tetap"
 	case TrackDuplicate:
 		return "duplikat"
+	case TrackNone:
+		return "tidak disentuh"
 	default:
 		return "tidak dikenal"
 	}
@@ -351,4 +357,31 @@ func nullInt(n int) any {
 		return nil
 	}
 	return n
+}
+
+// TracksByPath mengembalikan peta path → id untuk sekumpulan path. Dipakai
+// penjelajah bucket: satu query per halaman, bukan satu query per objek.
+func TracksByPath(db *sql.DB, paths []string) (map[string]string, error) {
+	out := make(map[string]string, len(paths))
+	if db == nil || len(paths) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(paths)), ",")
+	args := make([]any, len(paths))
+	for i, p := range paths {
+		args[i] = p
+	}
+	rows, err := db.Query(`SELECT path, id FROM tracks WHERE path IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: tracks by path: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path, id string
+		if err := rows.Scan(&path, &id); err != nil {
+			return nil, fmt.Errorf("store: scan tracks by path: %w", err)
+		}
+		out[path] = id
+	}
+	return out, rows.Err()
 }

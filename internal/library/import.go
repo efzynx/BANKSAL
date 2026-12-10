@@ -254,6 +254,64 @@ func (s *ImportStats) note(msg string) {
 	}
 }
 
+// IndexObject memasukkan satu objek storage (R2) ke katalog tanpa memerlukan
+// salinan permanen di disk: objek dialirkan sekali ke berkas sementara sambil
+// di-hash, tag dibaca dari berkas sementara itu, lalu berkasnya dihapus.
+//
+// Ini jalan masuk untuk koleksi yang hanya ada di bucket (folder dibuat lewat
+// dashboard R2). Kunci objek yang disimpan = key relatif terhadap R2_PREFIX,
+// sama dengan yang dipakai importer disk.
+func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) (store.Track, store.UpsertOutcome, error) {
+	var zero store.Track
+	key = strings.TrimPrefix(strings.TrimSpace(key), "/")
+	if key == "" {
+		return zero, store.TrackNone, errors.New("library: indeks: key objek kosong")
+	}
+	if strings.Contains(key, "..") {
+		return zero, store.TrackNone, fmt.Errorf("library: indeks: key %q tidak boleh memuat '..'", key)
+	}
+	if st == nil {
+		return zero, store.TrackNone, errors.New("library: indeks: storage nil")
+	}
+
+	size, err := st.Head(ctx, key)
+	if err != nil {
+		return zero, store.TrackNone, err
+	}
+	r, err := st.Open(ctx, key, size)
+	if err != nil {
+		return zero, store.TrackNone, err
+	}
+	defer r.Close()
+
+	tmp, err := os.CreateTemp("", "banksal-indeks-*")
+	if err != nil {
+		return zero, store.TrackNone, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	defer tmp.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(h, tmp), r); err != nil {
+		return zero, store.TrackNone, fmt.Errorf("unduh objek %s: %w", key, err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return zero, store.TrackNone, err
+	}
+
+	tags, err := ReadTags(tmp, size)
+	if err != nil {
+		return zero, store.TrackNone, err
+	}
+	track := trackFromTags(key, key, size, tags, hex.EncodeToString(h.Sum(nil)))
+	out, err := store.UpsertTrack(db, track)
+	if err != nil {
+		return zero, out, err
+	}
+	return track, out, nil
+}
+
 // readOne membaca tag + hash satu berkas dan menyusun baris track. Ukuran dan
 // hash dihitung streaming; berkas tidak pernah dimuat ke RAM.
 func readOne(fullPath, key string) (store.Track, bool, error) {
@@ -277,12 +335,20 @@ func readOne(fullPath, key string) (store.Track, bool, error) {
 		return store.Track{}, false, fmt.Errorf("hash isi: %w", err)
 	}
 
+	track := trackFromTags(fullPath, key, st.Size(), tags, hex.EncodeToString(h.Sum(nil)))
 	// "Tanpa tag" berarti tag yang benar-benar dibutuhkan katalog tidak ada;
 	// judul dari nama berkas adalah cadangan, bukan metadata.
 	tagged := tags.Title != "" && tags.Artist != ""
+	return track, tagged, nil
+}
+
+// trackFromTags menyusun baris tracks dari hasil parser. nameForTitle dipakai
+// sebagai cadangan judul/artis saat tag tidak lengkap: path lokal untuk importer
+// disk, key objek untuk indeks R2 (keduanya berakhir di nama berkas yang sama).
+func trackFromTags(nameForTitle, key string, size int64, tags Tags, hash string) store.Track {
 	title := tags.Title
 	if title == "" {
-		title = titleFromName(fullPath)
+		title = titleFromName(nameForTitle)
 	}
 	artist := tags.Artist
 	if artist == "" {
@@ -291,7 +357,7 @@ func readOne(fullPath, key string) (store.Track, bool, error) {
 
 	bitrate := int64(0)
 	if tags.DurationMS > 0 {
-		bitrate = st.Size() * 8 * 1000 / tags.DurationMS
+		bitrate = size * 8 * 1000 / tags.DurationMS
 	}
 
 	return store.Track{
@@ -309,9 +375,9 @@ func readOne(fullPath, key string) (store.Track, bool, error) {
 		BitDepth:    tags.BitDepth,
 		Channels:    tags.Channels,
 		Bitrate:     bitrate,
-		SizeBytes:   st.Size(),
-		ContentHash: hex.EncodeToString(h.Sum(nil)),
-	}, tagged, nil
+		SizeBytes:   size,
+		ContentHash: hash,
+	}
 }
 
 // titleFromName memakai nama berkas tanpa ekstensi, membuang nomor track di

@@ -55,6 +55,7 @@ type Page struct {
 	KeyEdit    *KeyEditVM
 	Member     *MemberVM
 	Users      *UsersVM
+	Storage    *StorageVM
 	StatusCode int
 
 	// User adalah akun pemilik sesi (nama tampil + role) dan Owner adalah
@@ -166,6 +167,9 @@ type EventVM struct {
 	Kind   string
 	Tone   string
 	Detail string
+	// Actor adalah username pelaku bila event menyebutkannya (kolom
+	// events.user_id). Kosong untuk event jalur sistem/importer.
+	Actor string
 }
 
 // Delta adalah satu potongan teks kecil di bawah angka KPI.
@@ -605,6 +609,9 @@ func (v *views) recentEvents() []EventVM {
 	if err != nil {
 		return nil
 	}
+	// Satu lookup per akun, bukan per baris: 50 event bisa berasal dari 2-3
+	// akun yang sama.
+	names := make(map[int64]string, 4)
 	out := make([]EventVM, 0, len(events))
 	for _, e := range events {
 		ev := EventVM{At: eventTime(e.At)}
@@ -612,8 +619,25 @@ func (v *views) recentEvents() []EventVM {
 		if e.Detail != nil {
 			ev.Detail = *e.Detail
 		}
+		// Event akun (user_*) mencatat akun yang menjadi sasaran, bukan pelaku,
+		// jadi username-nya tidak ditampilkan sebagai "oleh …".
+		if e.UserID != nil && !strings.HasPrefix(e.Kind, "user_") {
+			name, ok := names[*e.UserID]
+			if !ok {
+				if u, err := store.UserByID(v.db, *e.UserID); err == nil {
+					name = u.Username
+				}
+				names[*e.UserID] = name
+			}
+			ev.Actor = name
+		}
 		if e.KeyID != nil && ev.Detail == "" {
 			ev.Detail = fmt.Sprintf("key #%d", *e.KeyID)
+		}
+		// Baris lama menulis detail "user #3 bunda (member)"; dengan username
+		// pelaku ditampilkan terpisah, id internal itu hanya jadi bising.
+		if strings.HasPrefix(ev.Detail, "user #") {
+			ev.Detail = ""
 		}
 		out = append(out, ev)
 	}
@@ -621,14 +645,15 @@ func (v *views) recentEvents() []EventVM {
 }
 
 // eventLabel menerjemahkan jenis event jadi teks manusia + tone badge.
+// Jenis yang tidak dikenal ditampilkan apa adanya — lebih jujur daripada
+// menyembunyikannya, tapi setiap jenis yang kita tulis sendiri harus punya
+// label di sini.
 func eventLabel(kind string) (label, tone string) {
 	switch kind {
 	case "create":
 		return "Key dibuat", "neutral"
-	case "revoke":
+	case "revoke", "revoke_portal":
 		return "Key dicabut", "warning"
-	case "revoke_portal":
-		return "Key dicabut (portal)", "warning"
 	case "revoke_all":
 		return "Semua key dicabut", "warning"
 	case "restore":
@@ -637,6 +662,16 @@ func eventLabel(kind string) (label, tone string) {
 		return "Key dihapus", "error"
 	case "update":
 		return "Key diubah", "neutral"
+	case "user_create":
+		return "Akun dibuat", "success"
+	case "user_disable":
+		return "Akun dinonaktifkan", "warning"
+	case "user_password":
+		return "Sandi direset", "warning"
+	case "import":
+		return "Impor pustaka", "neutral"
+	case "import_notag":
+		return "Impor tanpa tag", "warning"
 	default:
 		return kind, "neutral"
 	}
