@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/efzynx/banksal/internal/config"
@@ -115,6 +116,14 @@ func TestAPICORS(t *testing.T) {
 	}
 	if got := resp.Header.Get("Access-Control-Allow-Credentials"); got != "true" {
 		t.Fatalf("ACAC = %q", got)
+	}
+	// Vercel mengirim preflight untuk POST JSON + header CSRF; tanpa daftar ini
+	// browser menolak permintaan sebelum sampai ke server.
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(got, "X-CSRF-Token") {
+		t.Fatalf("Allow-Headers = %q, mau memuat X-CSRF-Token", got)
+	}
+	if got := resp.Header.Get("Vary"); !strings.Contains(got, "Origin") {
+		t.Fatalf("Vary = %q, mau memuat Origin", got)
 	}
 
 	resp, _ = doJSON(t, h, http.MethodGet, "/api/v1/session", nil, map[string]string{

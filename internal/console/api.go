@@ -60,6 +60,9 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token")
 			h.Set("Access-Control-Max-Age", "600")
+			// Retry-After dibaca frontend saat 429 login supaya bisa menampilkan
+			// hitung mundur, bukan angka karangan.
+			h.Set("Access-Control-Expose-Headers", "Retry-After")
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
