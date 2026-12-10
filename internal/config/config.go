@@ -81,6 +81,10 @@ type Config struct {
 	Insecure      bool   // BANKSAL_INSECURE — cookie tanpa Secure
 	MediaSecret   string // BANKSAL_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
 	PublicBaseURL string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
+	// WebOrigins adalah origin frontend SPA yang boleh memanggil /api/v1/*
+	// dengan kredensial (BANKSAL_WEB_ORIGINS, dipisah koma). Kosong = tidak ada
+	// origin lintas-situs yang diizinkan; konsol SSR tetap jalan seperti biasa.
+	WebOrigins []string
 
 	// TrustedProxies adalah isi TRUSTED_PROXIES apa adanya (CIDR atau IP
 	// tunggal, dipisah koma). Kosong = tidak ada header proxy yang dipercaya.
@@ -236,6 +240,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		Insecure:            l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
 		MediaSecret:         l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
 		PublicBaseURL:       l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
+		WebOrigins:          l.list("BANKSAL_WEB_ORIGINS"),
 		TrustedProxies:      l.list("TRUSTED_PROXIES"),
 		BitchordAuthMode:    l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
 		BitchordHosts:       l.list("BITCHORD_HOSTS"),
@@ -283,6 +288,16 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	// Proxy tepercaya divalidasi sekarang, bukan saat request pertama: env yang
 	// salah harus menghentikan boot dengan pesan yang menyebut entrinya.
+	for _, origin := range cfg.WebOrigins {
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme == "" || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return nil, fmt.Errorf("BANKSAL_WEB_ORIGINS: %q bukan origin murni (contoh: https://app.example.com)", origin)
+		}
+		if u.Scheme != "https" && u.Scheme != "http" {
+			return nil, fmt.Errorf("BANKSAL_WEB_ORIGINS: %q harus http:// atau https://", origin)
+		}
+	}
+
 	nets, err := httpx.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		problems = append(problems, err.Error())

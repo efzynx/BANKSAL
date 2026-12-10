@@ -206,6 +206,14 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 
 	// ---- data ------------------------------------------------------------
 	mux.HandleFunc("GET /api/status", s.handleAPIStatus)
+
+	// API JSON untuk frontend SPA (host terpisah). Cookie sesi sama dengan
+	// konsol SSR; mutasi nanti memakai header X-CSRF-Token.
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/session", s.handleAPISessionGet)
+	api.HandleFunc("POST /api/v1/session", s.handleAPISessionPost)
+	api.HandleFunc("DELETE /api/v1/session", s.handleAPISessionDelete)
+	mux.Handle("/api/v1/", s.apiCORS(api))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("GET /static/", s.handleStatic())
 	mux.Handle("GET /partials/dialog/{name}", s.ownerOnly(s.handleDialog))

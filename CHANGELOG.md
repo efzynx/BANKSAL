@@ -177,6 +177,14 @@ AWS) systemd mati **sebelum exec** dengan
 hanya memakai hardening prctl/seccomp; opsi berbasis namespace bisa ditambahkan
 lewat drop-in `systemctl --user edit banksal` (docs/DEPLOY.md §6).
 
+### API sesi untuk frontend SPA
+
+- `/api/v1/session` (GET/POST/DELETE): login/logout JSON, cookie sesi yang sama
+  dengan konsol SSR, token CSRF dikirim ke klien untuk header `X-CSRF-Token`.
+- CORS hanya untuk origin di `BANKSAL_WEB_ORIGINS` (harus same-site: sesi
+  memakai `SameSite=Strict`); preflight 204, origin asing tanpa header.
+- Rencana lengkap migrasi Svelte 5: `docs/FRONTEND-MIGRATION.md`.
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai
