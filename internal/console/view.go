@@ -195,6 +195,15 @@ type KPI struct {
 	HideMobile bool
 }
 
+// RevokeVM adalah isi partial "saya_revoke": satu key milik sesi + token CSRF
+// form pencabutan. Dibangun oleh revokeForm supaya template member tidak perlu
+// menyalin dua nilai dari konteks yang berbeda (baris dan halaman).
+type RevokeVM struct {
+	ID      int64
+	CSRF    string
+	Revoked bool
+}
+
 // BadgeVM adalah isi partial badge.
 type BadgeVM struct {
 	Label string
@@ -291,9 +300,16 @@ type KeyRow struct {
 	// DaysTotal adalah durasi total key sejak created_at. Form Edit memakai
 	// ini (bukan DaysLeft) karena store menafsirkan "hari" sebagai total:
 	// menyimpan ulang sisa hari akan memendekkan masa berlaku (audit §3.2).
-	DaysTotal   int
-	Unlimited   bool
-	Revoked     bool
+	DaysTotal int
+	Unlimited bool
+	Revoked   bool
+	// Created adalah tanggal terbit (WIB) untuk kolom "Dibuat" di panel
+	// member. Ditambahkan di Fase 3c: server hanya mengirim unix time, label
+	// tanggal dibangun di sini supaya template tidak tahu format.
+	Created string
+	// QuotaText meringkas kuota harian key untuk kolom "Kuota": "Tanpa batas",
+	// "Ikut kuota IP", atau "60 track · 1 GB / hari".
+	QuotaText   string
 	DailyTracks *int
 	DailyMB     *int
 	// DailyGB adalah DailyMB sebagai teks GB desimal yang bisa diketik balik
@@ -391,7 +407,7 @@ func (v *views) saya(r *http.Request, u *store.User) (*Page, error) {
 		{Label: "Key aktif", Value: rp(vm.ActiveCount), Icon: "vpn_key", Tone: "success"},
 		{Label: "Total key", Value: rp(vm.KeyCount), Icon: "key", Tone: "neutral"},
 		{Label: "Track hari ini", Value: rp(vm.TracksToday), Icon: "graphic_eq", Tone: "accent"},
-		{Label: "Data hari ini", Value: gb(vm.BytesToday), Icon: "bar_chart", Tone: "neutral"},
+		{Label: "Data hari ini", Value: gb(vm.BytesToday) + " GB", Icon: "bar_chart", Tone: "neutral"},
 	}
 	return &Page{
 		Title:  "Ringkasan Saya",
@@ -805,6 +821,8 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		DaysTotal:    daysTotal(k.CreatedAt, k.ExpiresAt),
 		Unlimited:    k.Unlimited,
 		Revoked:      k.RevokedAt != nil,
+		Created:      dateID(k.CreatedAt),
+		QuotaText:    quotaText(k),
 		DailyTracks:  k.DailyTracks,
 		DailyMB:      k.DailyMB,
 		DailyGB:      gbLabel(k.DailyMB),
@@ -817,6 +835,29 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		row.Name = "Tanpa nama"
 	}
 	return row
+}
+
+// quotaText meringkas kuota harian satu key untuk kolom "Kuota" di panel
+// member. daily_tracks/daily_mb NULL berarti key ikut kuota per alamat IP di
+// setelan panel — bukan tanpa batas, jadi copy-nya harus jujur soal itu.
+func quotaText(k *store.Key) string {
+	if k == nil {
+		return "—"
+	}
+	if k.Unlimited {
+		return "Tanpa batas"
+	}
+	parts := make([]string, 0, 2)
+	if k.DailyTracks != nil && *k.DailyTracks > 0 {
+		parts = append(parts, rp(*k.DailyTracks)+" track")
+	}
+	if label := gbLabel(k.DailyMB); label != "" {
+		parts = append(parts, label+" GB")
+	}
+	if len(parts) == 0 {
+		return "Ikut kuota IP"
+	}
+	return strings.Join(parts, " · ") + " / hari"
 }
 
 func statusOptions(current string) []Option {
@@ -1212,6 +1253,9 @@ func funcMap() template.FuncMap {
 		"alertIcon":   alertIcon,
 		"badge":       func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone} },
 		"badgeSmall":  func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone, Small: true} },
+		"revokeForm": func(k KeyRow, csrf string) RevokeVM {
+			return RevokeVM{ID: k.ID, CSRF: csrf, Revoked: k.Revoked}
+		},
 		"meter": func(label, value string, p int, tone string) MeterVM {
 			return MeterVM{Label: label, Value: value, Pct: p, Tone: tone}
 		},

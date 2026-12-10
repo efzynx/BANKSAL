@@ -4,6 +4,10 @@
 (function () {
   "use strict";
 
+  /* Penanda untuk CSS: kontrol yang hanya bermakna dengan skrip (mis. intip
+     kata sandi) disembunyikan selama kelas ini belum ada. */
+  document.documentElement.classList.add("has-js");
+
   var toastStack = document.getElementById("toast-stack");
   var toastTpl = document.getElementById("tpl-toast");
 
@@ -162,10 +166,9 @@
     var revealed = input.type === "text";
     input.type = revealed ? "password" : "text";
     btn.setAttribute("aria-pressed", String(!revealed));
-    btn.setAttribute(
-      "aria-label",
-      revealed ? "Tampilkan Password Key" : "Sembunyikan Password Key"
-    );
+    var show = btn.getAttribute("data-label-show") || "Tampilkan Password Key";
+    var hide = btn.getAttribute("data-label-hide") || "Sembunyikan Password Key";
+    btn.setAttribute("aria-label", revealed ? show : hide);
   }
 
   function setStatus(pill) {
