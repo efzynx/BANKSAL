@@ -30,8 +30,11 @@ type Store interface {
 	Open(ctx context.Context, key string, size int64) (io.ReadSeekCloser, error)
 	// Head mengembalikan ukuran objek, atau ErrNotExist.
 	Head(ctx context.Context, key string) (int64, error)
-	// Put mengunggah objek. Implementasi wajib idempoten untuk key yang sama.
-	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
+	// Put mengunggah objek. sha256Hex adalah hash isi objek: S3 menandatangani
+	// hash body, dan pemanggil (importer) sudah menghitungnya saat membaca
+	// berkas — jadi tidak ada pembacaan kedua. Implementasi yang tidak butuh
+	// hash (disk lokal) boleh mengabaikannya.
+	Put(ctx context.Context, key string, r io.Reader, size int64, contentType, sha256Hex string) error
 }
 
 // ReadSeekCloser menggabungkan tiga antarmuka yang dibutuhkan penyaji Range.

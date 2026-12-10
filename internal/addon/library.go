@@ -154,13 +154,6 @@ func (s *Server) handleStreamLocal(w http.ResponseWriter, r *http.Request, key *
 // disk lokal ini jalur sungguhan; untuk R2 ini cadangan bila presigned URL
 // tidak dipakai.
 func (s *Server) handleMediaLocal(w http.ResponseWriter, r *http.Request, key *store.Key, ipHash, id string) {
-	release, slotOK := s.limits.AcquireMedia(ipHash, key, id)
-	if !slotOK {
-		writePlain(w, http.StatusTooManyRequests, "rate-limit", mediaSlotRetryAfter)
-		return
-	}
-	defer release()
-
 	t, err := s.lib.Get(id)
 	if err != nil {
 		if errors.Is(err, store.ErrTrackNotFound) {
@@ -170,6 +163,27 @@ func (s *Server) handleMediaLocal(w http.ResponseWriter, r *http.Request, key *s
 		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "library unavailable"})
 		return
 	}
+
+	// Storage jarak jauh: byte tidak pernah melewati server ini. 302 ke
+	// presigned URL, dan tidak ada slot/kuota byte yang dipakai di sini —
+	// byte-nya keluar dari R2, bukan dari kita.
+	if presigned, ok, perr := s.lib.Presign(r.Context(), t.Path, s.presignTTL()); perr != nil {
+		slog.Error("addon: presign media gagal", "id", id, "err", perr.Error())
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "storage unavailable"})
+		return
+	} else if ok {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, presigned, http.StatusFound)
+		return
+	}
+
+	release, slotOK := s.limits.AcquireMedia(ipHash, key, id)
+	if !slotOK {
+		writePlain(w, http.StatusTooManyRequests, "rate-limit", mediaSlotRetryAfter)
+		return
+	}
+	defer release()
+
 	st := s.lib.Storage()
 	if st == nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "storage unavailable"})

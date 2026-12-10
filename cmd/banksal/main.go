@@ -25,6 +25,7 @@ import (
 	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/storage/r2"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -71,6 +72,7 @@ func runImport(args []string) error {
 	dir := fs.String("dir", "", "akar direktori musik yang diimpor (wajib)")
 	dryRun := fs.Bool("dry-run", false, "baca dan laporkan saja, tanpa menulis database")
 	prune := fs.Bool("prune", false, "hapus baris yang berkasnya sudah tidak ada")
+	upload := fs.Bool("upload", false, "unggah byte ke R2 untuk berkas yang belum ada di bucket")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -88,11 +90,22 @@ func runImport(args []string) error {
 		return err
 	}
 
-	stats, err := library.Import(context.Background(), db, library.ImportOptions{
-		Dir:    *dir,
-		DryRun: *dryRun,
-		Prune:  *prune,
-	})
+	opts := library.ImportOptions{Dir: *dir, DryRun: *dryRun, Prune: *prune}
+	if *upload {
+		if *dryRun {
+			return errors.New("--upload tidak bisa digabung dengan --dry-run")
+		}
+		st, err := buildStorage(cfg)
+		if err != nil {
+			return err
+		}
+		if cfg.R2Configured() == false {
+			return errors.New("--upload membutuhkan R2_* (mode disk lokal tidak menerima unggahan)")
+		}
+		opts.Upload, opts.Store = true, st
+	}
+
+	stats, err := library.Import(context.Background(), db, opts)
 	if err != nil {
 		return err
 	}
@@ -114,6 +127,10 @@ func runImport(args []string) error {
 	fmt.Printf("  gagal        : %d\n", stats.Failed)
 	if *prune {
 		fmt.Printf("  dipangkas    : %d\n", stats.Pruned)
+	}
+	if *upload {
+		fmt.Printf("  diunggah     : %d\n", stats.Uploaded)
+		fmt.Printf("  sudah ada    : %d\n", stats.SkippedUpload)
 	}
 	if len(stats.Errors) > 0 {
 		fmt.Println("berkas yang dilewati:")
@@ -189,8 +206,15 @@ func run() (err error) {
 	// membiarkan lib nil, dan addon memakai jalur lama apa adanya.
 	var lib *library.Library
 	if cfg.LibraryMode == config.LibraryLocal {
-		lib = library.New(db, storage.NewLocal(cfg.LibraryDir))
-		logger.Info("pustaka lokal aktif", "library_dir", cfg.LibraryDir,
+		st, err := buildStorage(cfg)
+		if err != nil {
+			return err
+		}
+		lib = library.New(db, st)
+		logger.Info("pustaka lokal aktif",
+			"storage", storageName(cfg),
+			"library_dir", cfg.LibraryDir,
+			"bucket", cfg.R2Bucket,
 			"presign_ttl", cfg.PresignTTLSeconds)
 	}
 
@@ -234,6 +258,33 @@ func run() (err error) {
 	}
 	logger.Info("server berhenti")
 	return exitErr
+}
+
+// buildStorage memilih tempat byte audio: R2 bila kredensialnya lengkap,
+// selain itu disk lokal. Gagal boot bila kredensial R2 setengah jadi.
+func buildStorage(cfg *config.Config) (storage.Store, error) {
+	if !cfg.R2Configured() {
+		if cfg.R2AnySet() {
+			return nil, errors.New("R2 tidak lengkap; isi semua R2_* atau kosongkan semuanya")
+		}
+		return storage.NewLocal(cfg.LibraryDir), nil
+	}
+	return r2.New(r2.Config{
+		AccountID: cfg.R2AccountID,
+		AccessKey: cfg.R2AccessKeyID,
+		SecretKey: cfg.R2SecretAccessKey,
+		Bucket:    cfg.R2Bucket,
+		Endpoint:  cfg.R2Endpoint,
+		Prefix:    cfg.R2Prefix,
+	})
+}
+
+// storageName dipakai log boot: satu kata yang menjawab "byte dari mana".
+func storageName(cfg *config.Config) string {
+	if cfg.R2Configured() {
+		return "r2"
+	}
+	return "disk"
 }
 
 // newServer menyiapkan http.Server dengan timeout yang disepakati.

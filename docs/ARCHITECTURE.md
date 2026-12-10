@@ -130,8 +130,14 @@ memindahkan berkas env-nya.
 | `UPSTREAM_SESSION` | — | token `?s=` statis (butuh restart); kalah dari file |
 | `UPSTREAM_USER_AGENT` | UA Chrome desktop | override |
 | `LIBRARY_MODE` | `upstream` | `upstream` = katalog Monochrome · `local` = koleksi sendiri (§16) |
-| `BANKSAL_LIBRARY_DIR` | — | akar berkas audio mode `local`; wajib saat mode itu |
-| `BANKSAL_PRESIGN_TTL` | `900` | umur presigned URL storage jarak jauh (detik) |
+| `BANKSAL_LIBRARY_DIR` | — | akar berkas audio mode `local`; dipakai importer, wajib bila R2 kosong |
+| `BANKSAL_PRESIGN_TTL` | `900` | umur presigned URL R2 (detik), maksimal 604800 |
+| `R2_ACCOUNT_ID` | — | akun Cloudflare; boleh diganti `R2_ENDPOINT` |
+| `R2_ACCESS_KEY_ID` | — | token akses R2 (S3 API) |
+| `R2_SECRET_ACCESS_KEY` | — | secret token akses R2 |
+| `R2_BUCKET` | — | bucket tujuan/asal byte audio (mis. `bank-music-flac`) |
+| `R2_ENDPOINT` | — | kosong → `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `R2_PREFIX` | — | awalan key objek di bucket, opsional |
 | `DAILY_TRACKS_PER_IP` | `120` | seed `kuota_per_ip` |
 | `DAILY_BUDGET_GB` | `20` | seed `budget_harian` |
 | `MEDIA_CONCURRENCY` | `3` | seed `stream_bersamaan` |
@@ -655,8 +661,9 @@ datang.
 
 ```
 BitChord ──GET /{key}/search?q=──► BANKSAL ──► SQLite (FTS5)
-         └─GET /{key}/stream/{id}─► BANKSAL ──► metadata baris tracks
-                                              └► presigned URL / media
+         ├─GET /{key}/stream/{id}─► BANKSAL ──► metadata baris tracks
+         │                                  └► presign SigV4 ──┐
+         └──────────── GET (Range) ◄───────────────────────────┴─► R2
 ```
 
 ### 16.1 Skema (SchemaVersion 3)
@@ -705,14 +712,58 @@ path lain dihitung `duplikat` dan tidak ditambahkan.
 | Storage | `/stream` | `/{key}/media/{id}` |
 |---|---|---|
 | disk lokal | URL `/media` bertanda tangan (HMAC) | menyajikan berkas, Range/206/416/HEAD |
-| R2 | presigned URL (klien mengambil langsung) | 302 ke presigned URL (opsional) |
+| R2 | presigned URL (klien mengambil langsung) | 302 ke presigned URL |
+
+Pemilihan storage eksplisit saat boot: keempat nilai inti `R2_*` terisi → R2,
+semuanya kosong → disk lokal, sebagian terisi → boot ditolak (`TestR2Validation`).
+Tidak ada fallback diam-diam dari R2 ke disk: berkasnya mungkin memang tidak ada
+di disk, dan kesalahan yang tersamar lebih mahal daripada boot yang gagal.
 
 `/stream` **tidak** memakai 302: responsnya JSON, dan BitChord mengambil `url`
-apa adanya. Byte dihitung di titik byte benar-benar keluar: untuk proxy disk
-lewat pembungkus `ResponseWriter`, untuk redirect dihitung di `/stream` saja
-(bukan per range), supaya satu track tidak terhitung empat kali.
+apa adanya. Untuk R2, URL itu presigned SigV4 dengan masa berlaku
+`BANKSAL_PRESIGN_TTL` (default 900 detik). `/media` pada mode R2 menjawab 302 ke
+presigned URL yang sama dan **tidak** memakai slot stream maupun kuota byte —
+byte-nya keluar dari R2, bukan dari server ini. Kuota tetap ditegakkan di
+`/stream`, satu hitungan per track (bukan per Range), supaya satu track tidak
+terhitung empat kali.
 
-### 16.5 Kualitas di manifest
+### 16.5 Klien R2 tanpa SDK
+
+`internal/storage/r2` mengimplementasikan SigV4 sendiri (~500 baris) karena repo
+ini hanya boleh bergantung pada `golang.org/x/crypto` dan `modernc.org/sqlite`.
+Yang dipakai addon cuma tiga operasi: presign GET, `HEAD` (importer melewati
+objek yang sudah ada), dan `PUT` (unggahan). `DELETE` dan `GET` ber-Range ada
+untuk operasi manual dan jalur cadangan `/media`.
+
+Bukti kebenaran signature bukan "jalan di R2": test memakai vektor resmi
+`aws4_testsuite` (canonical request → string to sign → signature) dan contoh
+presigned URL dari dokumentasi S3 (`TestPresignMatchesAWSExample`,
+`TestSigV4HeaderValueTrim`). Satu jebakan yang sudah ditutup test: path objek
+yang sudah ter-encode **tidak boleh** di-escape ulang oleh `url.URL` menjadi
+`%2520` — signature menandatangani `%20`, jadi R2 akan menjawab 403 tanpa
+menjelaskan sebabnya (`TestPresignPathEncodedOnce`).
+
+Presigned URL **tidak** menandatangani header `Range`: klien boleh mengirim
+`Range` apa pun dengan signature yang sama, dan R2 menjawab 206. Ini yang
+membuat seek di BitChord bekerja tanpa server memproksi byte.
+
+### 16.6 Unggah
+
+```
+banksal import --dir ~/Music --upload   # impor + unggah yang belum ada di bucket
+```
+
+Kunci objek = `track.path`, yaitu path relatif terhadap `--dir`
+(`<Artist>/<Album>/<NN> - <Title>.<ext>`). Upload idempoten: `HEAD` dulu, dan
+objek dengan ukuran sama dilewati; isi yang berubah diunggah ulang. `Put`
+menandatangani sha256 body, dan hash itu diambil dari `content_hash` yang sudah
+dihitung importer — tidak ada pembacaan berkas kedua. `Content-Type` berasal dari
+codec yang tercatat (`audio/flac`, `audio/mp4`), bukan dari ekstensi.
+
+`--upload` menolak `--dry-run`, dan menolak mode disk (`Local.Put` →
+`ErrReadOnly`): berkasnya sudah ada di disk, tidak ada yang perlu dikirim.
+
+### 16.7 Kualitas di manifest
 
 `checkValidLossless: 0` dan setelan `quality` hanya punya satu nilai,
 `original`: byte dikirim apa adanya. Menawarkan beberapa tingkat kualitas berarti

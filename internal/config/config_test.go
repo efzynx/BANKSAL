@@ -249,3 +249,131 @@ func TestTrustedProxies(t *testing.T) {
 		}
 	})
 }
+
+// R2: kredensial setengah jadi harus menolak boot dengan pesan yang menyebut
+// variabel yang kosong. Tanpa aturan ini server tampak siap lalu gagal
+// menandatangani setiap track — gejala yang mudah disalahartikan sebagai bug
+// addon.
+func TestR2Validation(t *testing.T) {
+	lookup := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		}
+	}
+	base := map[string]string{
+		"BANKSAL_ADMIN_PASSWORD": "sandi-uji",
+		"LIBRARY_MODE":           "local",
+	}
+
+	t.Run("lengkap memakai R2", func(t *testing.T) {
+		cfg, err := load(lookup(map[string]string{
+			"BANKSAL_ADMIN_PASSWORD": "sandi-uji",
+			"LIBRARY_MODE":           "local",
+			"R2_ACCOUNT_ID":          "abc123",
+			"R2_ACCESS_KEY_ID":       "AK",
+			"R2_SECRET_ACCESS_KEY":   "SK",
+			"R2_BUCKET":              "bank-music-flac",
+		}))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if !cfg.R2Configured() {
+			t.Fatal("R2Configured = false, mau true")
+		}
+		if cfg.PresignTTLSeconds != 900 {
+			t.Errorf("PresignTTLSeconds = %d, mau 900", cfg.PresignTTLSeconds)
+		}
+	})
+
+	t.Run("endpoint menggantikan account id", func(t *testing.T) {
+		cfg, err := load(lookup(map[string]string{
+			"BANKSAL_ADMIN_PASSWORD": "sandi-uji",
+			"LIBRARY_MODE":           "local",
+			"R2_ENDPOINT":            "https://contoh.example",
+			"R2_ACCESS_KEY_ID":       "AK",
+			"R2_SECRET_ACCESS_KEY":   "SK",
+			"R2_BUCKET":              "b",
+		}))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if !cfg.R2Configured() {
+			t.Fatal("R2Configured = false dengan R2_ENDPOINT")
+		}
+	})
+
+	t.Run("setengah jadi gagal boot dan menyebut yang kosong", func(t *testing.T) {
+		_, err := load(lookup(map[string]string{
+			"BANKSAL_ADMIN_PASSWORD": "sandi-uji",
+			"LIBRARY_MODE":           "local",
+			"R2_ACCESS_KEY_ID":       "AK",
+			"BANKSAL_LIBRARY_DIR":    "/home/x/Music",
+		}))
+		if err == nil {
+			t.Fatal("R2 setengah jadi seharusnya menolak boot")
+		}
+		if !strings.Contains(err.Error(), "R2_SECRET_ACCESS_KEY") || !strings.Contains(err.Error(), "R2_BUCKET") {
+			t.Fatalf("error tidak menyebut variabel yang kosong: %v", err)
+		}
+	})
+
+	t.Run("local tanpa R2 dan tanpa dir gagal boot", func(t *testing.T) {
+		_, err := load(lookup(base))
+		if err == nil {
+			t.Fatal("LIBRARY_MODE=local tanpa storage seharusnya menolak boot")
+		}
+		if !strings.Contains(err.Error(), "BANKSAL_LIBRARY_DIR") {
+			t.Fatalf("error tidak menyebut BANKSAL_LIBRARY_DIR: %v", err)
+		}
+	})
+
+	t.Run("local dengan disk lokal tetap boleh", func(t *testing.T) {
+		cfg, err := load(lookup(map[string]string{
+			"BANKSAL_ADMIN_PASSWORD": "sandi-uji",
+			"LIBRARY_MODE":           "local",
+			"BANKSAL_LIBRARY_DIR":    "/home/x/Music",
+		}))
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if cfg.R2Configured() || cfg.R2AnySet() {
+			t.Fatalf("R2 tidak boleh terdeteksi: %v/%v", cfg.R2Configured(), cfg.R2AnySet())
+		}
+	})
+}
+
+// .env.example harus benar-benar bisa boot — bukan hanya "tipenya lolos".
+// Kesalahan yang pernah lolos: contoh mengisi R2_BUCKET sendirian, yang membuat
+// validasi "R2 setengah jadi" menolak boot bagi siapa pun yang menyalin file ini
+// tanpa menyunting apa pun.
+func TestEnvExampleBoots(t *testing.T) {
+	path := filepath.Join("..", "..", ".env.example")
+	if _, err := os.Stat(path); err != nil {
+		t.Skip(".env.example tidak ada di checkout ini")
+	}
+	env, err := loadDotEnv(path)
+	if err != nil {
+		t.Fatalf("loadDotEnv: %v", err)
+	}
+	lookup := func(k string) (string, bool) {
+		if k == "BANKSAL_ADMIN_PASSWORD" && strings.TrimSpace(env[k]) == "" {
+			return "sandi-contoh", true // contoh memang mengosongkannya
+		}
+		v, ok := env[k]
+		return v, ok
+	}
+
+	if _, err := load(lookup); err != nil {
+		t.Fatalf("contoh tidak bisa boot apa adanya: %v", err)
+	}
+
+	// Mode local dari contoh (tanpa R2) juga harus lolos: cukup menambah akar dir.
+	env["LIBRARY_MODE"] = "local"
+	env["BANKSAL_LIBRARY_DIR"] = t.TempDir()
+	if cfg, err := load(lookup); err != nil {
+		t.Fatalf("contoh mode local tidak bisa boot: %v", err)
+	} else if cfg.R2Configured() {
+		t.Fatal("R2 terdeteksi terkonfigurasi dari contoh kosong")
+	}
+}

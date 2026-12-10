@@ -102,6 +102,16 @@ type Config struct {
 	// PresignTTLSeconds adalah umur presigned URL storage jarak jauh.
 	PresignTTLSeconds int // BANKSAL_PRESIGN_TTL
 
+	// Kredensial Cloudflare R2 (S3 API). Kosong = byte audio dibaca dari disk
+	// lokal. Prefix R2_ sengaja tanpa nama produk: ini namespace SDK/alat S3,
+	// bukan milik banksal.
+	R2AccountID       string // R2_ACCOUNT_ID
+	R2AccessKeyID     string // R2_ACCESS_KEY_ID
+	R2SecretAccessKey string // R2_SECRET_ACCESS_KEY
+	R2Bucket          string // R2_BUCKET
+	R2Endpoint        string // R2_ENDPOINT — kosong = https://<account>.r2.cloudflarestorage.com
+	R2Prefix          string // R2_PREFIX — awalan key objek, opsional
+
 	CatalogBase       string   // CATALOG_BASE
 	UpstreamFallbacks []string // UPSTREAM_FALLBACKS
 	StreamBase        []string // STREAM_BASE — kosong = ikut katalog
@@ -232,6 +242,12 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		LibraryMode:         l.str("LIBRARY_MODE", defaultLibraryMode),
 		LibraryDir:          l.str("BANKSAL_LIBRARY_DIR", ""),
 		PresignTTLSeconds:   l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
+		R2AccountID:         l.rawAliased("R2_ACCOUNT_ID", nil, ""),
+		R2AccessKeyID:       l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
+		R2SecretAccessKey:   l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
+		R2Bucket:            l.str("R2_BUCKET", ""),
+		R2Endpoint:          l.str("R2_ENDPOINT", ""),
+		R2Prefix:            l.str("R2_PREFIX", ""),
 		CatalogBase:         l.str("CATALOG_BASE", defaultCatalogBase),
 		UpstreamFallbacks:   l.list("UPSTREAM_FALLBACKS"),
 		StreamBase:          l.list("STREAM_BASE"),
@@ -294,10 +310,30 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	if !validChoice(cfg.LibraryMode, LibraryUpstream, LibraryLocal) {
 		problems = append(problems, fmt.Sprintf("LIBRARY_MODE: %q tidak dikenal (pilih upstream|local)", cfg.LibraryMode))
 	}
-	if cfg.LibraryMode == LibraryLocal && strings.TrimSpace(cfg.LibraryDir) == "" {
-		// Tanpa storage jarak jauh, mode local hanya bisa menyajikan berkas dari
-		// disk; gagal boot lebih jujur daripada menjawab 500 per track.
-		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi saat LIBRARY_MODE=local (akar berkas audio)")
+	// R2: sebagian terisi lebih berbahaya daripada kosong seluruhnya, karena
+	// server akan tampak siap lalu gagal menandatangani setiap track.
+	if cfg.R2AnySet() && !cfg.R2Configured() {
+		var missing []string
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{
+			{"R2_ACCESS_KEY_ID", cfg.R2AccessKeyID != ""},
+			{"R2_SECRET_ACCESS_KEY", cfg.R2SecretAccessKey != ""},
+			{"R2_BUCKET", cfg.R2Bucket != ""},
+			{"R2_ACCOUNT_ID (atau R2_ENDPOINT)", cfg.R2AccountID != "" || cfg.R2Endpoint != ""},
+		} {
+			if !f.set {
+				missing = append(missing, f.name)
+			}
+		}
+		problems = append(problems, fmt.Sprintf(
+			"R2 tidak lengkap: %s kosong (isi semuanya, atau kosongkan seluruh R2_* untuk memakai disk)",
+			strings.Join(missing, ", ")))
+	}
+	if cfg.LibraryMode == LibraryLocal && !cfg.R2Configured() && strings.TrimSpace(cfg.LibraryDir) == "" {
+		// Mode local butuh byte dari suatu tempat: bucket R2 atau direktori disk.
+		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi saat LIBRARY_MODE=local tanpa R2_* (akar berkas audio)")
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("config tidak valid:\n  - %s", strings.Join(problems, "\n  - "))

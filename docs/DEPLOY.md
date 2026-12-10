@@ -708,13 +708,17 @@ detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
 - [ ] `systemctl --user enable --now banksal` + `loginctl enable-linger`.
 - [ ] `curl /healthz` → `{"ok":true,...}`.
 - [ ] Key diterbitkan, `manifest.json` 200, URL ditempel ke BitChord.
+- [ ] Bila memakai R2: keempat `R2_*` terisi, `GET /stream/{id}` mengembalikan
+      `url` ber-`X-Amz-Signature`, dan `curl -H 'Range: bytes=0-1023' <url>`
+      menjawab `206 1024`.
 - [ ] `journalctl --user -u banksal -f` dipantau saat pemakaian pertama.
 ---
 
 ## 15. Mode pustaka sendiri (`LIBRARY_MODE=local`)
 
 Mode ini menyajikan koleksi FLAC/ALAC milik operator, bukan katalog pihak
-ketiga. Tanpa R2 (fase berikutnya) byte audio dibaca dari disk.
+ketiga. Byte audio bisa dibaca dari disk atau dialirkan langsung dari Cloudflare
+R2; yang menentukan adalah `R2_*` di berkas env.
 
 ```bash
 # 1. taruh musik di mana saja, lalu impor ke katalog
@@ -730,7 +734,54 @@ $EDITOR ~/.config/banksal/env
 ./run.sh restart
 ```
 
-Yang perlu diingat:
+### 15.1 R2 (byte langsung dari bucket)
+
+Isi keempat nilai inti. Kosongkan **semua** untuk tetap memakai disk; mengisi
+sebagian membuat boot ditolak dengan pesan yang menyebut variabelnya.
+
+```bash
+#   R2_ACCOUNT_ID=<account id Cloudflare>
+#   R2_ACCESS_KEY_ID=<token akses R2>
+#   R2_SECRET_ACCESS_KEY=<secret token>
+#   R2_BUCKET=bank-music-flac
+#   R2_ENDPOINT=            # kosong = https://<account>.r2.cloudflarestorage.com
+#   R2_PREFIX=              # opsional
+```
+
+Buat token di dashboard R2 dengan izin **Object Read & Write** pada satu bucket
+saja. Lalu unggah koleksi:
+
+```bash
+./bin/banksal import --dir ~/Music --upload   # HEAD dulu, unggah yang belum ada
+./run.sh restart
+```
+
+Verifikasi bahwa byte benar-benar keluar dari R2 dan Range bekerja:
+
+```bash
+KEY=$(...); ID=$(...)
+URL=$(curl -s "http://127.0.0.1:8081/$KEY/stream/$ID" | jq -r .url)
+curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -H 'Range: bytes=0-1023' "$URL"
+# harapan: 206 1024
+curl -s -H 'Range: bytes=0-3' "$URL" | xxd -p   # harapan: 664c6143 (fLaC)
+```
+
+Kalau hasilnya 403, signature tidak cocok: periksa `R2_SECRET_ACCESS_KEY` dan
+bahwa jam host benar (SigV4 menandatangani waktu). Kalau 404, kunci objek di DB
+tidak sama dengan path di bucket — jalankan `import --upload` dari `--dir` yang
+sama seperti saat impor.
+
+Konsekuensi yang perlu diterima:
+
+- Server hanya mengirim katalog + presign; bandwidth VPS kecil. Byte audio
+  mengalir BitChord → R2 langsung.
+- Presigned URL bocor hanya membuka satu track selama `BANKSAL_PRESIGN_TTL`
+  (default 15 menit). Jangan menaikkannya ke jam-jaman.
+- Salinan lokal di klien mungkin terjadi bila `allowDownloads` aktif di manifest;
+  itu pilihan sadar untuk bank pribadi, bukan kebocoran.
+- Byte tidak ditranscode: file 24/192 dikirim 24/192.
+
+### 15.2 Yang perlu diingat
 
 - `--dir` menentukan **kunci objek**: path relatif terhadap direktori itulah yang
   disimpan di DB dan dipakai sebagai kunci storage. Memindahkan akar pustaka

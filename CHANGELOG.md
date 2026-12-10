@@ -60,6 +60,38 @@ sedang dipakai.
 - `bin/` dan `__pycache__/` tidak lagi ikut ter-commit (sudah ada di
   `.gitignore`).
 
+### Pustaka sendiri (`LIBRARY_MODE=local`)
+
+Mode baru yang menyajikan koleksi FLAC/ALAC milik operator, bukan katalog pihak
+ketiga. `LIBRARY_MODE` default tetap `upstream`, jadi deploy lama tidak berubah
+perilakunya sampai operator memilih `local`.
+
+- Tabel `tracks` + indeks FTS5 (`tracks_fts`, external content) untuk pencarian.
+  Migrasi v2→v3 aditif: baris `keys`, `usage`, dan `settings` tidak disentuh.
+- Importer baru: `banksal import --dir <folder> [--dry-run] [--prune] [--upload]`.
+  Membaca tag FLAC (`STREAMINFO` + `VORBIS_COMMENT`) dan ALAC/AAC (`.m4a`), tanpa
+  membaca seluruh berkas dan tanpa menambah dependensi.
+- `/{key}/search` dan `/{key}/stream/{id}` membaca SQLite; bentuk JSON-nya sama
+  persis dengan mode upstream, termasuk `duration` dalam detik.
+
+### Byte dari Cloudflare R2
+
+- `internal/storage/r2`: klien S3 SigV4 tanpa SDK (repo tetap hanya bergantung
+  pada `golang.org/x/crypto` dan `modernc.org/sqlite`). Diuji terhadap vektor
+  resmi `aws4_testsuite` dan contoh presigned URL dokumentasi S3.
+- `/{key}/stream/{id}` mengembalikan presigned URL; byte mengalir BitChord → R2
+  langsung, server hanya menandatangani. Masa berlaku `BANKSAL_PRESIGN_TTL`
+  (default 900 detik).
+- `/{key}/media/{id}` pada mode R2 menjawab 302 ke presigned URL yang sama.
+- `banksal import --upload` mengunggah objek yang belum ada (cek `HEAD`),
+  `Content-Type` dari codec, hash body dari `content_hash` importer.
+- Env baru `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+  `R2_BUCKET`, `R2_ENDPOINT`, `R2_PREFIX`. Kosong semua = byte dari disk; terisi
+  sebagian = boot ditolak dengan pesan yang menyebut variabelnya.
+- **Perbaikan penting:** path objek yang sudah ter-encode tidak boleh di-escape
+  ulang menjadi `%2520`; signature menandatangani `%20`, dan versi yang salah
+  membuat R2 menjawab 403 tanpa penjelasan.
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai
