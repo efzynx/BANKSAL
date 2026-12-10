@@ -25,6 +25,7 @@ import (
 	"github.com/efzynx/banksal/internal/addon/cache"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/store"
 	"github.com/efzynx/banksal/internal/upstream"
@@ -70,6 +71,9 @@ type Deps struct {
 	Cache    *cache.Manager
 	Upstream *upstream.Client
 	Version  string
+	// Library nil = LIBRARY_MODE=upstream (perilaku lama). Non-nil = katalog
+	// sendiri: /search membaca SQLite dan byte dari storage.
+	Library *library.Library
 }
 
 // Server memegang store, settings, limits, klien upstream, cache blok, cache
@@ -81,6 +85,9 @@ type Server struct {
 	limits *limits.Limits
 	up     *upstream.Client
 	cache  *cache.Manager
+	// lib non-nil berarti LIBRARY_MODE=local: /search dan /stream membaca
+	// katalog sendiri, bukan mem-proxy katalog upstream.
+	lib *library.Library
 
 	secret []byte
 	ipSalt string
@@ -165,6 +172,8 @@ func NewServerWith(db *sql.DB, cfg *config.Config, deps Deps) *Server {
 			slog.Warn("addon: ip_salt tidak terbaca", "err", err.Error())
 		}
 	}
+
+	s.lib = deps.Library
 
 	s.up = deps.Upstream
 	if s.up == nil {
@@ -319,7 +328,13 @@ func (s *Server) cachedTracks() int {
 		return s.cachedVal
 	}
 	v := 0
-	if s.cache != nil {
+	switch {
+	case s.lib != nil:
+		// Mode local: yang bermakna adalah jumlah track di katalog.
+		if n, err := s.lib.Count(); err == nil {
+			v = n
+		}
+	case s.cache != nil:
 		v = s.cache.Cached()
 	}
 	s.cachedAt, s.cachedVal = now, v

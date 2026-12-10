@@ -60,6 +60,11 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if s.cfg != nil {
 		catalogue = s.cfg.CatalogBase
 	}
+	if s.lib != nil {
+		// Mode local: katalognya SQLite di instance ini. Nilai "local" supaya
+		// operator tidak mengira upstream masih yang menjawab.
+		catalogue = "local"
+	}
 
 	var (
 		usedBytes int64

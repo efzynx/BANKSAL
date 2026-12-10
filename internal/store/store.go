@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -87,6 +87,62 @@ CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
 	// tidak bisa memakai PK; indeks ini menutupnya (audit §5.8).
 	`
 CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
+`,
+	// → versi 3: katalog pustaka sendiri (docs/ARCHITECTURE.md §5, §16).
+	//
+	// FTS5 memakai external content: indeks tidak menyimpan salinan teks, tapi
+	// membaca dari `tracks` lewat rowid. Karena `tracks` ber-PK TEXT, rowid
+	// tetap ada sebagai kolom internal SQLite — itu yang dipakai FTS.
+	// Trigger menjaga indeks tetap sinkron untuk INSERT/UPDATE/DELETE; tanpa
+	// trigger, pencarian diam-diam basi setelah impor ulang.
+	`
+CREATE TABLE tracks (
+  id            TEXT PRIMARY KEY,
+  path          TEXT NOT NULL UNIQUE,
+  title         TEXT NOT NULL,
+  artist        TEXT NOT NULL,
+  album         TEXT,
+  album_artist  TEXT,
+  track_no      INTEGER,
+  disc_no       INTEGER,
+  year          INTEGER,
+  duration_ms   INTEGER,
+  codec         TEXT NOT NULL,
+  sample_rate   INTEGER,
+  bit_depth     INTEGER,
+  channels      INTEGER,
+  bitrate       INTEGER,
+  size_bytes    INTEGER NOT NULL,
+  content_hash  TEXT,
+  added_at      INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+
+CREATE INDEX tracks_artist ON tracks(artist COLLATE NOCASE);
+CREATE INDEX tracks_added  ON tracks(added_at DESC);
+CREATE UNIQUE INDEX tracks_hash ON tracks(content_hash) WHERE content_hash IS NOT NULL;
+
+CREATE VIRTUAL TABLE tracks_fts USING fts5(
+  title, artist, album, album_artist,
+  content='tracks', content_rowid='rowid'
+);
+
+CREATE TRIGGER tracks_ai AFTER INSERT ON tracks BEGIN
+  INSERT INTO tracks_fts(rowid, title, artist, album, album_artist)
+  VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
+END;
+
+CREATE TRIGGER tracks_ad AFTER DELETE ON tracks BEGIN
+  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, album_artist)
+  VALUES ('delete', old.rowid, old.title, old.artist, COALESCE(old.album,''), COALESCE(old.album_artist,''));
+END;
+
+CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
+  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, album_artist)
+  VALUES ('delete', old.rowid, old.title, old.artist, COALESCE(old.album,''), COALESCE(old.album_artist,''));
+  INSERT INTO tracks_fts(rowid, title, artist, album, album_artist)
+  VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
+END;
 `,
 }
 

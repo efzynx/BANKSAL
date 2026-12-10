@@ -8,6 +8,8 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,7 +22,9 @@ import (
 	"github.com/efzynx/banksal/internal/addon"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/console"
+	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -43,10 +47,87 @@ func main() {
 	// Logger darurat: dipakai sebelum config terbaca (LOG_LEVEL belum diketahui).
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
+	// Subcommand `import` berjalan sekali lalu keluar; tidak menyalakan listener.
+	if len(os.Args) > 1 && os.Args[1] == "import" {
+		if err := runImport(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "import gagal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(); err != nil {
 		slog.Error("berhenti karena error", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+// runImport menjalankan `banksal import --dir <path> [--dry-run] [--prune]`.
+//
+// Keluaran ringkasan ditulis ke stdout sebagai teks biasa (bukan JSON log),
+// karena ini perintah yang dibaca manusia di terminal.
+func runImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	dir := fs.String("dir", "", "akar direktori musik yang diimpor (wajib)")
+	dryRun := fs.Bool("dry-run", false, "baca dan laporkan saja, tanpa menulis database")
+	prune := fs.Bool("prune", false, "hapus baris yang berkasnya sudah tidak ada")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := store.Migrate(db); err != nil {
+		return err
+	}
+
+	stats, err := library.Import(context.Background(), db, library.ImportOptions{
+		Dir:    *dir,
+		DryRun: *dryRun,
+		Prune:  *prune,
+	})
+	if err != nil {
+		return err
+	}
+
+	mode := "impor"
+	if *dryRun {
+		mode = "dry-run (tidak ada yang ditulis)"
+	}
+	fmt.Printf("%s: %d berkas dipindai\n", mode, stats.Scanned)
+	if *dryRun {
+		fmt.Printf("  siap diimpor : %d\n", stats.Ready)
+	} else {
+		fmt.Printf("  baru         : %d\n", stats.Inserted)
+		fmt.Printf("  diperbarui   : %d\n", stats.Updated)
+		fmt.Printf("  tetap        : %d\n", stats.Unchanged)
+		fmt.Printf("  duplikat     : %d\n", stats.Duplicate)
+	}
+	fmt.Printf("  tanpa tag    : %d\n", stats.NoTag)
+	fmt.Printf("  gagal        : %d\n", stats.Failed)
+	if *prune {
+		fmt.Printf("  dipangkas    : %d\n", stats.Pruned)
+	}
+	if len(stats.Errors) > 0 {
+		fmt.Println("berkas yang dilewati:")
+		for _, e := range stats.Errors {
+			fmt.Printf("  - %s\n", e)
+		}
+		if stats.Failed > len(stats.Errors) {
+			fmt.Printf("  … dan %d lainnya\n", stats.Failed-len(stats.Errors))
+		}
+	}
+	if stats.Failed > 0 {
+		return fmt.Errorf("%d berkas gagal dibaca", stats.Failed)
+	}
+	return nil
 }
 
 // run menjalankan seluruh siklus hidup aplikasi. Error apa pun = exit 1.
@@ -104,8 +185,21 @@ func run() (err error) {
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
 
+	// Mode local: katalog dari SQLite + byte dari storage. Mode upstream
+	// membiarkan lib nil, dan addon memakai jalur lama apa adanya.
+	var lib *library.Library
+	if cfg.LibraryMode == config.LibraryLocal {
+		lib = library.New(db, storage.NewLocal(cfg.LibraryDir))
+		logger.Info("pustaka lokal aktif", "library_dir", cfg.LibraryDir,
+			"presign_ttl", cfg.PresignTTLSeconds)
+	}
+
 	portalHandler := console.New(db, cfg, lim)
-	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{Limits: lim, Version: console.Version})
+	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{
+		Limits:  lim,
+		Version: console.Version,
+		Library: lib,
+	})
 	defer addonHandler.Close()
 
 	portalServer := newServer(cfg.PortalAddr, portalHandler, baseCtx)

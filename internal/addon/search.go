@@ -49,6 +49,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.lib != nil {
+		s.handleSearchLocal(w, r, q)
+		return
+	}
+
 	cacheKey := strings.ToLower(q)
 	if entry, ok := s.searchGet(cacheKey); ok {
 		w.Header().Set("X-Cache", "HIT")

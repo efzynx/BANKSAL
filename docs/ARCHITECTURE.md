@@ -129,6 +129,9 @@ memindahkan berkas env-nya.
 | `UPSTREAM_SESSION_FILE` | — | file token `?s=` audio; dibaca ulang tiap detik |
 | `UPSTREAM_SESSION` | — | token `?s=` statis (butuh restart); kalah dari file |
 | `UPSTREAM_USER_AGENT` | UA Chrome desktop | override |
+| `LIBRARY_MODE` | `upstream` | `upstream` = katalog Monochrome · `local` = koleksi sendiri (§16) |
+| `BANKSAL_LIBRARY_DIR` | — | akar berkas audio mode `local`; wajib saat mode itu |
+| `BANKSAL_PRESIGN_TTL` | `900` | umur presigned URL storage jarak jauh (detik) |
 | `DAILY_TRACKS_PER_IP` | `120` | seed `kuota_per_ip` |
 | `DAILY_BUDGET_GB` | `20` | seed `budget_harian` |
 | `MEDIA_CONCURRENCY` | `3` | seed `stream_bersamaan` |
@@ -630,10 +633,89 @@ Fase 7: `systemctl --user` unit terpasang & hidup, build PKGBUILD sukses,
 2. Signed URL: `HMAC(path + "." + exp)`, base64url tanpa padding, `exp` unix.
 3. Body 403/429 teks polos (`daily-tracks`, `daily-budget`, `rate-limit`),
    bukan JSON — sesuai §3 "403 body".
-4. Manifest `id` tetap `st.efzyn.monochrome` agar identitas addon stabil;
-   `name`/`version` baru (`BANKSAL — Bank Musik`, `2.0.0`).
+4. Manifest `id` **berubah** menjadi `st.efzynx.banksal` saat rename, meskipun
+   biasanya identitas addon dipertahankan: server dan produknya berganti nama,
+   dan `id` lama menyebut katalog pihak ketiga yang bukan lagi sumber utamanya.
+   Konsekuensi yang diterima: sumber addon di BitChord tersimpan per `id`, jadi
+   pengguna menambahkan ulang dengan key yang sama (`CHANGELOG.md`).
+   `name` = `BANKSAL — Bank Musik`, `version` dari build.
 5. DB default `data/banksal.db`; cache `.cache`.
 6. Sesi disimpan di memori (restart = logout), CSRF per sesi.
 7. Body request dibatasi 64 KiB; form hanya `application/x-www-form-urlencoded`.
 8. `/api/status` tidak butuh password (key itu sendiri rahasianya), tanpa rate
    limit tambahan.
+---
+
+## 16. Pustaka sendiri (`LIBRARY_MODE=local`)
+
+Mode `local` mengubah sumber kebenaran tanpa mengubah protokol: BitChord tetap
+memanggil `/{key}/search`, `/{key}/stream/{id}`, `/{key}/media/{id}`, dan bentuk
+JSON-nya identik dengan mode `upstream`. Yang berbeda hanya dari mana datanya
+datang.
+
+```
+BitChord ──GET /{key}/search?q=──► BANKSAL ──► SQLite (FTS5)
+         └─GET /{key}/stream/{id}─► BANKSAL ──► metadata baris tracks
+                                              └► presigned URL / media
+```
+
+### 16.1 Skema (SchemaVersion 3)
+
+Tabel `tracks` menyimpan metadata hasil baca tag, ukuran, dan hash isi berkas.
+`tracks_fts` adalah indeks FTS5 **external content** (`content='tracks'`), jadi
+tidak menyimpan salinan teks: indeks membaca kolom dari `tracks` lewat `rowid`.
+Tiga trigger (`tracks_ai`, `tracks_au`, `tracks_ad`) menjaganya sinkron — tanpa
+trigger, hasil pencarian tetap "lama" setelah impor ulang, tanpa error apa pun.
+
+Migrasi v2→v3 aditif: instance lama naik tanpa kehilangan baris `keys`,
+`usage`, atau `settings` (`TestMigrateV2ToV3IsAdditive`).
+
+### 16.2 Tag
+
+| Format | Kualitas dibaca dari | Tag dibaca dari |
+|---|---|---|
+| FLAC | blok `STREAMINFO` (tipe 0) | `VORBIS_COMMENT` (tipe 4) |
+| ALAC/AAC (`.m4a`, `.alac`) | `stsd` → sample entry + cookie `alac` | `moov/udta/meta/ilst` |
+
+Parser (`internal/library`) hanya membaca header dan blok tag: total byte dibaca
+dibatasi 4 MiB per berkas, blok `PICTURE`/`covr` dilewati tanpa dimuat, dan
+berkas rusak menghasilkan error bertipe — importer melanjutkan ke berkas
+berikutnya. Parsing `STREAMINFO` FLAC memakai `internal/audio` yang juga dipakai
+probe cache: satu implementasi, dua pemakai.
+
+Tag yang tidak ada bukan kegagalan: judul diambil dari nama berkas (nomor track
+di depan dibuang), artis dari nama folder induk, dan fakta itu dicatat di
+`events` sebagai `import_notag`.
+
+### 16.3 Impor
+
+```
+banksal import --dir ~/Music            # telusuri, baca tag, tulis tracks
+banksal import --dir ~/Music --dry-run  # baca + hash, tidak menulis
+banksal import --dir ~/Music --prune    # hapus baris yang berkasnya hilang
+```
+
+Idempoten terhadap isi berkas (`content_hash`): path sama + hash sama tidak
+menyentuh DB; hash beda memperbarui baris dan **mempertahankan `id`** supaya URL
+`/stream` yang sudah beredar tidak menunjuk track yang hilang; audio identik di
+path lain dihitung `duplikat` dan tidak ditambahkan.
+
+### 16.4 Byte
+
+| Storage | `/stream` | `/{key}/media/{id}` |
+|---|---|---|
+| disk lokal | URL `/media` bertanda tangan (HMAC) | menyajikan berkas, Range/206/416/HEAD |
+| R2 | presigned URL (klien mengambil langsung) | 302 ke presigned URL (opsional) |
+
+`/stream` **tidak** memakai 302: responsnya JSON, dan BitChord mengambil `url`
+apa adanya. Byte dihitung di titik byte benar-benar keluar: untuk proxy disk
+lewat pembungkus `ResponseWriter`, untuk redirect dihitung di `/stream` saja
+(bukan per range), supaya satu track tidak terhitung empat kali.
+
+### 16.5 Kualitas di manifest
+
+`checkValidLossless: 0` dan setelan `quality` hanya punya satu nilai,
+`original`: byte dikirim apa adanya. Menawarkan beberapa tingkat kualitas berarti
+menampilkan label yang tidak sesuai isi berkas — kesalahan yang justru ingin
+dihindari produk ini. `quality` di `/stream` diturunkan dari `codec` baris
+`tracks` (`flac`/`alac` → `LOSSLESS`, `aac` → `HIGH`), bukan dari tebakan.
