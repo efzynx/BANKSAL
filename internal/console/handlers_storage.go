@@ -341,10 +341,12 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-// objectTime menampilkan waktu objek dalam WIB, atau "—" bila tidak diketahui.
+// objectTime menampilkan waktu objek dalam WIB dengan nama bulan Indonesia
+// ("11 Des 2026, 16:00"), konsisten dengan eventTime pada kartu Aktivitas.
 func objectTime(t time.Time) string {
 	if t.IsZero() {
 		return "—"
 	}
-	return t.In(config.WIB).Format("2 Jan 2006 15:04")
+	tt := t.In(config.WIB)
+	return fmt.Sprintf("%d %s %d, %02d:%02d", tt.Day(), monthID[int(tt.Month())-1], tt.Year(), tt.Hour(), tt.Minute())
 }

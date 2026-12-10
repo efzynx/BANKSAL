@@ -371,6 +371,9 @@ table {
 .col-3 {
   grid-column: span 3;
 }
+.col-12 {
+  grid-column: span 12;
+}
 
 /* page header (hero) */
 .page-head {
@@ -411,6 +414,19 @@ table {
 .card--tight {
   padding: 16px;
   gap: 16px;
+}
+/* Kartu flush (tabel) tetap butuh padding pada head/foot supaya teks dan
+   tombol tidak menempel tepi kartu; isi tabelnya sendiri sudah punya padding. */
+.card--flush .card__head {
+  padding: 20px 24px 12px;
+}
+.card--flush .card__foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 24px;
+  border-top: 1px solid var(--border-soft);
 }
 
 .card__head {
@@ -1462,6 +1478,38 @@ button.pill:hover {
   font-size: 15px;
   line-height: 20px;
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+/* Kolom checkbox menyempit supaya tidak ada celah besar ke kolom Nama. */
+.keys-table .cell-check {
+  width: 1%;
+  padding-right: 8px;
+}
+/* Kolom angka (ukuran berkas) rata kanan seperti angka pada umumnya. */
+.keys-table .num {
+  text-align: right;
+}
+/* Nama objek diberi porsi lebar supaya kolom lain tidak merenggang
+   tidak seimbang saat nama panjang membungkus. */
+.keys-table .col-name {
+  width: 42%;
+}
+.table-scroll {
+  overflow-x: auto;
+}
+/* Form data tersembunyi (indeks per baris): hanya wadah field, tidak
+   dirender; tombol perunya ada di tabel dengan atribut form="...". */
+.form-hidden {
+  display: none;
+}
+/* Petunjuk geser tabel: hanya relevan di bawah 1024px, ketika tabel
+   Penyimpanan ditampilkan dengan gulir horizontal. */
+.table-hint {
+  display: none;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
 }
 .keys-table .cell-key {
   color: var(--soft);
@@ -2111,6 +2159,32 @@ summary:focus-visible {
   }
   .keys-cards {
     display: flex;
+  }
+  /* Halaman Penyimpanan tidak punya varian kartu: tabelnya tetap tampil,
+     bergulir horizontal di dalam .table-scroll--flush. */
+  .table-scroll--flush {
+    display: block;
+  }
+  .table-scroll--flush .keys-table {
+    display: table;
+    min-width: 620px;
+  }
+  /* Di dalam tabel yang digulir horizontal, nama tidak perlu membungkus
+     ke banyak baris — satu baris, sisanya terlihat saat digeser. */
+  .table-scroll--flush .cell-name {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+  .table-hint {
+    display: block;
+    padding: 0 0 8px;
+  }
+  .card--flush .card__head {
+    padding: 0 0 12px;
+  }
+  .card--flush .card__foot {
+    padding: 12px 0 0;
+    border-top: 0;
   }
   .card--flush {
     background: transparent;

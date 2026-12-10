@@ -4,7 +4,7 @@
     <h1 class="t-display-lg">Penyimpanan</h1>
     <p class="t-body-lg muted">Isi bucket R2. Yang tampil adalah path relatif terhadap prefix, sama dengan kunci objek di katalog.</p>
   </div>
-  {{if .Storage.Available}}<span class="pill">{{.Storage.Bucket}}</span>{{end}}
+  {{/* Nama bucket sudah tampil di breadcrumb, tidak perlu pill duplikat. */}}
 </div>
 
 {{template "subnav" .}}
@@ -58,15 +58,17 @@
     <input type="hidden" name="prefix" value="{{.Storage.Prefix}}">
     <input type="hidden" name="status" value="{{.Storage.Status}}">
 
+    <p class="table-hint">Geser tabel ke kanan untuk melihat waktu, status katalog, dan aksi.</p>
+    <div class="table-scroll table-scroll--flush">
     <table class="keys-table">
       <caption>Isi {{.Storage.Prefix}}{{if not .Storage.Prefix}}bucket{{end}}</caption>
       <thead>
         <tr>
-          <th scope="col" style="width:36px">
+          <th scope="col" class="cell-check">
             <input type="checkbox" data-check-all aria-label="Pilih semua objek di halaman ini">
           </th>
-          <th scope="col">Nama</th>
-          <th scope="col">Ukuran</th>
+          <th scope="col" class="col-name">Nama</th>
+          <th scope="col" class="num">Ukuran</th>
           <th scope="col">Diubah</th>
           <th scope="col">Katalog</th>
           <th scope="col">Aksi</th>
@@ -83,30 +85,46 @@
           <td><a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">Buka</a></td>
         </tr>
         {{end}}
-        {{range .Storage.Objects}}
+        {{range $i, $o := .Storage.Objects}}
         <tr>
-          <td><input type="checkbox" name="key" value="{{.Key}}" aria-label="Pilih {{.Name}}"></td>
-          <td><span class="cell-name">{{.Name}}</span></td>
-          <td><span class="t-body-md nowrap">{{.Size}}</span></td>
-          <td><span class="t-body-md nowrap">{{.Modified}}</span></td>
+          <td class="cell-check"><input type="checkbox" name="key" value="{{$o.Key}}" aria-label="Pilih {{$o.Name}}"></td>
+          <td><span class="cell-name">{{$o.Name}}</span></td>
+          <td class="num"><span class="t-body-md nowrap">{{$o.Size}}</span></td>
+          <td><span class="t-body-md nowrap">{{$o.Modified}}</span></td>
           <td>
-            {{if .TrackID}}{{template "badge" (badgeSmall "Terindeks" "success")}}
+            {{if $o.TrackID}}{{template "badge" (badgeSmall "Terindeks" "success")}}
             {{else}}{{template "badge" (badgeSmall "Belum" "neutral")}}{{end}}
           </td>
           <td>
-            {{if .DownloadURL}}<a class="t-label-sm accent-ink" href="{{.DownloadURL}}" target="_blank" rel="noopener">Unduh</a>{{end}}
+            <div class="cell-actions">
+              {{if not $o.TrackID}}<button type="submit" form="indeks-{{$i}}" class="btn btn--sm btn--secondary">{{icon "check" 14}}<span>Indeks</span></button>{{end}}
+              {{if $o.DownloadURL}}<a class="t-label-sm accent-ink" href="{{$o.DownloadURL}}" target="_blank" rel="noopener">Unduh</a>{{end}}
+            </div>
           </td>
         </tr>
         {{end}}
       </tbody>
     </table>
+    </div>
 
-    <div class="card__foot row gap-12" style="flex-wrap:wrap;align-items:center">
+    <div class="card__foot">
       <button type="submit" class="btn btn--primary btn--sm">{{icon "check" 15}}<span>Indeks terpilih</span></button>
       <button type="submit" class="btn btn--secondary btn--sm" name="mode" value="belum">Indeks semua yang belum</button>
       <span class="t-label-sm muted">Maksimal {{.Storage.BulkLimit}} objek per sekali proses; setiap berkas diunduh sekali untuk hash.</span>
     </div>
   </form>
+
+  {{/* Form indeks per baris. HTML tidak mengizinkan form bersarang, jadi
+       form satu-objek ini diletakkan di luar form massal; tombol "Indeks"
+       di tabel merujuknya lewat atribut form="indeks-N". Tanpa JavaScript
+       pun tombolnya bekerja karena tetap submit form ini. */}}
+  {{range $i, $o := .Storage.Objects}}{{if not $o.TrackID}}
+  <form id="indeks-{{$i}}" class="form-hidden" method="post" action="/admin/storage/indeks">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="prefix" value="{{$.Storage.Prefix}}">
+    <input type="hidden" name="key" value="{{$o.Key}}">
+  </form>
+  {{end}}{{end}}
   {{else}}
   {{template "empty" (emptyState "Tidak ada objek" "Tidak ada objek yang cocok di bawah prefix/filter ini. Unggah lewat dashboard Cloudflare, lalu kembali dan tekan Indeks." "folder_open")}}
   {{end}}
