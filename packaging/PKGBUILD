@@ -1,17 +1,17 @@
-# PKGBUILD untuk bd-addon — satu binary Go, dua listener, tanpa Node.
+# PKGBUILD untuk banksal — satu binary Go, dua listener, tanpa Node.
 #
-# Sumber: arsip lokal bd-addon-$pkgver.tar.gz di direktori ini. Arsip TIDAK
+# Sumber: arsip lokal banksal-$pkgver.tar.gz di direktori ini. Arsip TIDAK
 # di-commit; buat ulang dari repo sebelum makepkg:
 #
 #   tar --exclude=.git --exclude=bin --exclude=data --exclude=.cache \
 #       --exclude=design --exclude='*.db' --exclude=.env --exclude=.media-secret \
-#       --transform "s,^\.,bd-addon-$pkgver," -czf bd-addon-$pkgver.tar.gz .
+#       --transform "s,^\.,banksal-$pkgver," -czf banksal-$pkgver.tar.gz .
 #
 # sha256sums=('SKIP') karena tarball dibuat ulang setiap kali verifikasi. Untuk
-# rilis sungguhan, ganti dengan keluaran `sha256sum bd-addon-$pkgver.tar.gz`
+# rilis sungguhan, ganti dengan keluaran `sha256sum banksal-$pkgver.tar.gz`
 # atau pakai URL + checksum tetap.
 
-pkgname=bd-addon
+pkgname=banksal
 # Satu-satunya sumber versi aplikasi adalah `var Version` di
 # `internal/console/server.go`. Default "dev" untuk build lokal; PKGBUILD
 # menanamkan nilai rilis lewat -ldflags -X, dan ./run.sh doctor memeriksa
@@ -20,7 +20,7 @@ pkgver=1.0.0
 pkgrel=1
 pkgdesc="BitChord addon: proxy katalog + konsol admin dalam satu binary Go (tanpa Node)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/efzynx/bd-addon"
+url="https://github.com/efzynx/banksal"
 # Aplikasi dilisensikan GPL-3.0-only (lihat LICENSE di root repo). Font di
 # web/static/fonts/ berlisensi OFL dan lisensinya sudah disertakan terpisah.
 license=('GPL-3.0-only')
@@ -41,18 +41,18 @@ build() {
   # Versi rilis ditanamkan lewat -ldflags; tanpa ini biner lokal melaporkan
   # "dev" (audit §4.3).
   go build -trimpath \
-    -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$pkgver" \
-    -o bd-addon ./cmd/bd-addon
+    -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$pkgver" \
+    -o banksal ./cmd/banksal
 }
 
 package() {
-  install -Dm755 "$pkgname-$pkgver/bd-addon" "$pkgdir/usr/bin/bd-addon"
-  install -Dm644 "$pkgname-$pkgver/packaging/bd-addon.service" \
-    "$pkgdir/usr/lib/systemd/user/bd-addon.service"
-  # Unit menunjuk %h/.local/bin/bd-addon; paket memasang binary di /usr/bin,
+  install -Dm755 "$pkgname-$pkgver/banksal" "$pkgdir/usr/bin/banksal"
+  install -Dm644 "$pkgname-$pkgver/packaging/banksal.service" \
+    "$pkgdir/usr/lib/systemd/user/banksal.service"
+  # Unit menunjuk %h/.local/bin/banksal; paket memasang binary di /usr/bin,
   # jadi ExecStart diarahkan ulang lewat drop-in.
   install -Dm644 "$pkgname-$pkgver/packaging/10-execstart.conf" \
-    "$pkgdir/usr/lib/systemd/user/bd-addon.service.d/10-execstart.conf"
+    "$pkgdir/usr/lib/systemd/user/banksal.service.d/10-execstart.conf"
   install -Dm644 "$pkgname-$pkgver/docs/DEPLOY.md" \
     "$pkgdir/usr/share/doc/$pkgname/DEPLOY.md"
 }

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // handleMedia adalah range proxy bertanda tangan (§8.5).

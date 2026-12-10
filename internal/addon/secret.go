@@ -7,10 +7,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/config"
 )
 
-// MediaSecretFile adalah tempat secret ditulis bila BD_MEDIA_SECRET kosong
+// MediaSecretFile adalah tempat secret ditulis bila BANKSAL_MEDIA_SECRET kosong
 // (§8.4). Mode 0600: hanya pemilik proses yang boleh membacanya.
 const MediaSecretFile = ".media-secret"
 
@@ -33,7 +33,7 @@ func loadMediaSecret(cfg *config.Config) []byte {
 		// Tanpa secret yang layak, signed URL tidak bisa dibuat; random gagal
 		// berarti sistem sudah rusak, jadi tetap pakai nilai acak cadangan.
 		slog.Error("addon: gagal membuat media secret", "err", err.Error())
-		return []byte("bd-addon-media-secret-unavailable")
+		return []byte("banksal-media-secret-unavailable")
 	}
 	value := hex.EncodeToString(buf)
 	if err := os.WriteFile(MediaSecretFile, []byte(value+"\n"), 0o600); err != nil {

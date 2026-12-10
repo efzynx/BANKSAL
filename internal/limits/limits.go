@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // Reason adalah satu-satunya alasan penolakan yang dikenal (§6.4, §7).

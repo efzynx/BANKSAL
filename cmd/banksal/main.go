@@ -1,5 +1,5 @@
-// Command bd-addon adalah satu binary dengan dua listener HTTP:
-// konsol (PORTAL_ADDR) dan addon (ADDON_ADDR).
+// Command banksal adalah satu binary dengan dua listener HTTP:
+// konsol (BANKSAL_PORTAL_ADDR) dan addon (BANKSAL_ADDON_ADDR).
 //
 // Alur boot: config → slog JSON → store + migrasi → dua http.Server →
 // graceful shutdown pada SIGINT/SIGTERM.
@@ -17,11 +17,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/addon"
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/console"
-	"github.com/efzynx/bd-addon/internal/limits"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/addon"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/console"
+	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 const (

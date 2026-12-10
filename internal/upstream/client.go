@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/config"
 )
 
 const (

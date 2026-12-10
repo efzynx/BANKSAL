@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/efzynx/bd-addon/web"
+	"github.com/efzynx/banksal/web"
 )
 
 // pages adalah nama file halaman (tanpa .html) yang dirender lewat layout.

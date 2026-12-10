@@ -1,33 +1,33 @@
-# systemd --user unit untuk bd-addon (satu binary, dua listener: konsol + addon).
+# systemd --user unit untuk banksal (satu binary, dua listener: konsol + addon).
 #
 # Pasang:
-#   install -Dm644 packaging/bd-addon.service ~/.config/systemd/user/bd-addon.service
+#   install -Dm644 packaging/banksal.service ~/.config/systemd/user/banksal.service
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now bd-addon
+#   systemctl --user enable --now banksal
 #
 # Tata letak yang diharapkan (lihat docs/DEPLOY.md):
-#   binary  ~/.local/bin/bd-addon
-#   data    ~/.local/share/bd-addon/   (data/, .cache/, .media-secret)
-#   env     ~/.config/bd-addon/env
+#   binary  ~/.local/bin/banksal
+#   data    ~/.local/share/banksal/   (data/, .cache/, .media-secret)
+#   env     ~/.config/banksal/env
 #
 # Unit ini TIDAK memakai User=/Group=: ini user unit, sudah berjalan sebagai
 # pengguna pemiliknya.
 [Unit]
-Description=bd-addon — BitChord addon + konsol admin
-Documentation=file:///home/efzyn/Project/bd-addon/docs/DEPLOY.md
+Description=banksal — BitChord addon + konsol admin
+Documentation=file:///home/efzyn/Project/banksal/docs/DEPLOY.md
 # Jangan pernah menyerah: setelah crash berulang pun unit harus terus dicoba
 # (StartLimitIntervalSec=0 mematikan rate limit start default systemd).
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/bd-addon
+ExecStart=%h/.local/bin/banksal
 # CWD = direktori data supaya path relatif default (data/, .cache/,
 # .media-secret) tidak pernah mendarat di dalam source tree.
-WorkingDirectory=%h/.local/share/bd-addon
-# Berkas env berisi BD_ADMIN_PASSWORD (wajib), PORTAL_ADDR, ADDON_ADDR, dst.
+WorkingDirectory=%h/.local/share/banksal
+# Berkas env berisi BANKSAL_ADMIN_PASSWORD (wajib), BANKSAL_PORTAL_ADDR, BANKSAL_ADDON_ADDR, dst.
 # Nilai dari EnvironmentFile MENIMPA Environment= dan menimpa .env di CWD.
-EnvironmentFile=%h/.config/bd-addon/env
+EnvironmentFile=%h/.config/banksal/env
 
 Restart=always
 RestartSec=2
@@ -45,8 +45,8 @@ ProtectSystem=strict
 ProtectHome=read-only
 # Satu-satunya lokasi yang boleh ditulis. Awalan "-" = jangan gagalkan start
 # bila belum ada; DEPLOY.md menyuruh `mkdir -p` bila memakai cache XDG.
-ReadWritePaths=%h/.local/share/bd-addon
-ReadWritePaths=-%h/.cache/bd-addon
+ReadWritePaths=%h/.local/share/banksal
+ReadWritePaths=-%h/.cache/banksal
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/auth"
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/config"
 )
 
 // newTestDB membuka file SQLite sementara dan menjalankan migrasi.

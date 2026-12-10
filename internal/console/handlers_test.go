@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/addon"
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/console"
-	"github.com/efzynx/bd-addon/internal/limits"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/addon"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/console"
+	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 const testAdminPassword = "rahasia-operator"
@@ -68,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 }
 
 // newHarnessWith sama seperti newHarness, dengan kesempatan mengubah config
-// sebelum konsol dirakit (mis. mengisi BD_PUBLIC_BASE_URL).
+// sebelum konsol dirakit (mis. mengisi BANKSAL_PUBLIC_BASE_URL).
 func newHarnessWith(t *testing.T, tweak func(*config.Config)) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -81,7 +81,7 @@ func newHarnessWith(t *testing.T, tweak func(*config.Config)) *harness {
 		MediaSecret:       strings.Repeat("k", 40),
 		BitchordAuthMode:  "log",
 		CatalogBase:       "https://catalog.test",
-		UpstreamUserAgent: "bd-addon-test",
+		UpstreamUserAgent: "banksal-test",
 		// Settings kecil: batas mudah dicapai di test tanpa data besar.
 		DailyTracksPerIP:  7,
 		DailyBudgetGB:     2,
@@ -523,7 +523,7 @@ func TestPublicFormSetsAnonCSRFCookie(t *testing.T) {
 				t.Fatalf("Max-Age = %d, mau 7200", csrfCookie.MaxAge)
 			}
 			if csrfCookie.Secure {
-				t.Fatal("Secure tidak boleh dipasang saat BD_INSECURE=1")
+				t.Fatal("Secure tidak boleh dipasang saat BANKSAL_INSECURE=1")
 			}
 
 			m := csrfPattern.FindStringSubmatch(body)
@@ -536,7 +536,7 @@ func TestPublicFormSetsAnonCSRFCookie(t *testing.T) {
 		})
 	}
 
-	// BD_INSECURE=0: cookie wajib Secure.
+	// BANKSAL_INSECURE=0: cookie wajib Secure.
 	t.Run("secure di produksi", func(t *testing.T) {
 		h := newHarnessWith(t, func(c *config.Config) { c.Insecure = false })
 		resp, _ := h.get("/")
@@ -550,7 +550,7 @@ func TestPublicFormSetsAnonCSRFCookie(t *testing.T) {
 			t.Fatal("cookie bd_csrf tidak dikirim")
 		}
 		if !found.Secure {
-			t.Fatal("cookie bd_csrf harus Secure saat BD_INSECURE=0")
+			t.Fatal("cookie bd_csrf harus Secure saat BANKSAL_INSECURE=0")
 		}
 		if found.HttpOnly {
 			t.Fatal("cookie bd_csrf tidak boleh HttpOnly")
@@ -659,7 +659,7 @@ func TestLoginPOSTRequiresAnonCSRF(t *testing.T) {
 	}
 }
 
-// TestPublicPOSTRejectsForeignHost: BD_PUBLIC_BASE_URL diisi → Host yang tidak
+// TestPublicPOSTRejectsForeignHost: BANKSAL_PUBLIC_BASE_URL diisi → Host yang tidak
 // cocok ditolak (DNS rebinding), dan tetap lolos saat Host cocok.
 func TestPublicPOSTRejectsForeignHost(t *testing.T) {
 	h := newHarnessWith(t, func(c *config.Config) { c.PublicBaseURL = "https://portal.contoh" })
@@ -670,7 +670,7 @@ func TestPublicPOSTRejectsForeignHost(t *testing.T) {
 		t.Fatalf("host asing = %d (%s), mau 403", resp.StatusCode, firstLine(body))
 	}
 	if h.keyCount() != 0 {
-		t.Fatal("key terbit lewat host yang tidak cocok BD_PUBLIC_BASE_URL")
+		t.Fatal("key terbit lewat host yang tidak cocok BANKSAL_PUBLIC_BASE_URL")
 	}
 
 	// Host cocok: base disetel ke alamat httptest, POST dengan token yang sah

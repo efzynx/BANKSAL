@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/efzynx/bd-addon/internal/auth"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // ---- login / logout -----------------------------------------------------

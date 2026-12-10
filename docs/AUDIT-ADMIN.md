@@ -92,7 +92,7 @@ Kriteria lulus: `scrollWidth <= innerWidth + 1`.
 | Badge header chart | `7 Hari` | `Puncak: 5.600 track` (melipat 2 baris) | copy + elemen beda | minor | `web/templates/partials/states.html:12` |
 | Judul panel IP | `IP Paling Aktif` + badge kanan `cap 120/hari` | `IP Paling Aktif Hari Ini` + subjudul `Batas 120 track per alamat per hari.` | copy beda + struktur header beda | minor | `web/templates/admin_ringkasan.html:24-25` |
 | CTA `Tambah API Key` | tidak ada di mobile | ada | elemen tambahan | minor | `web/templates/admin_ringkasan.html:7` |
-| Footer teks | tidak ada (hanya dock) | `BD Addon · BitChord Desktop Console` | elemen tambahan | minor | `web/templates/layout.html:103-110`, `:26` |
+| Footer teks | tidak ada (hanya dock) | `BANKSAL · BitChord Desktop Console` | elemen tambahan | minor | `web/templates/layout.html:103-110`, `:26` |
 | Touch target subnav | — | 116 × 32 px | tinggi 32 < 44 | major (a11y) | `web/static/app.css:608-619` (`padding: 6px 14px`) |
 
 ## 3. API Key — 1440
@@ -172,7 +172,7 @@ Angka diukur dari render nyata; desain diukur dari PNG pratinjau (2×, dinormali
 **Struktur & copy yang cocok**
 - Urutan blok desktop: header pill → page-head (judul + CTA) → subnav → KPI → grid (chart + panel IP) → footer. Sama dengan desain di ketiga halaman.
 - Subnav `Ringkasan / API Key / Pengaturan` — label & urutan sama di desktop dan mobile.
-- Header: brand `BD Addon`, nav `Beranda` + `Admin Panel` (aktif), pill status, `Keluar`. Cocok.
+- Header: brand `BANKSAL`, nav `Beranda` + `Admin Panel` (aktif), pill status, `Keluar`. Cocok.
 - Mobile: header ringkas (`API v…` + ikon keluar) dan dock `Beranda / Admin` dengan `Admin` aktif. Cocok.
 - Judul & subjudul halaman **desktop** ketiga halaman — cocok kata per kata.
 - Toolbar desktop: placeholder `Cari nama addon atau key...`, select `Semua Status`, `Urut: terbaru` — cocok.

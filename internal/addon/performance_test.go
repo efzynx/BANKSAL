@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // TestKeyCacheServesFromMemory membuktikan /manifest tidak lagi melakukan

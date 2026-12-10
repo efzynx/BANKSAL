@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/config"
 )
 
 // Kunci tabel settings (docs/ARCHITECTURE.md §4 dan §5).

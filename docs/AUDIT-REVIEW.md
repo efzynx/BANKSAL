@@ -1,6 +1,6 @@
 # AUDIT — review kode & uji end-to-end
 
-Hasil review menyeluruh atas `bd-addon` sebagai penerus (rewrite) dari
+Hasil review menyeluruh atas `banksal` sebagai penerus (rewrite) dari
 `BitChord-Addon-efzyn` (Node/Fastify). Dokumen ini **tidak mengubah kode
 produksi**; semua temuan adalah usulan + bukti reproduksi.
 
@@ -211,7 +211,7 @@ healthz daily.addresses = 59  → satu klien dihitung 59 alamat
 
 Penting: **Caddy menambahkan** ke `X-Forwarded-For`, tidak menggantinya, jadi
 entri `[0]` tetap milik klien. Artinya skenario deploy di `docs/DEPLOY.md` §8.2
-memang rentan, bukan hanya ADDON_ADDR telanjang.
+memang rentan, bukan hanya BANKSAL_ADDON_ADDR telanjang.
 
 **Perbaikan:** tambah `TRUSTED_PROXIES` (daftar CIDR). Hanya baca
 `CF-Connecting-IP`/`XFF` bila `RemoteAddr` ada di daftar; selain itu pakai
@@ -398,7 +398,7 @@ keduanya.
 
 ### 4.8 Timeout server tidak lengkap
 
-`cmd/bd-addon/main.go:133` — hanya `ReadHeaderTimeout` (10 s) dan `IdleTimeout`.
+`cmd/banksal/main.go:133` — hanya `ReadHeaderTimeout` (10 s) dan `IdleTimeout`.
 `ReadTimeout` dan `MaxHeaderBytes` tidak diset. `WriteTimeout=0` **benar** untuk
 `/media` (streaming panjang), tapi `ReadTimeout` untuk header+body request kecil
 tetap layak dipasang, dan `MaxHeaderBytes` membatasi header raksasa.
@@ -468,7 +468,7 @@ kalau `/api/status` per key mulai sering dipanggil.
 
 ## 6. Perbandingan dengan sistem lama
 
-| | `BitChord-Addon-efzyn` (Node) | `bd-addon` (Go) |
+| | `BitChord-Addon-efzyn` (Node) | `banksal` (Go) |
 |---|---|---|
 | Ukuran runtime | 3 446 LOC `.mjs` + 272 LOC `run.sh` + 25 MB `node_modules` | 23 MB binary statis, **2 dependency langsung** |
 | Proses | pm2 / ecosystem.config.cjs | systemd user unit, `Restart=always`, `TimeoutStopSec=20` |
@@ -520,8 +520,8 @@ Untuk pemakaian pribadi ini wajar; untuk key yang dibagikan, ini titik lemah.
   mengembalikan 4 track (1 `playable:false`), `/release/*` memberi judul album,
   `/track/*` menyajikan 8 MiB dengan header `fLaC` + `Range`/`206`/`416`, sehingga
   kuota, slot, signed URL, dan byte-level accounting bisa diuji tanpa jaringan.
-- Semua instance uji memakai `BD_DB_PATH` dan `BD_CACHE_DIR` di
-  `/home/<user>/.hermes/cache/scratch/bdtest/`, `BD_INSECURE=1`, port 1808x/1809x.
+- Semua instance uji memakai `BANKSAL_DB_PATH` dan `BANKSAL_CACHE_DIR` di
+  `/home/<user>/.hermes/cache/scratch/bdtest/`, `BANKSAL_INSECURE=1`, port 1808x/1809x.
   `data/`, `.cache/`, `.env`, `.media-secret`, dan `bin/` repo **tidak disentuh**;
   `git status` bersih setelah audit.
 - Untuk menguji perbedaan IP tanpa banyak antarmuka jaringan, header
@@ -537,7 +537,7 @@ Untuk pemakaian pribadi ini wajar; untuk key yang dibagikan, ini titik lemah.
 
 Bagian ini **ditambahkan setelah perbaikan**; temuan di §1–§8 tidak diubah.
 Verifikasi dijalankan ulang dari working tree yang sama (tanpa commit) pada
-instance hidup: `PORTAL_ADDR=127.0.0.1:18080`, `ADDON_ADDR=127.0.0.1:18081`,
+instance hidup: `BANKSAL_PORTAL_ADDR=127.0.0.1:18080`, `BANKSAL_ADDON_ADDR=127.0.0.1:18081`,
 DB/cache di `~/.hermes/profiles/sentry/cache/scratch/reauth-*/`, katalog palsu
 deterministik di `127.0.0.1:18099`, `DAILY_TRACKS_PER_IP=2`, `TRUSTED_PROXIES`
 kosong kecuali disebut lain. Binary dibangun dengan
@@ -586,20 +586,20 @@ go test -race ./... -count=1   → 10/10 paket ok, 99 s
 ```
 
 Jumlah fungsi test: **154** (`grep -rhoE '^func Test' --include='*_test.go'`).
-Paket: `cmd/bd-addon`, `internal/addon`, `addon/cache`, `auth`, `config`,
+Paket: `cmd/banksal`, `internal/addon`, `addon/cache`, `auth`, `config`,
 `console`, `httpx`, `limits`, `store`, `upstream` — semuanya `ok`.
 
 ### 9.3 `run.sh` (siklus hidup)
 
 Dijalankan dengan `HOME` palsu (semua berkas di bawah scratch, bukan home asli)
-dan env uji `PORTAL_ADDR=127.0.0.1:18090`:
+dan env uji `BANKSAL_PORTAL_ADDR=127.0.0.1:18090`:
 
 ```
 ./run.sh --foreground   → biner dibangun & dipasang, healthz=200
                         → run.pid=2790749 child.pid=2795626
 kill -9 2795626         → child baru 2795732 dalam 3 s, healthz=200
                         → PID lama sudah mati
-./run.sh stop           → "bd-addon berhenti", runner mati, port 18090/18091 bebas
+./run.sh stop           → "banksal berhenti", runner mati, port 18090/18091 bebas
 ```
 
 ### 9.4 Yang masih terbuka / sengaja tidak

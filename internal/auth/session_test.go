@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/auth"
+	"github.com/efzynx/banksal/internal/auth"
 )
 
 // fakeClock adalah jam yang bisa dimajukan test tanpa menunggu waktu nyata.
@@ -70,7 +70,7 @@ func TestSessionCookieAndLifecycle(t *testing.T) {
 		t.Errorf("Max-Age = %d, mau 43200", c.MaxAge)
 	}
 	if c.Secure {
-		t.Error("cookie tidak boleh Secure saat BD_INSECURE")
+		t.Error("cookie tidak boleh Secure saat BANKSAL_INSECURE")
 	}
 	if got := c.Value; got != sess.Token {
 		t.Errorf("cookie = %q, mau %q", got, sess.Token)
@@ -110,7 +110,7 @@ func TestSessionSecureFlag(t *testing.T) {
 	rec := httptest.NewRecorder()
 	m.NewSession(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
 	if c := findCookie(t, rec); !c.Secure {
-		t.Error("cookie harus Secure saat tidak BD_INSECURE")
+		t.Error("cookie harus Secure saat tidak BANKSAL_INSECURE")
 	}
 }
 

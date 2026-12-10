@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/httpx"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // pageSize adalah jumlah baris tabel admin per halaman.

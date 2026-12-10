@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# bd-addon — runner 24/7.
+# banksal — runner 24/7.
 #
-# Satu perintah untuk membangun, memasang, dan menjalankan bd-addon sebagai
+# Satu perintah untuk membangun, memasang, dan menjalankan banksal sebagai
 # layanan yang hidup terus (auto-restart saat crash dan saat reboot):
 #
 #   ./run.sh start        # build + pasang unit + enable --now  (default)
@@ -16,16 +16,16 @@
 #   ./run.sh dev          # alias --foreground
 #
 # Semua yang ditulis skrip ini ada di bawah $HOME (tidak ada yang ke sistem):
-#   biner   ~/.local/bin/bd-addon
-#   unit    ~/.config/systemd/user/bd-addon.service
-#   env     ~/.config/bd-addon/env          (0600, memuat BD_ADMIN_PASSWORD)
-#   data    ~/.local/share/bd-addon/        (db, cache, .media-secret, run.pid)
+#   biner   ~/.local/bin/banksal
+#   unit    ~/.config/systemd/user/banksal.service
+#   env     ~/.config/banksal/env          (0600, memuat BANKSAL_ADMIN_PASSWORD)
+#   data    ~/.local/share/banksal/        (db, cache, .media-secret, run.pid)
 #
-# Skrip ini TIDAK mencetak BD_ADMIN_PASSWORD. Nilainya dibuat acak saat pertama
-# kali dijalankan dan hanya bisa dibaca dari berkas env di atas.
+# Skrip ini TIDAK mencetak BANKSAL_ADMIN_PASSWORD. Nilainya dibuat acak saat
+# pertama dijalankan dan hanya bisa dibaca dari berkas env di atas.
 set -euo pipefail
 
-SERVICE="bd-addon"
+SERVICE="banksal"
 REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 BIN_SRC="$REPO_DIR/bin/$SERVICE"
@@ -63,7 +63,7 @@ Perintah:
   stop         hentikan layanan (systemd atau runner latar depan)
   restart      stop lalu start
   status       status unit systemd + /healthz + PID
-  logs         ikuti log (journalctl --user -u bd-addon -f)
+  logs         ikuti log (journalctl --user -u banksal -f)
   doctor       periksa prasyarat dan konfigurasi, cetak ringkasan
   uninstall    stop, disable, hapus unit; data dan env tetap
   --foreground jalankan di latar depan dengan loop auto-restart (tanpa systemd)
@@ -98,8 +98,8 @@ env_get() {
   printf '%s' "$def"
 }
 
-portal_addr() { local v; v=$(env_get PORTAL_ADDR "$DEFAULT_PORTAL_ADDR"); printf '%s' "${v:-$DEFAULT_PORTAL_ADDR}"; }
-addon_addr()  { local v; v=$(env_get ADDON_ADDR "$DEFAULT_ADDON_ADDR");   printf '%s' "${v:-$DEFAULT_ADDON_ADDR}"; }
+portal_addr() { local v; v=$(env_get BANKSAL_PORTAL_ADDR "$DEFAULT_PORTAL_ADDR"); printf '%s' "${v:-$DEFAULT_PORTAL_ADDR}"; }
+addon_addr()  { local v; v=$(env_get BANKSAL_ADDON_ADDR "$DEFAULT_ADDON_ADDR");   printf '%s' "${v:-$DEFAULT_ADDON_ADDR}"; }
 
 # ":8080" -> "8080"; "127.0.0.1:8080" -> "8080".
 addr_port() {
@@ -186,30 +186,30 @@ ensure_env_file() {
   tmp=$(mktemp "$ENV_FILE.XXXXXX")
   chmod 600 "$tmp"
   {
-    printf '# bd-addon — konfigurasi operasional.\n'
+    printf '# banksal — konfigurasi operasional.\n'
     printf '# Dibuat otomatis oleh run.sh pada %s.\n' "$(date -Is)"
-    printf '# Berkas ini memuat BD_ADMIN_PASSWORD: jangan di-commit, jangan dibagikan.\n'
-    printf '# Lihat nilainya:  grep ^BD_ADMIN_PASSWORD= %s\n' "$ENV_FILE"
+    printf '# Berkas ini memuat BANKSAL_ADMIN_PASSWORD: jangan di-commit, jangan dibagikan.\n'
+    printf '# Lihat nilainya:  grep ^BANKSAL_ADMIN_PASSWORD= %s\n' "$ENV_FILE"
     printf '# Ubah lalu terapkan:  ./run.sh restart\n\n'
     if [ -f "$ENV_EXAMPLE" ]; then
       # Template lengkap (komentar + default), kecuali kunci yang diisi di bawah.
-      grep -v -E '^[[:space:]]*(BD_ADMIN_PASSWORD|PORTAL_ADDR|ADDON_ADDR|BD_DB_PATH|BD_CACHE_DIR|BD_INSECURE)=' "$ENV_EXAMPLE" || true
+      grep -v -E '^[[:space:]]*(BANKSAL_ADMIN_PASSWORD|BANKSAL_PORTAL_ADDR|BANKSAL_ADDON_ADDR|BANKSAL_DB_PATH|BANKSAL_CACHE_DIR|BANKSAL_INSECURE)=' "$ENV_EXAMPLE" || true
     else
       warn "template $ENV_EXAMPLE tidak ada; menulis env minimal"
     fi
     printf '\n# ── Diisi run.sh ──────────────────────────────────────────────────────\n'
     printf '# Kedua listener di semua antarmuka supaya bisa diakses dari HP/LAN.\n'
     printf '# Batasi dengan firewall/Tailscale/Caddy; jangan buka ke internet publik.\n'
-    printf 'PORTAL_ADDR=%s\n' "$DEFAULT_PORTAL_ADDR"
-    printf 'ADDON_ADDR=%s\n' "$DEFAULT_ADDON_ADDR"
+    printf 'BANKSAL_PORTAL_ADDR=%s\n' "$DEFAULT_PORTAL_ADDR"
+    printf 'BANKSAL_ADDON_ADDR=%s\n' "$DEFAULT_ADDON_ADDR"
     printf '# Path absolut: tidak bergantung pada direktori kerja proses.\n'
-    printf 'BD_DB_PATH=%s\n' "$DATA_DIR/data/$SERVICE.db"
-    printf 'BD_CACHE_DIR=%s\n' "$DATA_DIR/.cache"
+    printf 'BANKSAL_DB_PATH=%s\n' "$DATA_DIR/data/$SERVICE.db"
+    printf 'BANKSAL_CACHE_DIR=%s\n' "$DATA_DIR/.cache"
     printf '# 1 = cookie sesi tanpa flag Secure. Benar untuk akses http di mesin ini\n'
     printf '# (localhost/LAN). Di belakang HTTPS set 0 lalu ./run.sh restart.\n'
-    printf 'BD_INSECURE=1\n'
+    printf 'BANKSAL_INSECURE=1\n'
     printf '# Kata sandi operator, dibuat acak 24 heksadesimal. Ganti bila mau.\n'
-    printf 'BD_ADMIN_PASSWORD=%s\n' "$pw"
+    printf 'BANKSAL_ADMIN_PASSWORD=%s\n' "$pw"
   } > "$tmp"
   mv -f "$tmp" "$ENV_FILE"
   chmod 600 "$ENV_FILE"
@@ -236,8 +236,8 @@ build_binary() {
   log "Membangun biner statis (CGO_ENABLED=0 go build -trimpath -ldflags \"-s -w -X ...console.Version=$ver\")..."
   mkdir -p "$REPO_DIR/bin"
   ( cd "$REPO_DIR" && CGO_ENABLED=0 go build -trimpath \
-      -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$ver" \
-      -o "bin/$SERVICE" ./cmd/bd-addon )
+      -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$ver" \
+      -o "bin/$SERVICE" ./cmd/banksal )
   install -Dm755 "$BIN_SRC" "$BIN_DST"
   log "Biner terpasang: $BIN_DST"
   BUILT=1
@@ -315,7 +315,7 @@ run_foreground() {
     ( cd "$DATA_DIR" && exec "$BIN_DST" ) > >(tee -a "$FG_LOG") 2>&1 &
     child=$!
     printf '%s\n' "$child" > "$CHILD_PID_FILE"
-    log "bd-addon jalan sebagai PID $child ($(date '+%H:%M:%S'))"
+    log "banksal jalan sebagai PID $child ($(date '+%H:%M:%S'))"
     if wait "$child"; then
       rc=0
     else
@@ -326,7 +326,7 @@ run_foreground() {
     if [ "$stopping" -eq 1 ]; then
       break
     fi
-    log "bd-addon berhenti dengan status $rc. Menghidupkan ulang dalam ${RESTART_DELAY} detik..."
+    log "banksal berhenti dengan status $rc. Menghidupkan ulang dalam ${RESTART_DELAY} detik..."
     sleep "$RESTART_DELAY" &
     wait $! 2>/dev/null || true
   done
@@ -345,7 +345,7 @@ print_access() {
   log "Data         : $DATA_DIR"
   log "Log          : ./run.sh logs"
   log "Kata sandi   : tersimpan di $ENV_FILE — lihat dengan"
-  log "               grep ^BD_ADMIN_PASSWORD= $ENV_FILE"
+  log "               grep ^BANKSAL_ADMIN_PASSWORD= $ENV_FILE"
   log "               (run.sh tidak pernah mencetak nilainya)"
 }
 
@@ -368,7 +368,7 @@ cmd_start() {
   ensure_dirs
   cmd_install
   if ensure_env_file; then
-    log "Berkas env baru dibuat: $ENV_FILE (0600, BD_ADMIN_PASSWORD acak)."
+    log "Berkas env baru dibuat: $ENV_FILE (0600, BANKSAL_ADMIN_PASSWORD acak)."
   else
     log "Berkas env sudah ada: $ENV_FILE"
   fi
@@ -431,9 +431,9 @@ cmd_stop() {
     fi
   fi
   if [ "$stopped" -eq 1 ]; then
-    log "bd-addon berhenti."
+    log "banksal berhenti."
   else
-    log "bd-addon sudah tidak berjalan."
+    log "banksal sudah tidak berjalan."
   fi
 }
 
@@ -521,7 +521,7 @@ cmd_uninstall() {
   fi
 
   log "Biner tetap di $BIN_DST (hapus manual bila perlu)."
-  log "Env  tetap di $ENV_FILE (memuat BD_ADMIN_PASSWORD)."
+  log "Env  tetap di $ENV_FILE (memuat BANKSAL_ADMIN_PASSWORD)."
   log "Data tetap di $DATA_DIR — TIDAK dihapus."
 
   if [ "$purge" -eq 1 ]; then
@@ -543,7 +543,7 @@ cmd_uninstall() {
 
 cmd_doctor() {
   local fail=0
-  log "bd-addon doctor — $(date '+%Y-%m-%d %H:%M:%S %Z')"
+  log "banksal doctor — $(date '+%Y-%m-%d %H:%M:%S %Z')"
   log ""
 
   # go
@@ -598,7 +598,7 @@ cmd_doctor() {
   if [ -f "$ENV_FILE" ]; then
     local mode pwset
     mode=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || printf '?')
-    pwset=$(env_get BD_ADMIN_PASSWORD "")
+    pwset=$(env_get BANKSAL_ADMIN_PASSWORD "")
     if [ "$mode" = "600" ]; then
       log "[ok]   env            $ENV_FILE (0600)"
     else
@@ -608,7 +608,7 @@ cmd_doctor() {
     if [ -n "$pwset" ]; then
       log "[ok]   admin password sudah diisi di env file (nilai tidak dicetak)"
     else
-      log "[FAIL] admin password BD_ADMIN_PASSWORD kosong — bd-addon akan menolak boot"
+      log "[FAIL] admin password BANKSAL_ADMIN_PASSWORD kosong — banksal akan menolak boot"
       fail=$((fail + 1))
     fi
   else
@@ -623,7 +623,7 @@ cmd_doctor() {
     for entry in "$pp" "$ap"; do
       if ss -lntH 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$entry$"; then
         if have_systemd_user && systemctl --user is-active --quiet "$SERVICE"; then
-          log "[ok]   port $entry       dipakai layanan bd-addon sendiri"
+          log "[ok]   port $entry       dipakai layanan banksal sendiri"
         else
           log "[FAIL] port $entry       sudah dipakai proses lain"
           busy=1

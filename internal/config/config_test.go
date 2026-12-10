@@ -100,6 +100,97 @@ func TestEnvExampleIsBootable(t *testing.T) {
 	}
 }
 
+// Alias lama masih terbaca selama satu rilis, dan nama baru menang bila kedua
+// nama diisi. Ini yang membuat deploy lama (yang .env-nya berisi BD_* dan
+// PORTAL_ADDR) tetap boot setelah rename.
+func TestEnvAliases(t *testing.T) {
+	loadMap := func(m map[string]string) *Config {
+		t.Helper()
+		cfg, err := load(func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		})
+		if err != nil {
+			t.Fatalf("load(%v): %v", m, err)
+		}
+		return cfg
+	}
+
+	legacy := map[string]string{
+		"PORTAL_ADDR":        ":9090",
+		"ADDON_ADDR":         ":9091",
+		"BD_DB_PATH":         "data/lama.db",
+		"BD_CACHE_DIR":       ".cache-lama",
+		"BD_ADMIN_PASSWORD":  "sandi-lama",
+		"BD_INSECURE":        "1",
+		"BD_MEDIA_SECRET":    "media-lama",
+		"BD_PUBLIC_BASE_URL": "https://lama.example",
+	}
+	got := loadMap(legacy)
+	if got.PortalAddr != ":9090" || got.AddonAddr != ":9091" {
+		t.Errorf("listener = %q/%q, mau :9090/:9091", got.PortalAddr, got.AddonAddr)
+	}
+	if got.DBPath != "data/lama.db" || got.CacheDir != ".cache-lama" {
+		t.Errorf("path = %q/%q, mau nilai lama", got.DBPath, got.CacheDir)
+	}
+	if got.AdminPassword != "sandi-lama" || got.MediaSecret != "media-lama" {
+		t.Errorf("secret tidak terbaca dari alias lama: %q/%q", got.AdminPassword, got.MediaSecret)
+	}
+	if !got.Insecure {
+		t.Error("BD_INSECURE=1 tidak terbaca")
+	}
+	if got.PublicBaseURL != "https://lama.example" {
+		t.Errorf("public base = %q, mau nilai lama", got.PublicBaseURL)
+	}
+
+	both := map[string]string{}
+	for k, v := range legacy {
+		both[k] = v
+	}
+	both["BANKSAL_PORTAL_ADDR"] = ":7070"
+	both["BANKSAL_ADDON_ADDR"] = ":7071"
+	both["BANKSAL_DB_PATH"] = "data/baru.db"
+	both["BANKSAL_CACHE_DIR"] = ".cache-baru"
+	both["BANKSAL_ADMIN_PASSWORD"] = "sandi-baru"
+	both["BANKSAL_INSECURE"] = "0"
+	both["BANKSAL_MEDIA_SECRET"] = "media-baru"
+	both["BANKSAL_PUBLIC_BASE_URL"] = "https://baru.example"
+
+	got = loadMap(both)
+	if got.PortalAddr != ":7070" || got.AddonAddr != ":7071" {
+		t.Errorf("nama baru tidak menang: %q/%q", got.PortalAddr, got.AddonAddr)
+	}
+	if got.DBPath != "data/baru.db" || got.CacheDir != ".cache-baru" {
+		t.Errorf("nama baru tidak menang: %q/%q", got.DBPath, got.CacheDir)
+	}
+	if got.AdminPassword != "sandi-baru" || got.MediaSecret != "media-baru" {
+		t.Errorf("nama baru tidak menang: %q/%q", got.AdminPassword, got.MediaSecret)
+	}
+	if got.Insecure {
+		t.Error("BANKSAL_INSECURE=0 harus menang atas BD_INSECURE=1")
+	}
+	if got.PublicBaseURL != "https://baru.example" {
+		t.Errorf("public base = %q, mau nilai baru", got.PublicBaseURL)
+	}
+}
+
+// Default path database ikut nama baru; file DB lama tidak dipindahkan otomatis
+// (operator memindahkan sendiri), jadi nilai default ini bukan migrasi data.
+func TestDefaultPathsUseNewName(t *testing.T) {
+	cfg, err := load(func(k string) (string, bool) {
+		if k == "BANKSAL_ADMIN_PASSWORD" {
+			return "sandi-uji", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.DBPath != "data/banksal.db" {
+		t.Errorf("default DBPath = %q, mau data/banksal.db", cfg.DBPath)
+	}
+}
+
 // TRUSTED_PROXIES: CIDR/IP tunggal diparse saat boot; entri salah menghentikan
 // boot dengan pesan yang menyebut entrinya (audit §3.3).
 func TestTrustedProxies(t *testing.T) {

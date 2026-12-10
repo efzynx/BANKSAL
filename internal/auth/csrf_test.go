@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/efzynx/bd-addon/internal/auth"
+	"github.com/efzynx/banksal/internal/auth"
 )
 
 // anonRequest membuat GET halaman berform publik.
@@ -23,14 +23,14 @@ func anonRequest(t *testing.T, cookie *http.Cookie) *http.Request {
 
 // TestAnonymousCSRFSetsCookie memeriksa bentuk cookie double-submit: 32 byte
 // acak base64url, Path=/, SameSite=Strict, umur 2 jam, dan Secure mengikuti
-// BD_INSECURE.
+// BANKSAL_INSECURE.
 func TestAnonymousCSRFSetsCookie(t *testing.T) {
 	cases := []struct {
 		name   string
 		secure bool
 	}{
 		{name: "produksi", secure: true},
-		{name: "dev BD_INSECURE=1", secure: false},
+		{name: "dev BANKSAL_INSECURE=1", secure: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestCheckAnonymousCSRF(t *testing.T) {
 }
 
 // TestHostMatchesBaseURL menjamin pemeriksaan Host hanya aktif bila
-// BD_PUBLIC_BASE_URL diisi (dev tidak berubah perilakunya).
+// BANKSAL_PUBLIC_BASE_URL diisi (dev tidak berubah perilakunya).
 func TestHostMatchesBaseURL(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
 	r.Host = "portal.contoh"

@@ -72,7 +72,7 @@ type Manager struct {
 	loginPath string
 }
 
-// NewManager merakit Manager. secure mengikuti BD_INSECURE: cookie hanya
+// NewManager merakit Manager. secure mengikuti BANKSAL_INSECURE: cookie hanya
 // memakai flag Secure bila koneksi diharapkan https.
 func NewManager(secure bool) *Manager {
 	m := &Manager{

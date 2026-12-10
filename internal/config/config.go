@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/httpx"
+	"github.com/efzynx/banksal/internal/httpx"
 )
 
 // WIB adalah zona Asia/Jakarta sebagai offset tetap (tanpa basis data tz).
@@ -26,7 +26,7 @@ var WIB = time.FixedZone("WIB", 7*3600)
 const (
 	defaultPortalAddr          = ":8080"
 	defaultAddonAddr           = ":8081"
-	defaultDBPath              = "data/bd-addon.db"
+	defaultDBPath              = "data/banksal.db"
 	defaultCacheDir            = ".cache"
 	defaultBitchordAuthMode    = "log"
 	defaultCatalogBase         = "https://tracks.monochrome.st"
@@ -56,15 +56,15 @@ const EnvDotFile = ".env"
 // Config adalah konfigurasi tervalidasi. Nama field mengikuti env §4 dengan
 // pemetaan langsung: PORTAL_ADDR → PortalAddr, dan seterusnya.
 type Config struct {
-	PortalAddr string // PORTAL_ADDR — listener konsol
-	AddonAddr  string // ADDON_ADDR  — listener addon
-	DBPath     string // BD_DB_PATH
-	CacheDir   string // BD_CACHE_DIR
+	PortalAddr string // BANKSAL_PORTAL_ADDR (alias lama: PORTAL_ADDR) — listener konsol
+	AddonAddr  string // BANKSAL_ADDON_ADDR  (alias lama: ADDON_ADDR)  — listener addon
+	DBPath     string // BANKSAL_DB_PATH     (alias lama: BD_DB_PATH)
+	CacheDir   string // BANKSAL_CACHE_DIR   (alias lama: BD_CACHE_DIR)
 
-	AdminPassword string // BD_ADMIN_PASSWORD — wajib tidak kosong
-	Insecure      bool   // BD_INSECURE — cookie tanpa Secure
-	MediaSecret   string // BD_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
-	PublicBaseURL string // BD_PUBLIC_BASE_URL — kosong = dari request
+	AdminPassword string // BANKSAL_ADMIN_PASSWORD — wajib tidak kosong
+	Insecure      bool   // BANKSAL_INSECURE — cookie tanpa Secure
+	MediaSecret   string // BANKSAL_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
+	PublicBaseURL string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
 
 	// TrustedProxies adalah isi TRUSTED_PROXIES apa adanya (CIDR atau IP
 	// tunggal, dipisah koma). Kosong = tidak ada header proxy yang dipercaya.
@@ -192,14 +192,14 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	l := &loader{lookup: lookup}
 
 	cfg := &Config{
-		PortalAddr:          l.str("PORTAL_ADDR", defaultPortalAddr),
-		AddonAddr:           l.str("ADDON_ADDR", defaultAddonAddr),
-		DBPath:              l.str("BD_DB_PATH", defaultDBPath),
-		CacheDir:            l.str("BD_CACHE_DIR", defaultCacheDir),
-		AdminPassword:       l.raw("BD_ADMIN_PASSWORD", ""),
-		Insecure:            l.boolean("BD_INSECURE", false),
-		MediaSecret:         l.raw("BD_MEDIA_SECRET", ""),
-		PublicBaseURL:       l.str("BD_PUBLIC_BASE_URL", ""),
+		PortalAddr:          l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
+		AddonAddr:           l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
+		DBPath:              l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
+		CacheDir:            l.strAliased("BANKSAL_CACHE_DIR", []string{"BD_CACHE_DIR"}, defaultCacheDir),
+		AdminPassword:       l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
+		Insecure:            l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
+		MediaSecret:         l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
+		PublicBaseURL:       l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
 		TrustedProxies:      l.list("TRUSTED_PROXIES"),
 		BitchordAuthMode:    l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
 		BitchordHosts:       l.list("BITCHORD_HOSTS"),
@@ -234,7 +234,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 
 	problems := l.problems
 	if cfg.AdminPassword == "" {
-		problems = append(problems, "BD_ADMIN_PASSWORD: wajib diisi (tidak boleh kosong)")
+		problems = append(problems, "BANKSAL_ADMIN_PASSWORD: wajib diisi (tidak boleh kosong)")
 	}
 	// Proxy tepercaya divalidasi sekarang, bukan saat request pertama: env yang
 	// salah harus menghentikan boot dengan pesan yang menyebut entrinya.
@@ -244,8 +244,8 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	} else {
 		cfg.TrustedNets = nets
 	}
-	problems = append(problems, checkAddr("PORTAL_ADDR", cfg.PortalAddr)...)
-	problems = append(problems, checkAddr("ADDON_ADDR", cfg.AddonAddr)...)
+	problems = append(problems, checkAddr("BANKSAL_PORTAL_ADDR", cfg.PortalAddr)...)
+	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
 	problems = append(problems, checkURL("CATALOG_BASE", cfg.CatalogBase)...)
 	for i, u := range cfg.UpstreamFallbacks {
 		problems = append(problems, checkURL(fmt.Sprintf("UPSTREAM_FALLBACKS[%d]", i), u)...)
@@ -254,7 +254,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		problems = append(problems, checkURL(fmt.Sprintf("STREAM_BASE[%d]", i), u)...)
 	}
 	if cfg.PublicBaseURL != "" {
-		problems = append(problems, checkURL("BD_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
+		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
 	}
 	if !validChoice(cfg.LogLevel, "debug", "info", "warn", "error") {
 		problems = append(problems, fmt.Sprintf("LOG_LEVEL: %q tidak dikenal (pilih debug|info|warn|error)", cfg.LogLevel))
@@ -298,6 +298,64 @@ func (l *loader) raw(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// firstAlias mengembalikan nilai pertama yang terisi dari nama utama lalu alias
+// lama. Nama utama selalu menang, sehingga operator bisa bermigrasi bertahap:
+// selama satu rilis, BD_* (dan PORTAL_ADDR/ADDON_ADDR tanpa prefix) masih dibaca
+// tetapi BANKSAL_* menentukan bila keduanya diisi.
+func (l *loader) firstAlias(primary string, legacy []string, rawValue bool) (string, bool) {
+	for i, key := range append([]string{primary}, legacy...) {
+		v, ok := l.get(key)
+		if !ok {
+			continue
+		}
+		// Nilai mentah (secret) boleh kosong dan tetap berarti "disetel" hanya
+		// untuk nama utama; alias kosong = tidak dipakai.
+		if v != "" || (rawValue && i == 0) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// strAliased membaca string dengan nama baru + alias lama, lalu default.
+func (l *loader) strAliased(primary string, legacy []string, def string) string {
+	if v, ok := l.firstAlias(primary, legacy, false); ok {
+		return v
+	}
+	return def
+}
+
+// rawAliased membaca nilai mentah (secret) dengan nama baru + alias lama.
+func (l *loader) rawAliased(primary string, legacy []string, def string) string {
+	if v, ok := l.firstAlias(primary, legacy, true); ok {
+		return v
+	}
+	return def
+}
+
+// booleanAliased membaca boolean dengan nama baru + alias lama.
+func (l *loader) booleanAliased(primary string, legacy []string, def bool) bool {
+	key, v, ok := "", "", false
+	for _, k := range append([]string{primary}, legacy...) {
+		if got, found := l.get(k); found && got != "" {
+			key, v, ok = k, got, true
+			break
+		}
+	}
+	if !ok {
+		return def
+	}
+	switch strings.ToLower(v) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		l.problems = append(l.problems, fmt.Sprintf("%s: %q bukan boolean (pakai 1 atau 0)", key, v))
+		return def
+	}
 }
 
 // positiveInt mem-parse nilai > 0; gagal parse atau <= 0 dicatat sebagai masalah

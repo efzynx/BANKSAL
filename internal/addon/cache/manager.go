@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // Nilai default mengikuti §4 bila config kosong (mis. di test yang hanya

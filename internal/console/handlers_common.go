@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/auth"
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/httpx"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // Kode flash yang dikenal. Sengaja berupa kode, bukan teks bebas di URL: URL
@@ -183,7 +183,7 @@ func (s *server) renderNotFound(w http.ResponseWriter, r *http.Request) {
 func notFoundPage() string {
 	return `<!doctype html><html lang="id"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-		`<meta name="color-scheme" content="dark"><title>Halaman tidak ditemukan · BD Addon</title>` +
+		`<meta name="color-scheme" content="dark"><title>Halaman tidak ditemukan · BANKSAL</title>` +
 		`<link rel="stylesheet" href="/static/app.css"></head><body><div class="shell">` +
 		`<main class="main wrap" id="main"><div class="page-head"><div class="page-head__text">` +
 		`<h1 class="t-display-lg">Halaman tidak ditemukan</h1>` +
@@ -196,7 +196,7 @@ func notFoundPage() string {
 func deniedPage(alert string) string {
 	return `<!doctype html><html lang="id"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-		`<meta name="color-scheme" content="dark"><title>Akses ditolak · BD Addon</title>` +
+		`<meta name="color-scheme" content="dark"><title>Akses ditolak · BANKSAL</title>` +
 		`<link rel="stylesheet" href="/static/app.css"></head><body><div class="shell">` +
 		`<main class="main wrap" id="main"><div class="page-head"><div class="page-head__text">` +
 		`<h1 class="t-display-lg">Akses ditolak</h1>` +

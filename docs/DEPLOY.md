@@ -1,4 +1,4 @@
-# Deploy bd-addon
+# Deploy banksal
 
 Satu binary Go, dua listener HTTP, tanpa Node, tanpa dependensi sistem (SQLite
 sudah di dalam binary lewat `modernc.org/sqlite`). Dokumen ini adalah jalur
@@ -21,18 +21,18 @@ hidup terus (auto-restart saat crash, dan saat reboot berkat `enable-linger`):
 
 Perintah itu melakukan, berurutan dan idempoten:
 
-1. `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` → `bin/bd-addon`, lalu
-   disalin ke `~/.local/bin/bd-addon`. Skrip menyuntik
+1. `CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"` → `bin/banksal`, lalu
+   disalin ke `~/.local/bin/banksal`. Skrip menyuntik
    `-X ...internal/console.Version=<pkgver PKGBUILD>` supaya healthz melaporkan
    versi yang sama dengan paket (`dev` bila PKGBUILD tidak terbaca).
-2. Memasang `~/.config/systemd/user/bd-addon.service` dari `packaging/` +
+2. Memasang `~/.config/systemd/user/banksal.service` dari `packaging/` +
    `systemctl --user daemon-reload`.
-3. Membuat `~/.config/bd-addon/env` (0600) dari `.env.example` bila belum ada:
-   **`BD_ADMIN_PASSWORD` diisi acak 24 heksadesimal** (nilainya tidak pernah
-   dicetak skrip), `PORTAL_ADDR=:8080`, `ADDON_ADDR=:8081`, dan
-   `BD_DB_PATH`/`BD_CACHE_DIR` absolut di `~/.local/share/bd-addon/`.
+3. Membuat `~/.config/banksal/env` (0600) dari `.env.example` bila belum ada:
+   **`BANKSAL_ADMIN_PASSWORD` diisi acak 24 heksadesimal** (nilainya tidak pernah
+   dicetak skrip), `BANKSAL_PORTAL_ADDR=:8080`, `BANKSAL_ADDON_ADDR=:8081`, dan
+   `BANKSAL_DB_PATH`/`BANKSAL_CACHE_DIR` absolut di `~/.local/share/banksal/`.
 4. `loginctl enable-linger` bila belum aktif, lalu
-   `systemctl --user enable --now bd-addon`.
+   `systemctl --user enable --now banksal`.
 5. Menunggu `GET /healthz` menjawab 200 (maks 30 detik), lalu mencetak URL
    portal, URL addon, path env, dan cara melihat log.
 
@@ -40,7 +40,7 @@ Perintah lain:
 
 ```bash
 ./run.sh status     # status unit + MainPID + /healthz
-./run.sh logs       # journalctl --user -u bd-addon -f
+./run.sh logs       # journalctl --user -u banksal -f
 ./run.sh restart    # setelah ganti biner atau mengubah env
 ./run.sh stop
 ./run.sh doctor     # cek go, curl, systemd, linger, port, izin env
@@ -48,15 +48,15 @@ Perintah lain:
 ```
 
 Kata sandi admin dibuat acak. Lihat nilainya (dan ganti bila mau) di
-`~/.config/bd-addon/env`, lalu `./run.sh restart`:
+`~/.config/banksal/env`, lalu `./run.sh restart`:
 
 ```bash
-grep ^BD_ADMIN_PASSWORD= "$HOME/.config/bd-addon/env"
+grep ^BANKSAL_ADMIN_PASSWORD= "$HOME/.config/banksal/env"
 ```
 
 Mesin tanpa systemd user: `./run.sh --foreground` (alias `dev`) menjalankan
 biner di latar depan dengan loop auto-restart (jeda 2 detik, PID di
-`~/.local/share/bd-addon/run.pid`, log ke `~/.local/share/bd-addon/run.log`).
+`~/.local/share/banksal/run.pid`, log ke `~/.local/share/banksal/run.log`).
 `start` otomatis jatuh ke mode ini bila systemd user tidak tersedia.
 
 ---
@@ -65,17 +65,17 @@ biner di latar depan dengan loop auto-restart (jeda 2 detik, PID di
 
 | Hal | Nilai |
 |---|---|
-| Binary | `~/.local/bin/bd-addon` (manual) / `/usr/bin/bd-addon` (paket) |
-| Direktori kerja | `~/.local/share/bd-addon` |
-| Env systemd | `~/.config/bd-addon/env` |
-| Database | `~/.local/share/bd-addon/data/bd-addon.db` |
-| Cache media | `~/.local/share/bd-addon/.cache` (atau `~/.cache/bd-addon`) |
-| Secret signed URL | `~/.local/share/bd-addon/.media-secret` (0600) |
-| Unit | `~/.config/systemd/user/bd-addon.service` |
-| PID mode latar depan | `~/.local/share/bd-addon/run.pid` |
-| Log mode latar depan | `~/.local/share/bd-addon/run.log` |
-| Listener konsol/admin | `:8080` (`PORTAL_ADDR`) |
-| Listener addon | `:8081` (`ADDON_ADDR`) |
+| Binary | `~/.local/bin/banksal` (manual) / `/usr/bin/banksal` (paket) |
+| Direktori kerja | `~/.local/share/banksal` |
+| Env systemd | `~/.config/banksal/env` |
+| Database | `~/.local/share/banksal/data/banksal.db` |
+| Cache media | `~/.local/share/banksal/.cache` (atau `~/.cache/banksal`) |
+| Secret signed URL | `~/.local/share/banksal/.media-secret` (0600) |
+| Unit | `~/.config/systemd/user/banksal.service` |
+| PID mode latar depan | `~/.local/share/banksal/run.pid` |
+| Log mode latar depan | `~/.local/share/banksal/run.log` |
+| Listener konsol/admin | `:8080` (`BANKSAL_PORTAL_ADDR`) |
+| Listener addon | `:8081` (`BANKSAL_ADDON_ADDR`) |
 
 Direktori kerja **sengaja** bukan root repo: `data/`, `.cache/`, dan
 `.media-secret` tidak boleh mendarat di source tree (alasan yang sama membuat
@@ -110,23 +110,23 @@ curl -sS https://tracks.monochrome.st/ -o /dev/null -w '%{http_code}\n'  # upstr
 # dari root repo — versi ditanamkan lewat -ldflags (tanpa ini healthz = "dev")
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$VERSION" \
-  -o bd-addon ./cmd/bd-addon
+  -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$VERSION" \
+  -o banksal ./cmd/banksal
 
-install -Dm755 bd-addon "$HOME/.local/bin/bd-addon"
+install -Dm755 banksal "$HOME/.local/bin/banksal"
 
 # direktori data & konfigurasi (WAJIB ada sebelum unit dinyalakan, lihat §6)
-mkdir -p "$HOME/.local/share/bd-addon/data"
-mkdir -p "$HOME/.config/bd-addon"
-chmod 700 "$HOME/.local/share/bd-addon"
+mkdir -p "$HOME/.local/share/banksal/data"
+mkdir -p "$HOME/.config/banksal"
+chmod 700 "$HOME/.local/share/banksal"
 ```
 
-Tanpa `BD_ADMIN_PASSWORD` binary menolak boot (exit 1) — ini pengaman, bukan
+Tanpa `BANKSAL_ADMIN_PASSWORD` binary menolak boot (exit 1) — ini pengaman, bukan
 bug:
 
 ```console
-$ ./bd-addon
-{"level":"ERROR","msg":"berhenti karena error","error":"config tidak valid:\n  - BD_ADMIN_PASSWORD: wajib diisi (tidak boleh kosong)"}
+$ ./banksal
+{"level":"ERROR","msg":"berhenti karena error","error":"config tidak valid:\n  - BANKSAL_ADMIN_PASSWORD: wajib diisi (tidak boleh kosong)"}
 $ echo $?
 1
 ```
@@ -134,8 +134,8 @@ $ echo $?
 Uji cepat tanpa systemd (http lokal):
 
 ```bash
-cd "$HOME/.local/share/bd-addon"
-BD_ADMIN_PASSWORD='ganti-ini' BD_INSECURE=1 "$HOME/.local/bin/bd-addon" &
+cd "$HOME/.local/share/banksal"
+BANKSAL_ADMIN_PASSWORD='ganti-ini' BANKSAL_INSECURE=1 "$HOME/.local/bin/banksal" &
 curl -sS http://127.0.0.1:8080/healthz
 # {"ok":true,"version":"1.0.0","db":"ok","day":"2026-12-09"}
 # "version" = nilai -X internal/console.Version (PKGBUILD: pkgver); build
@@ -148,52 +148,52 @@ kill %1
 ## 4. Struktur direktori data
 
 ```
-~/.local/share/bd-addon/
+~/.local/share/banksal/
 ├── data/
-│   ├── bd-addon.db        # SQLite WAL: keys, usage, settings, events
-│   ├── bd-addon.db-wal
-│   └── bd-addon.db-shm
+│   ├── banksal.db        # SQLite WAL: keys, usage, settings, events
+│   ├── banksal.db-wal
+│   └── banksal.db-shm
 ├── .cache/                # blok media + bitmap (boleh dibuang kapan saja)
 └── .media-secret          # 0600, kunci HMAC signed URL
 ```
 
 Semua path di konfigurasi relatif terhadap **direktori kerja** proses, bukan
 terhadap lokasi binary. Karena unit memakai
-`WorkingDirectory=%h/.local/share/bd-addon`, nilai default
-`BD_DB_PATH=data/bd-addon.db` dan `BD_CACHE_DIR=.cache` otomatis benar.
+`WorkingDirectory=%h/.local/share/banksal`, nilai default
+`BANKSAL_DB_PATH=data/banksal.db` dan `BANKSAL_CACHE_DIR=.cache` otomatis benar.
 
-Cache alternatif di XDG (`BD_CACHE_DIR=/home/<user>/.cache/bd-addon`) juga
+Cache alternatif di XDG (`BANKSAL_CACHE_DIR=/home/<user>/.cache/banksal`) juga
 diizinkan unit, **tapi direktorinya harus dibuat dulu** — `ProtectHome=read-only`
 membuat aplikasi tidak bisa `mkdir` di `$HOME/.cache`:
 
 ```bash
-mkdir -p "$HOME/.cache/bd-addon"
+mkdir -p "$HOME/.cache/banksal"
 ```
 
 ---
 
 ## 5. Berkas env
 
-Unit membaca **`~/.config/bd-addon/env`** (bukan `.env`). Formatnya `KEY=VALUE`,
+Unit membaca **`~/.config/banksal/env`** (bukan `.env`). Formatnya `KEY=VALUE`,
 komentar `#`, tanpa `export`, tanpa ekspansi `$HOME`/`~` — pakai path absolut.
 
 ```bash
-# ~/.config/bd-addon/env
+# ~/.config/banksal/env
 # chmod 600: berkas ini memuat kata sandi operator.
 
 # ── Listener ──────────────────────────────────────────────────────────────
 # :8080 = konsol portal/admin. Di belakang Caddy, biarkan 127.0.0.1 saja.
-PORTAL_ADDR=127.0.0.1:8080
+BANKSAL_PORTAL_ADDR=127.0.0.1:8080
 # :8081 = addon (manifest/search/stream/media). Ini yang diakses BitChord.
 # 0.0.0.0 hanya aman di belakang Tailscale atau Caddy (§8).
-ADDON_ADDR=0.0.0.0:8081
+BANKSAL_ADDON_ADDR=0.0.0.0:8081
 
 # ── Keamanan ──────────────────────────────────────────────────────────────
 # WAJIB. Kata sandi operator tunggal (argon2id saat boot, tidak disimpan).
-BD_ADMIN_PASSWORD=ganti-dengan-kata-sandi-panjang
+BANKSAL_ADMIN_PASSWORD=ganti-dengan-kata-sandi-panjang
 # 0 = cookie sesi pakai Secure. Set 1 HANYA untuk http lokal (dev/LAN polos):
-# dengan https, BD_INSECURE=1 membuat login tidak bisa dipertahankan browser.
-BD_INSECURE=0
+# dengan https, BANKSAL_INSECURE=1 membuat login tidak bisa dipertahankan browser.
+BANKSAL_INSECURE=0
 # Proxy tepercaya, dipisah koma (CIDR atau IP tunggal). Isi HANYA alamat proxy
 # (Caddy/Tailscale di host ini = loopback). Di luar daftar, header
 # CF-Connecting-IP / X-Forwarded-For diabaikan total. Kosong = tidak percaya
@@ -202,10 +202,10 @@ BD_INSECURE=0
 TRUSTED_PROXIES=
 # Kosong = pakai .media-secret di direktori kerja (dibuat 0600 bila tidak ada).
 # Mengisi nilai baru = semua signed URL lama tidak valid.
-BD_MEDIA_SECRET=
+BANKSAL_MEDIA_SECRET=
 # Kosong = skema+Host diambil dari request (X-Forwarded-Proto dihormati).
 # Isi eksplisit di belakang reverse proxy supaya link absolut pasti https.
-BD_PUBLIC_BASE_URL=https://addon.example.com
+BANKSAL_PUBLIC_BASE_URL=https://addon.example.com
 
 # ── BitChord addon ────────────────────────────────────────────────────────
 # off  = manifest tanpa flag auth
@@ -215,8 +215,8 @@ BITCHORD_AUTH_MODE=log
 BITCHORD_HOSTS=addon.example.com
 
 # ── Penyimpanan (default sudah benar bila WorkingDirectory = data) ────────
-BD_DB_PATH=data/bd-addon.db
-BD_CACHE_DIR=.cache
+BANKSAL_DB_PATH=data/banksal.db
+BANKSAL_CACHE_DIR=.cache
 
 # ── Upstream katalog ──────────────────────────────────────────────────────
 CATALOG_BASE=https://tracks.monochrome.st
@@ -245,58 +245,58 @@ LOG_LEVEL=info
 ```
 
 ```bash
-chmod 600 "$HOME/.config/bd-addon/env"
+chmod 600 "$HOME/.config/banksal/env"
 ```
 
 Urutan prioritas konfigurasi: **env proses (termasuk `EnvironmentFile`) >
 `.env` di direktori kerja > default**. Konsekuensinya: jangan menaruh `.env` di
-`~/.local/share/bd-addon` — berkas itu akan terbaca dan bisa membingungkan saat
+`~/.local/share/banksal` — berkas itu akan terbaca dan bisa membingungkan saat
 nilainya berbeda dengan berkas env systemd. Satu sumber kebenaran: berkas env
 systemd.
 
 Untuk menjalankan **manual tanpa systemd**, contoh yang sama boleh disimpan
-sebagai `~/.local/share/bd-addon/.env` (dibaca dari direktori kerja, bukan dari
+sebagai `~/.local/share/banksal/.env` (dibaca dari direktori kerja, bukan dari
 lokasi binary). Pilih salah satu: `.env` untuk uji manual, berkas env systemd
 untuk operasi normal — jangan keduanya sekaligus.
 
-Berkas env yang dibuat `./run.sh start` memakai `BD_INSECURE=1` karena layanan
+Berkas env yang dibuat `./run.sh start` memakai `BANKSAL_INSECURE=1` karena layanan
 diakses lewat `http://` di mesin ini (localhost/LAN). Kalau nanti dipasang di
-belakang HTTPS (Caddy/Tailscale), ubah menjadi `BD_INSECURE=0` lalu
+belakang HTTPS (Caddy/Tailscale), ubah menjadi `BANKSAL_INSECURE=0` lalu
 `./run.sh restart` — dengan `1`, cookie sesi kehilangan flag `Secure`.
 
-Setelah mengubah berkas env: `systemctl --user restart bd-addon` (nilai dibaca
+Setelah mengubah berkas env: `systemctl --user restart banksal` (nilai dibaca
 saat proses start; `daemon-reload` tidak cukup).
 
 ---
 
 ## 6. systemd user unit
 
-Unit ada di repo: `packaging/bd-addon.service`. Isinya ringkas:
+Unit ada di repo: `packaging/banksal.service`. Isinya ringkas:
 
 | Setelan | Nilai | Kenapa |
 |---|---|---|
-| `ExecStart` | `%h/.local/bin/bd-addon` | instalasi manual; paket memakai drop-in (§7) |
-| `WorkingDirectory` | `%h/.local/share/bd-addon` | data tidak di source tree |
-| `EnvironmentFile` | `%h/.config/bd-addon/env` | rahasia di luar repo |
+| `ExecStart` | `%h/.local/bin/banksal` | instalasi manual; paket memakai drop-in (§7) |
+| `WorkingDirectory` | `%h/.local/share/banksal` | data tidak di source tree |
+| `EnvironmentFile` | `%h/.config/banksal/env` | rahasia di luar repo |
 | `Restart` / `RestartSec` | `always` / `2` | crash loop terkendali |
 | `StartLimitIntervalSec` | `0` | tidak pernah menyerah setelah crash berulang |
 | `TimeoutStopSec` | `20` | app drain 15 s (stream aktif diselesaikan) |
 | `ProtectSystem`/`ProtectHome` | `strict` / `read-only` | hanya direktori data yang bisa ditulis |
-| `ReadWritePaths` | `%h/.local/share/bd-addon`, `-%h/.cache/bd-addon` | awalan `-` = opsional |
+| `ReadWritePaths` | `%h/.local/share/banksal`, `-%h/.cache/banksal` | awalan `-` = opsional |
 | `UMask` | `0077` | DB berisi hash key/kata sandi → 0600 |
 | `User=`/`Group=` | **tidak ada** | user unit sudah berjalan sebagai pemiliknya |
 
 Pasang dan jalankan:
 
 ```bash
-install -Dm644 packaging/bd-addon.service "$HOME/.config/systemd/user/bd-addon.service"
+install -Dm644 packaging/banksal.service "$HOME/.config/systemd/user/banksal.service"
 systemctl --user daemon-reload
-systemctl --user enable --now bd-addon
+systemctl --user enable --now banksal
 
-systemctl --user status bd-addon --no-pager
+systemctl --user status banksal --no-pager
 curl -sS http://127.0.0.1:8080/healthz
-journalctl --user -u bd-addon -f         # log JSON realtime
-journalctl --user -u bd-addon -n 100 --no-pager
+journalctl --user -u banksal -f         # log JSON realtime
+journalctl --user -u banksal -n 100 --no-pager
 ```
 
 Cara tercepat tetap `./run.sh start` (§0): perintah itu yang melakukan ketiga
@@ -318,14 +318,14 @@ Catatan yang sudah diverifikasi dan mudah menjebak:
    dengan:
 
    ```console
-   bd-addon.service: Failed to set up mount namespacing: /home/<user>/.local/share/bd-addon: No such file or directory
-   bd-addon.service: Main process exited, code=exited, status=226/NAMESPACE
+   banksal.service: Failed to set up mount namespacing: /home/<user>/.local/share/banksal: No such file or directory
+   banksal.service: Main process exited, code=exited, status=226/NAMESPACE
    ```
 
    Karena itu `mkdir -p` di §3 bukan formalitas.
 2. **`EnvironmentFile` wajib ada.** File yang hilang = unit gagal start. Isi
-   minimalnya `BD_ADMIN_PASSWORD=...`.
-3. `ReadWritePaths=-%h/.cache/bd-addon` boleh tidak ada; pakai `BD_CACHE_DIR`
+   minimalnya `BANKSAL_ADMIN_PASSWORD=...`.
+3. `ReadWritePaths=-%h/.cache/banksal` boleh tidak ada; pakai `BANKSAL_CACHE_DIR`
    default (`.cache` di dalam direktori data) bila malas mengurus dua lokasi.
 4. Perubahan unit: `systemctl --user daemon-reload`, lalu `restart`.
 5. Unit berjalan sebagai user, jadi **port < 1024 tidak bisa** dipakai — di
@@ -335,31 +335,31 @@ Catatan yang sudah diverifikasi dan mudah menjebak:
 
 ## 7. Paket Arch (`PKGBUILD`)
 
-`packaging/PKGBUILD` membangun paket `bd-addon` (`x86_64`/`aarch64`,
+`packaging/PKGBUILD` membangun paket `banksal` (`x86_64`/`aarch64`,
 `depends=()`, `makedepends=('go')`). Sumbernya arsip lokal
-`bd-addon-$pkgver.tar.gz` — **tidak di-commit**, dibuat ulang dari repo:
+`banksal-$pkgver.tar.gz` — **tidak di-commit**, dibuat ulang dari repo:
 
 ```bash
-cd /home/efzyn/Project/bd-addon
+cd /home/efzyn/Project/banksal
 mkdir -p /tmp/pkgbuild-bd
-cp packaging/PKGBUILD packaging/bd-addon.service packaging/10-execstart.conf /tmp/pkgbuild-bd/
+cp packaging/PKGBUILD packaging/banksal.service packaging/10-execstart.conf /tmp/pkgbuild-bd/
 tar --exclude=./.git --exclude=./bin --exclude=./data --exclude=./.cache \
     --exclude=./design --exclude='./*.db' --exclude=./.env --exclude=./.media-secret \
     --exclude='*.pkg.tar.*' \
-    --transform 's,^\.,bd-addon-1.0.0,' -czf /tmp/pkgbuild-bd/bd-addon-1.0.0.tar.gz .
+    --transform 's,^\.,banksal-1.0.0,' -czf /tmp/pkgbuild-bd/banksal-1.0.0.tar.gz .
 
 cd /tmp/pkgbuild-bd
 makepkg -f --nodeps
-bsdtar -tf bd-addon-1.0.0-1-x86_64.pkg.tar.zst
+bsdtar -tf banksal-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
 Isi paket yang diharapkan:
 
 ```
-usr/bin/bd-addon
-usr/lib/systemd/user/bd-addon.service
-usr/lib/systemd/user/bd-addon.service.d/10-execstart.conf
-usr/share/doc/bd-addon/DEPLOY.md
+usr/bin/banksal
+usr/lib/systemd/user/banksal.service
+usr/lib/systemd/user/banksal.service.d/10-execstart.conf
+usr/share/doc/banksal/DEPLOY.md
 ```
 
 `sha256sums=('SKIP')` karena arsip dibuat ulang tiap verifikasi; untuk rilis
@@ -368,25 +368,25 @@ sungguhan ganti dengan `sha256sum` arsip yang diunggah.
 ### Memakai paket
 
 ```bash
-sudo pacman -U bd-addon-1.0.0-1-x86_64.pkg.tar.zst   # (tidak dijalankan di fase ini)
-mkdir -p "$HOME/.local/share/bd-addon/data" "$HOME/.config/bd-addon"
-install -m600 /dev/null "$HOME/.config/bd-addon/env"   # lalu isi (§5)
+sudo pacman -U banksal-1.0.0-1-x86_64.pkg.tar.zst   # (tidak dijalankan di fase ini)
+mkdir -p "$HOME/.local/share/banksal/data" "$HOME/.config/banksal"
+install -m600 /dev/null "$HOME/.config/banksal/env"   # lalu isi (§5)
 systemctl --user daemon-reload
-systemctl --user enable --now bd-addon
+systemctl --user enable --now banksal
 ```
 
 Drop-in `10-execstart.conf` disediakan paket karena unitnya menunjuk
-`%h/.local/bin/bd-addon` (jalur instalasi manual) sementara paket memasang
-binary di `/usr/bin/bd-addon`. Tanpa drop-in itu unit hasil paket akan gagal
+`%h/.local/bin/banksal` (jalur instalasi manual) sementara paket memasang
+binary di `/usr/bin/banksal`. Tanpa drop-in itu unit hasil paket akan gagal
 dengan `203/EXEC`. Data, env, dan secret tetap milik pengguna di `$HOME`.
 
 Kalau ingin memakai binary manual padahal unit berasal dari paket:
 
 ```bash
-mkdir -p "$HOME/.config/systemd/user/bd-addon.service.d"
-printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/bd-addon\n' \
-  > "$HOME/.config/systemd/user/bd-addon.service.d/20-manual.conf"
-systemctl --user daemon-reload && systemctl --user restart bd-addon
+mkdir -p "$HOME/.config/systemd/user/banksal.service.d"
+printf '[Service]\nExecStart=\nExecStart=%%h/.local/bin/banksal\n' \
+  > "$HOME/.config/systemd/user/banksal.service.d/20-manual.conf"
+systemctl --user daemon-reload && systemctl --user restart banksal
 ```
 
 ---
@@ -406,11 +406,11 @@ jadi tidak ada port yang perlu dibuka ke internet.
 Dua pilihan (sintaks `tailscale serve` 1.104):
 
 ```bash
-# A. akses langsung IP tailnet (http di dalam tailnet → BD_INSECURE=1)
+# A. akses langsung IP tailnet (http di dalam tailnet → BANKSAL_INSECURE=1)
 tailscale ip -4                      # mis. 100.101.102.103
 # buka http://100.101.102.103:8080
 
-# B. HTTPS tailnet (disarankan; cookie tetap Secure, BD_INSECURE=0)
+# B. HTTPS tailnet (disarankan; cookie tetap Secure, BANKSAL_INSECURE=0)
 tailscale serve --bg --https=443  http://127.0.0.1:8080   # portal
 tailscale serve --bg --https=8443 http://127.0.0.1:8081   # addon (BitChord)
 tailscale serve status
@@ -454,13 +454,13 @@ bd.example.com {
 }
 ```
 
-Lalu di `~/.config/bd-addon/env`:
+Lalu di `~/.config/banksal/env`:
 
 ```
-PORTAL_ADDR=127.0.0.1:8080
-ADDON_ADDR=127.0.0.1:8081
-BD_INSECURE=0
-BD_PUBLIC_BASE_URL=https://addon.example.com
+BANKSAL_PORTAL_ADDR=127.0.0.1:8080
+BANKSAL_ADDON_ADDR=127.0.0.1:8081
+BANKSAL_INSECURE=0
+BANKSAL_PUBLIC_BASE_URL=https://addon.example.com
 # Caddy berjalan di host yang sama: hanya loopback yang boleh mengirim
 # CF-Connecting-IP / X-Forwarded-For. Kosong = header proxy tidak dipercaya.
 TRUSTED_PROXIES=127.0.0.1/32,::1/128
@@ -481,12 +481,12 @@ menghubungi 8080/8081.
 
 Peringatan:
 
-- **HTTPS wajib** kalau `BD_INSECURE=0`. Cookie `bd_session` memakai `Secure`,
+- **HTTPS wajib** kalau `BANKSAL_INSECURE=0`. Cookie `bd_session` memakai `Secure`,
   jadi login lewat `http://` akan tampak berhasil lalu langsung logout.
-- `BD_INSECURE=1` hanya untuk http lokal/LAN polos. Di belakang HTTPS,
+- `BANKSAL_INSECURE=1` hanya untuk http lokal/LAN polos. Di belakang HTTPS,
   membiarkannya `1` melemahkan cookie tanpa alasan.
 - Caddy meneruskan `X-Forwarded-Proto`, jadi signed URL tetap `https`; mengisi
-  `BD_PUBLIC_BASE_URL` eksplisit menghilangkan ketergantungan itu.
+  `BANKSAL_PUBLIC_BASE_URL` eksplisit menghilangkan ketergantungan itu.
 - Jangan `reverse_proxy` ke `0.0.0.0:` dan jangan buka firewall 8080/8081 ke
   publik. Cukup 443/80 milik Caddy.
 - Kalau Caddy berada di host lain, isi `TRUSTED_PROXIES` dengan alamat host itu
@@ -523,10 +523,10 @@ https://addon.example.com/k3x9m2q7v4t1b8n6d5r0s2ajcz/manifest.json
 ## 10. Operasi harian
 
 ```bash
-systemctl --user restart bd-addon        # setelah ganti binary / env
-systemctl --user status bd-addon
-journalctl --user -u bd-addon -f
-journalctl --user -u bd-addon --since '1 hour ago' | grep '"level":"ERROR"'
+systemctl --user restart banksal        # setelah ganti binary / env
+systemctl --user status banksal
+journalctl --user -u banksal -f
+journalctl --user -u banksal --since '1 hour ago' | grep '"level":"ERROR"'
 
 curl -sS http://127.0.0.1:8080/healthz          # konsol: db + versi
 curl -sS http://127.0.0.1:8081/<key>/healthz    # addon: kuota key itu
@@ -555,25 +555,25 @@ Yang wajib:
 Backup (paling aman: hentikan dulu supaya WAL tidak bergerak):
 
 ```bash
-systemctl --user stop bd-addon
-cd "$HOME/.local/share/bd-addon"
-tar -czf "$HOME/bd-addon-backup-$(date +%F).tar.gz" data .media-secret
+systemctl --user stop banksal
+cd "$HOME/.local/share/banksal"
+tar -czf "$HOME/banksal-backup-$(date +%F).tar.gz" data .media-secret
 stat -c '%a %n' .media-secret          # 600
 
 # tanpa downtime (WAL aman di-copy apa adanya: .db + .db-wal + .db-shm)
-cp -a data .media-secret "$HOME/bd-addon-snapshot-$(date +%F)/"
-systemctl --user start bd-addon
+cp -a data .media-secret "$HOME/banksal-snapshot-$(date +%F)/"
+systemctl --user start banksal
 ```
 
 Restore:
 
 ```bash
-systemctl --user stop bd-addon
-cd "$HOME/.local/share/bd-addon"
+systemctl --user stop banksal
+cd "$HOME/.local/share/banksal"
 mv data data.rusak.$(date +%s)              # simpan yang lama, jangan dihapus
-tar -xzf "$HOME/bd-addon-backup-YYYY-MM-DD.tar.gz"   # mengembalikan data/ + .media-secret
+tar -xzf "$HOME/banksal-backup-YYYY-MM-DD.tar.gz"   # mengembalikan data/ + .media-secret
 chmod 600 .media-secret
-systemctl --user start bd-addon
+systemctl --user start banksal
 curl -sS http://127.0.0.1:8080/healthz
 ```
 
@@ -588,17 +588,17 @@ saat backup, dan signed URL yang dibuat dengan `.media-secret` lama tetap sah.
 # 1. backup dulu (data/)
 # 2. ganti binary
 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$(git describe --tags --always 2>/dev/null || echo dev)" \
-  -o /tmp/bd-addon ./cmd/bd-addon
-systemctl --user stop bd-addon
-install -Dm755 /tmp/bd-addon "$HOME/.local/bin/bd-addon"
-systemctl --user start bd-addon
+  -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$(git describe --tags --always 2>/dev/null || echo dev)" \
+  -o /tmp/banksal ./cmd/banksal
+systemctl --user stop banksal
+install -Dm755 /tmp/banksal "$HOME/.local/bin/banksal"
+systemctl --user start banksal
 # atau via paket:
-# sudo pacman -U bd-addon-<versi>-1-x86_64.pkg.tar.zst && systemctl --user restart bd-addon
+# sudo pacman -U banksal-<versi>-1-x86_64.pkg.tar.zst && systemctl --user restart banksal
 
 # 3. verifikasi
 curl -sS http://127.0.0.1:8080/healthz          # "ok":true + versi baru
-journalctl --user -u bd-addon -n 30 --no-pager   # cari "store siap" & "schema_version"
+journalctl --user -u banksal -n 30 --no-pager   # cari "store siap" & "schema_version"
 ```
 
 Migrasi skema berjalan otomatis saat boot lewat `PRAGMA user_version`
@@ -620,8 +620,8 @@ already in use`:
 
 ```bash
 ss -lntp | grep -E ':808[01]'
-systemctl --user status bd-addon --no-pager | head -5
-# ganti PORTAL_ADDR/ADDON_ADDR di ~/.config/bd-addon/env, lalu restart
+systemctl --user status banksal --no-pager | head -5
+# ganti BANKSAL_PORTAL_ADDR/BANKSAL_ADDON_ADDR di ~/.config/banksal/env, lalu restart
 ```
 
 Pastikan tidak ada instance kedua (mis. binary lama yang masih jalan manual
@@ -630,7 +630,7 @@ atau unit sistem lain).
 **`database is locked`** — SQLite WAL dengan `busy_timeout=5000` sudah menangani
 kontensi normal. Kalau muncul terus:
 
-- dua proses memakai DB yang sama (cek `pgrep -af bd-addon`);
+- dua proses memakai DB yang sama (cek `pgrep -af banksal`);
 - direktori DB di filesystem jaringan/NFS (jangan);
 - backup menyalin `data/` saat proses hidup tanpa ikut `-wal`/`-shm` →
   salin ketiganya atau stop dulu.
@@ -667,17 +667,17 @@ memori), tetapi sekaligus menghapus semua sesi; tidak perlu kalau hanya salah
 ketik.
 
 **Login "berhasil" tapi langsung terlempar ke `/masuk`** — cookie `Secure` di
-atas `http://`. Set `BD_INSECURE=1` untuk http lokal, atau akses lewat https.
+atas `http://`. Set `BANKSAL_INSECURE=1` untuk http lokal, atau akses lewat https.
 
-**Unit gagal `status=226/NAMESPACE`** — `~/.local/share/bd-addon` belum ada
+**Unit gagal `status=226/NAMESPACE`** — `~/.local/share/banksal` belum ada
 (§6 catatan 1).
 
 **`status=203/EXEC`** — `ExecStart` menunjuk binary yang tidak ada: paket
-memasang `/usr/bin/bd-addon`, unit manual menunjuk `%h/.local/bin/bd-addon`.
+memasang `/usr/bin/banksal`, unit manual menunjuk `%h/.local/bin/banksal`.
 Lihat §7 untuk drop-in.
 
 **`status=1/FAILURE` + log `config tidak valid`** — env kurang/ salah;
-`BD_ADMIN_PASSWORD` wajib tidak kosong.
+`BANKSAL_ADMIN_PASSWORD` wajib tidak kosong.
 
 **Unit restart terus-menerus** — perilaku yang diharapkan setelah crash adalah
 dicoba ulang terus (`Restart=always`, `RestartSec=2`, `StartLimitIntervalSec=0`),
@@ -685,12 +685,12 @@ jadi restart berulang berarti penyebabnya persisten:
 
 ```bash
 ./run.sh doctor                                  # port, env, izin, versi
-journalctl --user -u bd-addon -n 50 --no-pager   # cari "berhenti karena error"
-systemctl --user show -p NRestarts --value bd-addon
+journalctl --user -u banksal -n 50 --no-pager   # cari "berhenti karena error"
+systemctl --user show -p NRestarts --value banksal
 ```
 
 Penyebab paling sering: port 8080/8081 dipakai proses lain, atau
-`BD_ADMIN_PASSWORD` kosong di berkas env (lihat §5).
+`BANKSAL_ADMIN_PASSWORD` kosong di berkas env (lihat §5).
 
 **`./run.sh` bilang healthz belum 200 padahal unit aktif** — tunggu beberapa
 detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
@@ -700,12 +700,12 @@ detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
 
 ## 14. Checklist go-live
 
-- [ ] `BD_ADMIN_PASSWORD` diisi dan berkas env `chmod 600`.
-- [ ] `BD_INSECURE=0` bila diakses lewat https.
-- [ ] `PORTAL_ADDR`/`ADDON_ADDR` hanya `127.0.0.1` (Caddy) atau di belakang
+- [ ] `BANKSAL_ADMIN_PASSWORD` diisi dan berkas env `chmod 600`.
+- [ ] `BANKSAL_INSECURE=0` bila diakses lewat https.
+- [ ] `BANKSAL_PORTAL_ADDR`/`BANKSAL_ADDON_ADDR` hanya `127.0.0.1` (Caddy) atau di belakang
       Tailscale; tidak ada port terbuka ke publik.
-- [ ] `~/.local/share/bd-addon/data` ada, `data/` + `.media-secret` masuk backup.
-- [ ] `systemctl --user enable --now bd-addon` + `loginctl enable-linger`.
+- [ ] `~/.local/share/banksal/data` ada, `data/` + `.media-secret` masuk backup.
+- [ ] `systemctl --user enable --now banksal` + `loginctl enable-linger`.
 - [ ] `curl /healthz` → `{"ok":true,...}`.
 - [ ] Key diterbitkan, `manifest.json` 200, URL ditempel ke BitChord.
-- [ ] `journalctl --user -u bd-addon -f` dipantau saat pemakaian pertama.
+- [ ] `journalctl --user -u banksal -f` dipantau saat pemakaian pertama.

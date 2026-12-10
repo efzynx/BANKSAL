@@ -3,7 +3,7 @@ package addon
 import (
 	"net/http"
 
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // healthDoc adalah bentuk /<key>/healthz (§6.3).

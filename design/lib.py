@@ -1,4 +1,4 @@
-"""BD Addon — design tokens, node helpers and atoms (FigCraft, Liquid Glass dark)."""
+"""BANKSAL — design tokens, node helpers and atoms (FigCraft, Liquid Glass dark)."""
 import json, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -467,7 +467,7 @@ def brand_mark(size=36, icon_size=18, label_style="title_lg"):
                          "sizingH": "fixed", "sizingV": "fixed", "fill": ACCENT,
                          "cornerRadius": 8, "effects": accent_glow()},
           [ICON("graphic_eq", icon_size, WHITE, filled=True)]),
-        T("BD Addon", label_style, INK),
+        T("BANKSAL", label_style, INK),
     ], sizing_h="hug")
 
 
@@ -571,7 +571,7 @@ def page_footer(desktop=True):
         divider("Footer Rule"),
         H("Footer Row", {"mainAlign": "spaceBetween", "crossAlign": "center",
                          "padding": pad, "gap": 8},
-          [T("BD Addon · BitChord Desktop Console", "label_sm", INK_SOFT),
+          [T("BANKSAL · BitChord Desktop Console", "label_sm", INK_SOFT),
            T("Uptime API 99.98%", "label_sm", INK_SOFT)]),
     ])
 

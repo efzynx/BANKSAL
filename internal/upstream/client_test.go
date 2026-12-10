@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/config"
 )
 
 // fakeMode adalah perilaku yang bisa disetel pada katalog palsu.
@@ -247,7 +247,7 @@ func testConfig(base string, fallbacks ...string) *config.Config {
 	return &config.Config{
 		CatalogBase:       base,
 		UpstreamFallbacks: fallbacks,
-		UpstreamUserAgent: "bd-addon-test",
+		UpstreamUserAgent: "banksal-test",
 	}
 }
 
