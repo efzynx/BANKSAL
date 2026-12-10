@@ -22,13 +22,26 @@
 </section>
 {{else}}
 
-<nav class="row gap-8" aria-label="Lokasi folder" style="flex-wrap:wrap;margin-bottom:16px">
+<nav class="row gap-8" aria-label="Lokasi folder" style="flex-wrap:wrap;margin-bottom:12px">
   <a class="t-label-sm accent-ink" href="/admin/storage">{{icon "cloud" 14}} {{.Storage.Bucket}}</a>
   {{range .Storage.Segments}}
   <span class="t-label-sm muted">/</span>
   <a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">{{.Name}}</a>
   {{end}}
 </nav>
+
+<nav class="row gap-8" aria-label="Filter status katalog" style="flex-wrap:wrap;margin-bottom:16px">
+  <a class="btn btn--sm {{if not .Storage.Status}}btn--primary{{else}}btn--secondary{{end}}"
+     href="/admin/storage?prefix={{.Storage.Prefix}}">Semua</a>
+  <a class="btn btn--sm {{if eq .Storage.Status "belum"}}btn--primary{{else}}btn--secondary{{end}}"
+     href="/admin/storage?prefix={{.Storage.Prefix}}&status=belum">Belum terindeks ({{.Storage.CountBelum}})</a>
+  <a class="btn btn--sm {{if eq .Storage.Status "sudah"}}btn--primary{{else}}btn--secondary{{end}}"
+     href="/admin/storage?prefix={{.Storage.Prefix}}&status=sudah">Sudah terindeks ({{.Storage.CountSudah}})</a>
+</nav>
+
+{{if .Storage.Truncated}}
+<p class="t-label-sm muted" style="margin-bottom:12px">Filter dan tombol massal bekerja per halaman. Halaman ini memuat sebagian objek dari prefix ini.</p>
+{{end}}
 
 <section class="card card--flush" aria-labelledby="storage-title">
   <div class="card__head">
@@ -40,60 +53,67 @@
   </div>
 
   {{if or .Storage.Folders .Storage.Objects}}
-  <table class="keys-table">
-    <caption>Isi {{.Storage.Prefix}}{{if not .Storage.Prefix}}bucket{{end}}</caption>
-    <thead>
-      <tr>
-        <th scope="col">Nama</th>
-        <th scope="col">Ukuran</th>
-        <th scope="col">Diubah</th>
-        <th scope="col">Katalog</th>
-        <th scope="col">Aksi</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .Storage.Folders}}
-      <tr>
-        <td><a class="cell-name accent-ink" href="/admin/storage?prefix={{.Path}}">{{icon "folder" 15}} {{.Name}}</a></td>
-        <td><span class="t-body-md muted">—</span></td>
-        <td><span class="t-body-md muted">—</span></td>
-        <td><span class="t-label-sm muted">folder</span></td>
-        <td><a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">Buka</a></td>
-      </tr>
-      {{end}}
-      {{range .Storage.Objects}}
-      <tr>
-        <td><span class="cell-name">{{.Name}}</span></td>
-        <td><span class="t-body-md nowrap">{{.Size}}</span></td>
-        <td><span class="t-body-md nowrap">{{.Modified}}</span></td>
-        <td>
-          {{if .TrackID}}{{template "badge" (badgeSmall "Terindeks" "success")}}
-          {{else}}{{template "badge" (badgeSmall "Belum" "neutral")}}{{end}}
-        </td>
-        <td>
-          <div class="row gap-8">
+  <form method="post" action="/admin/storage/indeks">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="prefix" value="{{.Storage.Prefix}}">
+    <input type="hidden" name="status" value="{{.Storage.Status}}">
+
+    <table class="keys-table">
+      <caption>Isi {{.Storage.Prefix}}{{if not .Storage.Prefix}}bucket{{end}}</caption>
+      <thead>
+        <tr>
+          <th scope="col" style="width:36px">
+            <input type="checkbox" data-check-all aria-label="Pilih semua objek di halaman ini">
+          </th>
+          <th scope="col">Nama</th>
+          <th scope="col">Ukuran</th>
+          <th scope="col">Diubah</th>
+          <th scope="col">Katalog</th>
+          <th scope="col">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Storage.Folders}}
+        <tr>
+          <td></td>
+          <td><a class="cell-name accent-ink" href="/admin/storage?prefix={{.Path}}">{{icon "folder" 15}} {{.Name}}</a></td>
+          <td><span class="t-body-md muted">—</span></td>
+          <td><span class="t-body-md muted">—</span></td>
+          <td><span class="t-label-sm muted">folder</span></td>
+          <td><a class="t-label-sm accent-ink" href="/admin/storage?prefix={{.Path}}">Buka</a></td>
+        </tr>
+        {{end}}
+        {{range .Storage.Objects}}
+        <tr>
+          <td><input type="checkbox" name="key" value="{{.Key}}" aria-label="Pilih {{.Name}}"></td>
+          <td><span class="cell-name">{{.Name}}</span></td>
+          <td><span class="t-body-md nowrap">{{.Size}}</span></td>
+          <td><span class="t-body-md nowrap">{{.Modified}}</span></td>
+          <td>
+            {{if .TrackID}}{{template "badge" (badgeSmall "Terindeks" "success")}}
+            {{else}}{{template "badge" (badgeSmall "Belum" "neutral")}}{{end}}
+          </td>
+          <td>
             {{if .DownloadURL}}<a class="t-label-sm accent-ink" href="{{.DownloadURL}}" target="_blank" rel="noopener">Unduh</a>{{end}}
-            {{if not .TrackID}}
-            <form method="post" action="/admin/storage/indeks">
-              <input type="hidden" name="csrf" value="{{$.CSRF}}">
-              <input type="hidden" name="prefix" value="{{$.Storage.Prefix}}">
-              <input type="hidden" name="key" value="{{.Key}}">
-              <button type="submit" class="t-label-sm accent-ink" style="background:none;border:0;padding:0;cursor:pointer">Indeks</button>
-            </form>
-            {{end}}
-          </div>
-        </td>
-      </tr>
-      {{end}}
-    </tbody>
-  </table>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+
+    <div class="card__foot row gap-12" style="flex-wrap:wrap;align-items:center">
+      <button type="submit" class="btn btn--primary btn--sm">{{icon "check" 15}}<span>Indeks terpilih</span></button>
+      <button type="submit" class="btn btn--secondary btn--sm" name="mode" value="belum">Indeks semua yang belum</button>
+      <span class="t-label-sm muted">Maksimal {{.Storage.BulkLimit}} objek per sekali proses; setiap berkas diunduh sekali untuk hash.</span>
+    </div>
+  </form>
   {{else}}
-  {{template "empty" (emptyState "Folder kosong" "Tidak ada objek di bawah prefix ini. Unggah lewat dashboard Cloudflare, lalu kembali dan tekan Indeks." "folder_open")}}
+  {{template "empty" (emptyState "Tidak ada objek" "Tidak ada objek yang cocok di bawah prefix/filter ini. Unggah lewat dashboard Cloudflare, lalu kembali dan tekan Indeks." "folder_open")}}
   {{end}}
 
   {{if .Storage.Next}}
   <div class="card__foot">
-    <a class="btn btn--secondary btn--sm" href="/admin/storage?prefix={{.Storage.Prefix}}&after={{.Storage.Next}}">Halaman berikutnya</a>
+    <a class="btn btn--secondary btn--sm" href="/admin/storage?prefix={{.Storage.Prefix}}{{if .Storage.Status}}&status={{.Storage.Status}}{{end}}&after={{.Storage.Next}}">Halaman berikutnya</a>
   </div>
   {{end}}
 </section>
