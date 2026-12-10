@@ -281,8 +281,7 @@ Unit ada di repo: `packaging/banksal.service`. Isinya ringkas:
 | `Restart` / `RestartSec` | `always` / `2` | crash loop terkendali |
 | `StartLimitIntervalSec` | `0` | tidak pernah menyerah setelah crash berulang |
 | `TimeoutStopSec` | `20` | app drain 15 s (stream aktif diselesaikan) |
-| `ProtectSystem`/`ProtectHome` | `strict` / `read-only` | hanya direktori data yang bisa ditulis |
-| `ReadWritePaths` | `%h/.local/share/banksal`, `-%h/.cache/banksal` | awalan `-` = opsional |
+| `NoNewPrivileges` dkk. | aktif | hanya opsi prctl/seccomp — aman untuk user unit |
 | `UMask` | `0077` | DB berisi hash key/kata sandi → 0600 |
 | `User=`/`Group=` | **tidak ada** | user unit sudah berjalan sebagai pemiliknya |
 
@@ -330,6 +329,30 @@ Catatan yang sudah diverifikasi dan mudah menjebak:
 4. Perubahan unit: `systemctl --user daemon-reload`, lalu `restart`.
 5. Unit berjalan sebagai user, jadi **port < 1024 tidak bisa** dipakai — di
    belakang Caddy ini tidak masalah.
+6. **Jangan menambah `ProtectSystem=`, `ProtectHome=`, `PrivateTmp=`, atau
+   `ProtectKernel*=` pada user unit di host yang melarang unprivileged user
+   namespace** (Ubuntu 24.04+ dengan AppArmor, sebagian image container/WSL).
+   systemd lalu gagal menurunkan capability bounding set **sebelum exec** dan
+   unit berulang mati dengan:
+
+   ```console
+   banksal.service: Failed to drop capabilities: Operation not permitted
+   banksal.service: Main process exited, code=exited, status=218/CAPABILITIES
+   ```
+
+   Itu bukan bug aplikasi: `ExecStart` belum pernah dijalankan. Unit di repo
+   sengaja hanya memakai hardening berbasis prctl/seccomp. Kalau host Anda
+   memang mendukung user namespace, tambahkan lewat drop-in terpisah:
+
+   ```bash
+   systemctl --user edit banksal
+   # [Service]
+   # PrivateTmp=true
+   # ProtectSystem=strict
+   # ProtectHome=read-only
+   # ReadWritePaths=%h/.local/share/banksal
+   # ReadWritePaths=-%h/.cache/banksal
+   ```
 
 ---
 
