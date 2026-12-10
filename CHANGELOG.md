@@ -92,6 +92,26 @@ perilakunya sampai operator memilih `local`.
   ulang menjadi `%2520`; signature menandatangani `%20`, dan versi yang salah
   membuat R2 menjawab 403 tanpa penjelasan.
 
+### Akun operator (skema v4)
+
+Fondasi multi-user: migrasi v3→v4 aditif (tabel `keys`, `usage`, `settings`,
+`events`, `tracks` tidak disentuh) yang menambah tabel `users` dan kolom
+nullable `keys.user_id`.
+
+- `users`: `username` unik `COLLATE NOCASE`, `password_hash` argon2id PHC dari
+  `internal/auth`, `role` (`owner`/`member`), `disabled_at`, `last_login_at`.
+- `keys.user_id` NULL untuk baris lama: key lama tetap berfungsi, tapi tidak
+  punya pemilik.
+- Saat boot, bila tabel `users` masih kosong, akun `owner` (display "Owner")
+  dibuat dari `BANKSAL_ADMIN_PASSWORD` — ini yang menjaga instalasi lama tetap
+  bisa masuk setelah portal publik dimatikan. Env hanya dipakai sekali: user
+  yang sudah ada tidak pernah ditimpa, dan password kosong saat tabel masih
+  kosong menggagalkan boot dengan pesan yang menyebut env-nya.
+- API `internal/store`: `CreateUser`, `UserByName`, `UserByID`, `ListUsers`,
+  `SetUserPassword`, `DisableUser`, `TouchUserLogin`, `CountUsers`,
+  `KeysByUser`; `CreateOpts.UserID` menautkan key baru ke akun.
+- Login per user, rute `/saya`, dan panel pengguna belum ada di perubahan ini.
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai

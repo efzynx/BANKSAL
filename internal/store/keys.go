@@ -81,6 +81,8 @@ type Key struct {
 	DailyTracks  *int
 	Slots        *int
 	IPHash       *string
+	// UserID adalah pemilik key (NULL untuk key lama tanpa akun).
+	UserID *int64
 }
 
 // StatusOf mengembalikan status turunan pada waktu now (unix detik).
@@ -155,6 +157,8 @@ type CreateOpts struct {
 	DailyMB     *int
 	DailyTracks *int
 	Slots       *int
+	// UserID menautkan key baru ke akun pemiliknya (nil = key tanpa pemilik).
+	UserID *int64
 }
 
 // ListOpts adalah filter daftar key untuk tabel admin.
@@ -255,10 +259,11 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	note := truncateNote(opts.Note)
 
 	res, err := db.Exec(
-		`INSERT INTO keys (hash, hint, password_hash, note, created_at, expires_at, unlimited, daily_mb, daily_tracks, slots)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO keys (hash, hint, password_hash, note, created_at, expires_at, unlimited, daily_mb, daily_tracks, slots, user_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		HashKey(plain), hint, passwordHash, note, now, expires, boolInt(opts.Unlimited),
 		nullableInt(opts.DailyMB), nullableInt(opts.DailyTracks), nullableInt(opts.Slots),
+		opts.UserID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: simpan key: %w", err)
@@ -655,7 +660,7 @@ func RevokeWithPassword(db *sql.DB, plain, password string) error {
 }
 
 // keyColumns adalah daftar kolom yang selalu discan ke Key, berurutan.
-const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash`
+const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash, user_id`
 
 // scanner adalah *sql.Row atau *sql.Rows.
 type scanner interface {
@@ -674,11 +679,12 @@ func scanKey(s scanner) (*Key, error) {
 		dailyTracks sql.NullInt64
 		slots       sql.NullInt64
 		ipHash      sql.NullString
+		userID      sql.NullInt64
 	)
 	if err := s.Scan(
 		&k.ID, &k.Hash, &k.Hint, &password, &note,
 		&k.CreatedAt, &k.ExpiresAt, &revoked, &unlimited,
-		&dailyMB, &dailyTracks, &slots, &ipHash,
+		&dailyMB, &dailyTracks, &slots, &ipHash, &userID,
 	); err != nil {
 		return nil, err
 	}
@@ -709,6 +715,10 @@ func scanKey(s scanner) (*Key, error) {
 	if ipHash.Valid {
 		v := ipHash.String
 		k.IPHash = &v
+	}
+	if userID.Valid {
+		v := userID.Int64
+		k.UserID = &v
 	}
 	return &k, nil
 }

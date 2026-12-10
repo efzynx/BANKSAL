@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -143,6 +143,29 @@ CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
   INSERT INTO tracks_fts(rowid, title, artist, album, album_artist)
   VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
 END;
+`,
+	// → versi 4: akun operator (docs/ARCHITECTURE.md §5, §6).
+	//
+	// Aditif: tabel baru + satu kolom nullable di `keys` untuk baris lama.
+	// `username` memakai COLLATE NOCASE supaya `owner` dan `Owner` adalah akun
+	// yang sama — login tidak peka huruf besar/kecil, dan UNIQUE menolak
+	// pendaftaran duplikat yang hanya beda kapitalisasi.
+	// `user_id` NULL berarti key lama tanpa pemilik: tetap berfungsi (deploy
+	// lama tidak mati) tapi tidak tampil di panel member.
+	`
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role          TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  disabled_at   INTEGER,
+  last_login_at INTEGER
+);
+
+ALTER TABLE keys ADD COLUMN user_id INTEGER REFERENCES users(id);
+CREATE INDEX IF NOT EXISTS keys_user ON keys(user_id);
 `,
 }
 

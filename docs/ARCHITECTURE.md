@@ -227,6 +227,32 @@ CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
 `ip_hash` = `sha256(ip_salt + "|" + ip)[:32]`; `ip_salt` acak per instalasi,
 disimpan di `settings` (`ip_salt`) dan dibuat saat pertama dipakai.
 
+### 5.1 Akun operator (SchemaVersion 4)
+
+Portal publik dihapus, jadi tiap orang punya akun. Migrasi v3→v4 aditif:
+
+```sql
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL,
+  password_hash TEXT NOT NULL,          -- argon2id PHC (internal/auth)
+  role          TEXT NOT NULL,          -- 'owner' | 'member'
+  created_at    INTEGER NOT NULL,
+  disabled_at   INTEGER,                -- NULL = aktif
+  last_login_at INTEGER
+);
+
+ALTER TABLE keys ADD COLUMN user_id INTEGER REFERENCES users(id);
+CREATE INDEX keys_user ON keys(user_id);
+```
+
+`COLLATE NOCASE` membuat login dan keunikan username tidak peka kapitalisasi.
+`keys.user_id` nullable: baris lama tetap `NULL`, key-nya tetap berfungsi (deploy
+lama tidak mati) tetapi tidak tampil di panel member (§6.3). Akun owner pertama
+dibuat saat boot dari `BANKSAL_ADMIN_PASSWORD` **hanya bila tabel `users`
+kosong**; sesudah itu env tidak pernah menimpa user yang ada.
+
 ---
 
 ## 6. Permukaan HTTP

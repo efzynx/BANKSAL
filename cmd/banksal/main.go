@@ -181,6 +181,17 @@ func run() (err error) {
 	}
 	logger.Info("store siap", "db_path", cfg.DBPath, "schema_version", store.SchemaVersion)
 
+	// Transisi satu-kata-sandi → akun: saat tabel users masih kosong, akun
+	// owner dibuat dari BANKSAL_ADMIN_PASSWORD supaya instalasi lama tetap bisa
+	// masuk. Sesudah itu env tidak pernah menimpa user yang sudah ada.
+	createdOwner, err := bootstrapOwner(db, cfg.AdminPassword)
+	if err != nil {
+		return err
+	}
+	if createdOwner {
+		logger.Info("akun owner awal dibuat dari BANKSAL_ADMIN_PASSWORD", "username", "owner")
+	}
+
 	// Retensi audit: tabel events sekarang punya pembaca di Ringkasan, tapi
 	// tetap tidak boleh tumbuh selamanya (audit §4.5).
 	if n, err := store.PruneEvents(db, time.Now().Add(-eventRetention).Unix()); err != nil {
