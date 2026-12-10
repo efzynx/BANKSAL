@@ -36,7 +36,7 @@
 </html>{{end}}
 
 {{define "brand"}}
-<a class="brand" href="/" aria-label="BANKSAL, ke beranda">
+<a class="brand" href="{{if .Owner}}/admin{{else}}/saya{{end}}" aria-label="BANKSAL, ke beranda">
   <span class="brand__mark">{{iconFilled "graphic_eq" true 18}}</span>
   <span class="brand__name">BANKSAL</span>
 </a>
@@ -46,19 +46,24 @@
 <header class="header wrap">
   {{template "brand" .}}
   <nav class="nav" aria-label="Navigasi utama">
-    <a class="nav__item" href="/"{{if eq .Nav "portal"}} aria-current="page"{{end}}>
-      {{iconFilled "home" (eq .Nav "portal") 15}}<span>Beranda</span>
+    {{if .User}}
+    <a class="nav__item" href="/saya"{{if eq .Nav "saya"}} aria-current="page"{{end}}>
+      {{iconFilled "graphic_eq" (eq .Nav "saya") 15}}<span>Saya</span>
     </a>
+    {{end}}
+    {{if .Owner}}
     <a class="nav__item" href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>
       {{iconFilled "admin_panel_settings" (eq .Nav "admin") 15}}<span>Admin Panel</span>
     </a>
+    {{end}}
   </nav>
   <div class="header__right">
     {{template "env_pill" .}}
-    {{if .Admin}}
-    <a class="pill pill--icon" href="/masuk">
-      {{icon "logout" 13}}<span>Keluar</span>
-    </a>
+    {{if .User}}
+    <form class="header__logout" method="post" action="/keluar">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="pill pill--icon">{{icon "logout" 13}}<span>Keluar</span></button>
+    </form>
     {{end}}
   </div>
 </header>
@@ -73,7 +78,7 @@
 
 {{define "header_mobile"}}
 <header class="header header--mobile wrap">
-  <a class="brand" href="/" aria-label="BANKSAL, ke beranda">
+  <a class="brand" href="{{if .Owner}}/admin{{else}}/saya{{end}}" aria-label="BANKSAL, ke beranda">
     <span class="brand__mark">{{iconFilled "graphic_eq" true 16}}</span>
     <span class="brand__name">BANKSAL</span>
   </a>
@@ -82,8 +87,11 @@
       <span class="pill__dot pill__dot--sm"{{if not .Healthy}} style="background:var(--error)"{{end}}></span>
       <span>API v{{.Version}}</span>
     </span>
-    {{if .Admin}}
-    <a class="pill pill--icon" href="/masuk" aria-label="Keluar">{{icon "logout" 13}}</a>
+    {{if .User}}
+    <form class="header__logout" method="post" action="/keluar">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="pill pill--icon" aria-label="Keluar">{{icon "logout" 13}}</button>
+    </form>
     {{end}}
   </div>
 </header>
@@ -91,12 +99,16 @@
 
 {{define "dock"}}
 <nav class="dock" aria-label="Navigasi bawah">
-  <a class="dock__item" href="/"{{if eq .Nav "portal"}} aria-current="page"{{end}}>
-    {{iconFilled "home" (eq .Nav "portal") 15}}<span>Beranda</span>
+  {{if .User}}
+  <a class="dock__item" href="/saya"{{if eq .Nav "saya"}} aria-current="page"{{end}}>
+    {{iconFilled "graphic_eq" (eq .Nav "saya") 15}}<span>Saya</span>
   </a>
+  {{end}}
+  {{if .Owner}}
   <a class="dock__item" href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>
     {{iconFilled "admin_panel_settings" (eq .Nav "admin") 15}}<span>Admin</span>
   </a>
+  {{end}}
 </nav>
 {{end}}
 
@@ -118,8 +130,22 @@
   <a class="subnav__item" href="/admin/key"{{if eq .Active "keys"}} aria-current="page"{{end}}>
     {{iconFilled "vpn_key" (eq .Active "keys") 15}}<span>API Key</span>
   </a>
+  <a class="subnav__item" href="/admin/pengguna"{{if eq .Active "pengguna"}} aria-current="page"{{end}}>
+    {{iconFilled "verified_user" (eq .Active "pengguna") 15}}<span>Pengguna</span>
+  </a>
   <a class="subnav__item" href="/admin/pengaturan"{{if eq .Active "pengaturan"}} aria-current="page"{{end}}>
     {{iconFilled "shield_lock" (eq .Active "pengaturan") 15}}<span>Pengaturan</span>
+  </a>
+</nav>
+{{end}}
+
+{{define "subnav_member"}}
+<nav class="subnav" aria-label="Menu akun">
+  <a class="subnav__item" href="/saya"{{if eq .Active "saya"}} aria-current="page"{{end}}>
+    {{iconFilled "monitoring" (eq .Active "saya") 15}}<span>Ringkasan</span>
+  </a>
+  <a class="subnav__item" href="/saya/key"{{if eq .Active "saya_key"}} aria-current="page"{{end}}>
+    {{iconFilled "vpn_key" (eq .Active "saya_key") 15}}<span>API Key</span>
   </a>
 </nav>
 {{end}}

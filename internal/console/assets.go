@@ -16,12 +16,14 @@ import (
 // Satu set template dibuat per halaman supaya setiap file boleh mendefinisikan
 // blok "page" tanpa saling menimpa.
 var pages = []string{
-	"portal",
 	"masuk",
+	"saya",
+	"saya_key",
 	"admin_ringkasan",
 	"admin_keys",
 	"admin_pengaturan",
 	"admin_key_edit",
+	"admin_pengguna",
 }
 
 // loadPages mem-parse layout + partials + satu file halaman menjadi set
@@ -32,7 +34,6 @@ func loadPages() map[string]*template.Template {
 	for _, name := range pages {
 		t, err := template.New("layout").Funcs(funcMap()).ParseFS(web.FS,
 			web.Templates+"/layout.html",
-			web.Templates+"/cek_result.html",
 			web.Templates+"/credentials.html",
 			web.Templates+"/partials/*.html",
 			web.Templates+"/"+name+".html",
@@ -49,7 +50,6 @@ func loadPages() map[string]*template.Template {
 func loadPartials() *template.Template {
 	t, err := template.New("partials").Funcs(funcMap()).ParseFS(web.FS,
 		web.Templates+"/partials/*.html",
-		web.Templates+"/cek_result.html",
 		web.Templates+"/credentials.html",
 	)
 	if err != nil {

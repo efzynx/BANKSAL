@@ -1,0 +1,89 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">API Key Saya</h1>
+    <p class="t-body-lg muted">Key di halaman ini hanya milik akun {{.Member.User.Username}}.</p>
+  </div>
+</div>
+
+{{template "subnav_member" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+{{with .Member.Issued}}{{template "credentials" .}}{{end}}
+
+<section class="card card--roomy" aria-labelledby="buat-key-title">
+  <div class="card__head">
+    <div class="card__title-group">
+      <span class="icon-tile">{{icon "add" 18}}</span>
+      <div class="card__text">
+        <h2 class="t-title-lg" id="buat-key-title">Buat API Key</h2>
+        <p class="t-body-md muted">Key langsung terikat ke akun ini dan tampil sekali setelah terbit.</p>
+      </div>
+    </div>
+  </div>
+  <form class="stack gap-16" method="post" action="/saya/key">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label class="field__label" for="key-nama">Nama Addon</label>
+      <input class="input" id="key-nama" name="nama" type="text" placeholder="Contoh: BitChord di laptop" autocomplete="off" maxlength="40" required>
+    </div>
+    <p class="t-label-sm muted">Masa berlaku {{.Member.Limits.Days}} hari, mengikuti setelan admin.</p>
+    <div class="row gap-8">
+      <button type="submit" class="btn btn--primary">{{icon "check" 15}}<span>Terbitkan Key</span></button>
+    </div>
+  </form>
+</section>
+
+<section class="card card--flush" aria-labelledby="daftar-key-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="daftar-key-title">Daftar key</h2>
+      <p class="t-body-md muted">{{rp .Member.ActiveCount}} aktif dari {{rp .Member.KeyCount}} key.</p>
+    </div>
+  </div>
+
+  {{if .Member.Keys}}
+  <table class="keys-table">
+    <caption>Key milik {{.Member.User.Display}}</caption>
+    <thead>
+      <tr>
+        <th scope="col">Nama Addon</th>
+        <th scope="col">API Key</th>
+        <th scope="col">Status</th>
+        <th scope="col">Kedaluwarsa</th>
+        <th scope="col">Aksi</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Member.Keys}}
+      <tr>
+        <td><span class="cell-name">{{.Name}}</span></td>
+        <td><span class="cell-key">{{.Masked}}</span></td>
+        <td>{{template "badge" (badge .Status .Tone)}}</td>
+        <td><span class="t-body-md">{{.ExpiresLabel}}</span></td>
+        <td>
+          {{if .Revoked}}
+          <span class="t-label-sm muted">Sudah dicabut</span>
+          {{else}}
+          {{/* Konfirmasi tanpa JavaScript: <details> membuka tombol kirim. */}}
+          <details class="revoke">
+            <summary class="btn btn--secondary btn--sm">Cabut</summary>
+            <form method="post" action="/saya/key/cabut" class="stack gap-8">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="id" value="{{.ID}}">
+              <p class="t-label-sm muted">Addon yang memakai key ini langsung berhenti.</p>
+              <button type="submit" class="btn btn--destructive btn--sm">{{icon "delete_forever" 15}}<span>Ya, cabut {{.Name}}</span></button>
+            </form>
+          </details>
+          {{end}}
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  {{template "empty" (emptyState "Belum ada key" "Buat key di form atas untuk memasang addon di BitChord." "inbox")}}
+  {{end}}
+</section>
+{{end}}

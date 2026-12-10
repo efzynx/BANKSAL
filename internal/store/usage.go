@@ -76,6 +76,28 @@ func UsageIPToday(db *sql.DB, day, ipHash string) (bytes, tracks int64, err erro
 	return bytes, tracks, nil
 }
 
+// UsageTodayForUser menjumlahkan pemakaian hari ini untuk seluruh key milik
+// satu akun (dipakai ringkasan /saya). Key lama tanpa user_id tidak ikut
+// dihitung: baris itu bukan milik siapa pun di panel member (§6.1).
+func UsageTodayForUser(db *sql.DB, userID int64, day string) (bytes, tracks int64, err error) {
+	if db == nil {
+		return 0, 0, errors.New("store: UsageTodayForUser: db nil")
+	}
+	d, err := checkDay(day)
+	if err != nil {
+		return 0, 0, err
+	}
+	row := db.QueryRow(
+		`SELECT COALESCE(SUM(u.bytes), 0), COALESCE(SUM(u.tracks), 0)
+		   FROM usage u JOIN keys k ON k.id = u.key_id
+		  WHERE k.user_id = ? AND u.day = ?`, userID, d,
+	)
+	if err := row.Scan(&bytes, &tracks); err != nil {
+		return 0, 0, fmt.Errorf("store: baca usage user #%d %s: %w", userID, d, err)
+	}
+	return bytes, tracks, nil
+}
+
 // AddUsage menambah byte/track satu key pada satu hari (UPSERT). Dipakai
 // flusher limits untuk menulis delta, jadi nilainya selalu penambahan.
 func AddUsage(db *sql.DB, keyID int64, day string, bytes, tracks int64) error {

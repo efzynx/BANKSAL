@@ -26,6 +26,10 @@ import (
 
 const testAdminPassword = "rahasia-operator"
 
+// testOwnerUsername adalah username akun owner yang dibuat harness, meniru
+// bootstrap di cmd/banksal.
+const testOwnerUsername = "owner"
+
 // ---- harness -------------------------------------------------------------
 
 // fakeClock memungkinkan test memajukan waktu (jeda login 15 menit) tanpa
@@ -105,6 +109,18 @@ func newHarnessWith(t *testing.T, tweak func(*config.Config)) *harness {
 	settings, err := store.LoadSettings(db, cfg)
 	if err != nil {
 		t.Fatalf("LoadSettings: %v", err)
+	}
+
+	// Akun owner awal, sama seperti cmd/banksal saat boot: BANKSAL_ADMIN_PASSWORD
+	// hanya dipakai sekali untuk membuat user `owner` ketika tabel users kosong.
+	// Konsol sendiri tidak lagi memegang kata sandi itu.
+	if _, err := store.CreateUser(db, store.CreateUserInput{
+		Username:    testOwnerUsername,
+		DisplayName: "Owner",
+		Password:    testAdminPassword,
+		Role:        store.RoleOwner,
+	}); err != nil {
+		t.Fatalf("bootstrap owner: %v", err)
 	}
 
 	lim := limits.New(db, cfg, settings)
@@ -225,17 +241,121 @@ func (h *harness) csrf() string {
 	return m[1]
 }
 
-// login membuat sesi operator dan mengembalikan token CSRF-nya.
+// login membuat sesi owner dan mengembalikan token CSRF-nya.
 func (h *harness) login() string {
 	h.t.Helper()
-	resp, body := h.postAnon("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	return h.loginAs(testOwnerUsername, testAdminPassword)
+}
+
+// loginAs masuk sebagai satu akun lalu mengembalikan token CSRF sesinya.
+// Kegagalan menghentikan test: hampir semua test lain bergantung pada sesi ini.
+func (h *harness) loginAs(username, password string) string {
+	h.t.Helper()
+	resp, body := h.postAnon("/masuk", url.Values{"username": {username}, "password": {password}}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
-		h.t.Fatalf("login = %d (%s), mau 303", resp.StatusCode, firstLine(body))
+		h.t.Fatalf("login %s = %d (%s), mau 303", username, resp.StatusCode, firstLine(body))
 	}
-	if loc := resp.Header.Get("Location"); loc != "/admin" {
-		h.t.Fatalf("login redirect = %q, mau /admin", loc)
+	return h.csrfAt("/saya")
+}
+
+// csrfAt mengambil token CSRF sesi dari halaman mana pun yang memuat form
+// (halaman member memakai token sesi yang sama dengan halaman admin).
+func (h *harness) csrfAt(path string) string {
+	h.t.Helper()
+	_, body := h.get(path)
+	m := csrfPattern.FindStringSubmatch(body)
+	if len(m) != 2 {
+		h.t.Fatalf("token CSRF tidak ditemukan di %s", path)
 	}
-	return h.csrf()
+	return m[1]
+}
+
+// newMember membuat akun member langsung lewat store (bukan lewat HTTP) dan
+// mengembalikan id-nya. Dipakai test yang butuh akun kedua.
+func (h *harness) newMember(username, password string) int64 {
+	h.t.Helper()
+	u, err := store.CreateUser(h.db, store.CreateUserInput{
+		Username:    username,
+		DisplayName: username,
+		Password:    password,
+		Role:        store.RoleMember,
+	})
+	if err != nil {
+		h.t.Fatalf("buat member %s: %v", username, err)
+	}
+	return u.ID
+}
+
+// newClient membuat klien HTTP kedua dengan cookie jar sendiri. Dipakai test
+// yang butuh dua sesi hidup bersamaan (mis. owner menonaktifkan akun yang
+// sedang login di browser lain).
+func newClient(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	return &http.Client{
+		Jar: jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// getWith / postWith / anonCSRFWith adalah versi harness.do untuk klien lain.
+func getWith(t *testing.T, h *harness, c *http.Client, path string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, h.srv.URL+path, nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET %s: %v", path, err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp
+}
+
+func postWith(t *testing.T, h *harness, c *http.Client, path string, form url.Values) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, h.srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("NewRequest POST %s: %v", path, err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp
+}
+
+// anonCSRFWith mengambil token CSRF anonim lewat klien tertentu.
+func anonCSRFWith(t *testing.T, h *harness, c *http.Client, path string) string {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, h.srv.URL+path, nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET %s: %v", path, err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("baca body %s: %v", path, err)
+	}
+	m := csrfPattern.FindStringSubmatch(string(raw))
+	if len(m) != 2 {
+		t.Fatalf("token CSRF tidak ditemukan di GET %s", path)
+	}
+	return m[1]
 }
 
 // keysOf membaca seluruh baris keys sebagai potret sederhana.
@@ -304,9 +424,9 @@ func plainKeyIn(t *testing.T, body string) string {
 func TestLoginLockout(t *testing.T) {
 	h := newHarness(t)
 
-	// Empat kegagalan pertama: pesan 09b dengan sisa percobaan menurun.
+	// Empat kegagalan pertama: pesan seragam dengan sisa percobaan menurun.
 	for want := 4; want >= 1; want-- {
-		resp, body := h.postAnon("/masuk", url.Values{"password": {"salah"}}, nil)
+		resp, body := h.postAnon("/masuk", url.Values{"username": {testOwnerUsername}, "password": {"salah"}}, nil)
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("kegagalan ke-%d = %d, mau 401", 5-want, resp.StatusCode)
 		}
@@ -317,7 +437,7 @@ func TestLoginLockout(t *testing.T) {
 	}
 
 	// Kegagalan kelima memulai jeda.
-	resp, body := h.postAnon("/masuk", url.Values{"password": {"salah"}}, nil)
+	resp, body := h.postAnon("/masuk", url.Values{"username": {testOwnerUsername}, "password": {"salah"}}, nil)
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("kegagalan ke-5 = %d, mau 429", resp.StatusCode)
 	}
@@ -326,7 +446,7 @@ func TestLoginLockout(t *testing.T) {
 	}
 
 	// Percobaan ke-6 dengan kata sandi BENAR tetap ditolak selama jeda.
-	resp, body = h.postAnon("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	resp, body = h.postAnon("/masuk", url.Values{"username": {testOwnerUsername}, "password": {testAdminPassword}}, nil)
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("percobaan ke-6 = %d, mau 429 (jeda)", resp.StatusCode)
 	}
@@ -339,9 +459,9 @@ func TestLoginLockout(t *testing.T) {
 		}
 	}
 
-	// Setelah 15 menit, kata sandi benar diterima lagi.
+	// Setelah 15 menit, kredensial benar diterima lagi.
 	h.clock.Advance(16 * time.Minute)
-	resp, body = h.postAnon("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	resp, body = h.postAnon("/masuk", url.Values{"username": {testOwnerUsername}, "password": {testAdminPassword}}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("setelah jeda = %d (%s), mau 303", resp.StatusCode, firstLine(body))
 	}
@@ -432,68 +552,53 @@ func TestAdminPOSTRequiresCSRF(t *testing.T) {
 
 // ---- CSRF form publik (double-submit) ------------------------------------
 
-// TestPublicPOSTRequiresAnonCSRF menjamin celah lama tertutup: POST portal
-// tanpa token (atau dengan token yang tidak cocok dengan cookie) ditolak 403
-// dan tidak ada key yang terbit.
-func TestPublicPOSTRequiresAnonCSRF(t *testing.T) {
+// ---- portal publik dihapus ----------------------------------------------
+
+// TestNoPublicPortal mengunci keputusan §6.2: rute portal publik TIDAK ADA di
+// mux. Bukan 403 dan bukan halaman kosong — benar-benar 404, karena rute-nya
+// sudah dihapus, dan tidak ada key yang lahir dari jalur itu.
+func TestNoPublicPortal(t *testing.T) {
 	h := newHarness(t)
-	token := h.anonCSRF("/")
+	token := h.anonCSRF("/masuk")
 
 	cases := []struct {
-		name     string
-		form     url.Values
-		nocookie bool
+		name string
+		path string
+		form url.Values
 	}{
-		{name: "csrf kosong", form: url.Values{"csrf": {""}, "nama": {"Celah"}, "password": {"rahasia123"}}},
-		{name: "tanpa field csrf", form: url.Values{"nama": {"Celah"}, "password": {"rahasia123"}}},
-		{name: "token salah", form: url.Values{"csrf": {token[:len(token)-2] + "aa"}, "nama": {"Celah"}, "password": {"rahasia123"}}},
-		{name: "curl tanpa cookie", form: url.Values{"csrf": {token}, "nama": {"Celah"}, "password": {"rahasia123"}}, nocookie: true},
+		{"POST /", "/", url.Values{"csrf": {token}, "nama": {"Portal Lama"}, "password": {"rahasia123"}}},
+		{"POST /buat", "/buat", url.Values{"csrf": {token}, "nama": {"Portal Lama"}, "password": {"rahasia123"}}},
+		{"POST /cek", "/cek", url.Values{"csrf": {token}, "key": {"bd_live_tidakada"}}},
+		{"POST /hapus", "/hapus", url.Values{"csrf": {token}, "key": {"bd_live_tidakada"}, "password": {"rahasia123"}}},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var resp *http.Response
-			var body string
-			if tc.nocookie {
-				// Klien tanpa cookie jar: token dari HTML tidak punya pasangan
-				// cookie — persis curl/script yang dulu bisa menerbitkan key.
-				raw, err := http.PostForm(h.srv.URL+"/", tc.form)
-				if err != nil {
-					t.Fatalf("PostForm: %v", err)
-				}
-				defer raw.Body.Close()
-				b, _ := io.ReadAll(raw.Body)
-				resp, body = raw, string(b)
-			} else {
-				resp, body = h.post("/", tc.form, nil)
+			resp, body := h.post(tc.path, tc.form, nil)
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("%s = %d (%s), mau 404", tc.name, resp.StatusCode, firstLine(body))
 			}
-			if resp.StatusCode != http.StatusForbidden {
-				t.Fatalf("code = %d (%s), mau 403", resp.StatusCode, firstLine(body))
-			}
-			if !strings.Contains(body, "Akses ditolak") {
-				t.Fatalf("halaman 403 tidak memuat copy 'Akses ditolak': %s", firstLine(body))
-			}
-			if n := h.keyCount(); n != 0 {
-				t.Fatalf("keys = %d, mau 0 (tidak ada key yang boleh terbit)", n)
+			if !strings.Contains(body, "Halaman tidak ditemukan") {
+				t.Fatalf("%s bukan halaman 404: %s", tc.name, firstLine(body))
 			}
 		})
 	}
 
-	// Origin asing tetap ditolak sebelum pemeriksaan token.
-	t.Run("origin asing", func(t *testing.T) {
-		resp, _ := h.post("/", url.Values{"csrf": {token}, "nama": {"Asing"}, "password": {"rahasia123"}},
-			map[string]string{"Origin": "https://evil.test"})
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("code = %d, mau 403", resp.StatusCode)
-		}
-		if h.keyCount() != 0 {
-			t.Fatal("key terbit dari origin asing")
-		}
-	})
+	if n := h.keyCount(); n != 0 {
+		t.Fatalf("keys = %d, mau 0: portal publik tidak boleh menerbitkan key", n)
+	}
+
+	// GET / tetap hidup sebagai halaman login (bukan 404).
+	resp, body := h.get("/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, mau 200 (halaman masuk)", resp.StatusCode)
+	}
+	if !strings.Contains(body, `action="/masuk"`) {
+		t.Fatal("GET / bukan halaman login: form /masuk tidak ada")
+	}
 }
 
-// TestPublicFormSetsAnonCSRFCookie memeriksa halaman berform publik: cookie
-// bd_csrf dikirim GET, dan <input name="csrf"> berisi nilai yang sama.
+// TestPublicFormSetsAnonCSRFCookie memeriksa halaman login: cookie bd_csrf
+// dikirim GET, dan <input name="csrf"> berisi nilai yang sama.
 func TestPublicFormSetsAnonCSRFCookie(t *testing.T) {
 	for _, path := range []string{"/", "/masuk"} {
 		t.Run(path, func(t *testing.T) {
@@ -558,17 +663,17 @@ func TestPublicFormSetsAnonCSRFCookie(t *testing.T) {
 	})
 }
 
-// TestPortalFormTanpaJavaScript menjalankan alur form apa adanya: token dari
-// HTML + cookie dari GET, tanpa bantuan skrip. Key harus terbit dan kredensial
-// tampil sekali.
-func TestPortalFormTanpaJavaScript(t *testing.T) {
+// TestMemberFormTanpaJavaScript menjalankan alur form member apa adanya: token
+// dari HTML + cookie sesi, tanpa bantuan skrip. Key harus terbit, terikat ke
+// akun pemiliknya, dan kredensial tampil sekali.
+func TestMemberFormTanpaJavaScript(t *testing.T) {
 	h := newHarness(t)
-	token := h.anonCSRF("/")
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
-	resp, body := h.post("/", url.Values{
-		"csrf":     {token},
-		"nama":     {"Tanpa JS"},
-		"password": {"rahasia123"},
+	resp, body := h.post("/saya/key", url.Values{
+		"csrf": {csrf},
+		"nama": {"Tanpa JS"},
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d (%s), mau 200", resp.StatusCode, firstLine(body))
@@ -577,60 +682,95 @@ func TestPortalFormTanpaJavaScript(t *testing.T) {
 		t.Fatal("panel kredensial tidak dirender")
 	}
 	plain := plainKeyIn(t, body)
-	if _, err := store.FindByKey(h.db, plain); err != nil {
+	key, err := store.FindByKey(h.db, plain)
+	if err != nil {
 		t.Fatalf("key tidak tersimpan: %v", err)
 	}
+	if key.UserID == nil {
+		t.Fatal("key member harus punya user_id")
+	}
+	u, err := store.UserByName(h.db, "bunda")
+	if err != nil {
+		t.Fatalf("UserByName: %v", err)
+	}
+	if *key.UserID != u.ID {
+		t.Fatalf("user_id key = %d, mau %d (pemiliknya sendiri)", *key.UserID, u.ID)
+	}
 
-	// Cookie tidak dirotasi oleh POST: token di HTML hasil masih sama.
+	// Token sesi tidak dirotasi oleh POST: token di HTML hasil masih sama.
 	m := csrfPattern.FindStringSubmatch(body)
 	if len(m) != 2 {
 		t.Fatal("respons POST tidak memuat input csrf")
 	}
-	if m[1] != token {
-		t.Fatalf("token berubah setelah POST: %q → %q", token, m[1])
+	if m[1] != csrf {
+		t.Fatalf("token berubah setelah POST: %q → %q", csrf, m[1])
 	}
 }
 
-// TestPortalTetapJalanSaatOperatorLogin mengunci keputusan: halaman portal
-// selalu memakai token anonim, jadi operator yang login di browser yang sama
-// tetap bisa memakai form publik (POST-nya divalidasi terhadap cookie bd_csrf,
-// bukan token sesi yang tidak akan cocok).
-func TestPortalTetapJalanSaatOperatorLogin(t *testing.T) {
+// TestMemberPanelIsolasi memastikan panel member hanya memuat key miliknya
+// sendiri, dan key lama tanpa user_id tidak pernah muncul di sana (§6.1).
+func TestMemberPanelIsolasi(t *testing.T) {
+	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+
+	// Key tanpa pemilik (deploy lama) dan key milik owner.
+	if _, err := store.CreateKey(h.db, store.CreateOpts{Note: "key lama tanpa user"}); err != nil {
+		t.Fatalf("CreateKey tanpa user: %v", err)
+	}
+	ownerCSRF := h.login()
+	if resp, body := h.post("/admin/key", url.Values{"csrf": {ownerCSRF}, "nama": {"milik owner"}}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner buat key = %d (%s)", resp.StatusCode, firstLine(body))
+	}
+	// Keluar dulu supaya sesi owner tidak menutupi sesi member di jar yang sama.
+	h.post("/keluar", url.Values{"csrf": {ownerCSRF}}, nil)
+
+	h.loginAs("bunda", "rahasia-bunda")
+	resp, body := h.get("/saya")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /saya = %d", resp.StatusCode)
+	}
+	if strings.Contains(body, "milik owner") {
+		t.Fatal("panel member memuat key milik user lain")
+	}
+	if strings.Contains(body, "key lama tanpa user") {
+		t.Fatal("panel member memuat key lama tanpa user_id")
+	}
+
+	csrf := h.csrfAt("/saya")
+	if resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"punya bunda"}}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("bunda buat key = %d (%s)", resp.StatusCode, firstLine(body))
+	}
+	_, body = h.get("/saya/key")
+	if !strings.Contains(body, "punya bunda") {
+		t.Fatal("key milik bunda tidak tampil di panelnya")
+	}
+	if strings.Contains(body, "milik owner") || strings.Contains(body, "key lama tanpa user") {
+		t.Fatal("panel member menampilkan key yang bukan miliknya")
+	}
+}
+
+// TestLoginGETRedirectsWhenLoggedIn: sesi aktif yang membuka / atau /masuk
+// diarahkan ke beranda perannya, bukan diakhiri diam-diam.
+func TestLoginGETRedirectsWhenLoggedIn(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-
-	_, page := h.get("/")
-	m := csrfPattern.FindStringSubmatch(page)
-	if len(m) != 2 {
-		t.Fatal("portal tanpa input csrf setelah login")
-	}
-	resp, body := h.post("/", url.Values{
-		"csrf": {m[1]}, "nama": {"Portal Saat Login"}, "password": {"rahasia123"},
-	}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("buat = %d (%s), mau 200", resp.StatusCode, firstLine(body))
-	}
-	if _, err := store.FindByKey(h.db, plainKeyIn(t, body)); err != nil {
-		t.Fatalf("key tidak tersimpan: %v", err)
-	}
-
-	// Halaman admin tetap memakai token sesi (bukan token anonim).
-	_, admin := h.get("/admin/pengaturan")
-	am := csrfPattern.FindStringSubmatch(admin)
-	if len(am) != 2 {
-		t.Fatal("halaman admin tanpa input csrf")
-	}
-	if am[1] == m[1] {
-		t.Fatal("halaman admin harus memakai token sesi, bukan token anonim portal")
+	for _, path := range []string{"/", "/masuk"} {
+		resp, _ := h.get(path)
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("GET %s dengan sesi = %d, mau 303", path, resp.StatusCode)
+		}
+		if loc := resp.Header.Get("Location"); loc != "/admin" {
+			t.Fatalf("redirect %s = %q, mau /admin", path, loc)
+		}
 	}
 }
 
 // TestLoginPOSTRequiresAnonCSRF memeriksa /masuk: tanpa token 403, dengan
-// token 303 ke /admin dan cookie sesi terbit.
+// token 303 ke beranda peran dan cookie sesi terbit.
 func TestLoginPOSTRequiresAnonCSRF(t *testing.T) {
 	h := newHarness(t)
 
-	resp, body := h.post("/masuk", url.Values{"password": {testAdminPassword}}, nil)
+	resp, body := h.post("/masuk", url.Values{"username": {testOwnerUsername}, "password": {testAdminPassword}}, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("tanpa token = %d (%s), mau 403", resp.StatusCode, firstLine(body))
 	}
@@ -641,12 +781,14 @@ func TestLoginPOSTRequiresAnonCSRF(t *testing.T) {
 	}
 
 	token := h.anonCSRF("/masuk")
-	resp, body = h.post("/masuk", url.Values{"csrf": {token}, "password": {testAdminPassword}}, nil)
+	resp, body = h.post("/masuk", url.Values{
+		"csrf": {token}, "username": {testOwnerUsername}, "password": {testAdminPassword},
+	}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("dengan token = %d (%s), mau 303", resp.StatusCode, firstLine(body))
 	}
 	if loc := resp.Header.Get("Location"); loc != "/admin" {
-		t.Fatalf("Location = %q, mau /admin", loc)
+		t.Fatalf("Location owner = %q, mau /admin", loc)
 	}
 	var session bool
 	for _, c := range h.web.Jar.Cookies(mustURL(t, h.srv.URL)) {
@@ -663,34 +805,33 @@ func TestLoginPOSTRequiresAnonCSRF(t *testing.T) {
 // cocok ditolak (DNS rebinding), dan tetap lolos saat Host cocok.
 func TestPublicPOSTRejectsForeignHost(t *testing.T) {
 	h := newHarnessWith(t, func(c *config.Config) { c.PublicBaseURL = "https://portal.contoh" })
-	token := h.anonCSRF("/")
+	token := h.anonCSRF("/masuk")
 
-	resp, body := h.post("/", url.Values{"csrf": {token}, "nama": {"Rebinding"}, "password": {"rahasia123"}}, nil)
+	form := url.Values{"csrf": {token}, "username": {testOwnerUsername}, "password": {testAdminPassword}}
+	resp, body := h.post("/masuk", form, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("host asing = %d (%s), mau 403", resp.StatusCode, firstLine(body))
-	}
-	if h.keyCount() != 0 {
-		t.Fatal("key terbit lewat host yang tidak cocok BANKSAL_PUBLIC_BASE_URL")
 	}
 
 	// Host cocok: base disetel ke alamat httptest, POST dengan token yang sah
 	// harus lolos (perilaku normal tidak rusak oleh pemeriksaan Host).
 	h.cfg.PublicBaseURL = h.srv.URL
-	resp, body = h.post("/", url.Values{"csrf": {token}, "nama": {"Host Cocok"}, "password": {"rahasia123"}}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("host cocok = %d (%s), mau 200", resp.StatusCode, firstLine(body))
-	}
-	if h.keyCount() != 1 {
-		t.Fatalf("keys = %d, mau 1", h.keyCount())
+	resp, body = h.post("/masuk", form, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("host cocok = %d (%s), mau 303", resp.StatusCode, firstLine(body))
 	}
 }
 
-// ---- portal --------------------------------------------------------------
+// ---- panel member --------------------------------------------------------
 
-func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
+// TestMemberCreateStoresHash: key member tersimpan sebagai sha256 + hint, tidak
+// menyalin kata sandi, dan terikat ke akun pembuatnya.
+func TestMemberCreateStoresHash(t *testing.T) {
 	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
-	resp, body := h.postAnon("/", url.Values{"nama": {"Portal Key"}, "password": {"rahasia123"}}, nil)
+	resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"Key Bunda"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d (%s), mau 200 (kredensial sekali tampil)", resp.StatusCode, firstLine(body))
 	}
@@ -701,9 +842,6 @@ func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
 	if !strings.Contains(body, `data-copy="`+plain+`"`) {
 		t.Fatal("tombol salin tidak memuat key")
 	}
-	if strings.Contains(body, "rahasia123") {
-		t.Fatal("password tidak boleh dipantulkan ke halaman")
-	}
 
 	row, err := store.FindByKey(h.db, plain)
 	if err != nil {
@@ -713,36 +851,33 @@ func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
 	if want := hex.EncodeToString(sum[:]); row.Hash != want {
 		t.Fatalf("hash di DB = %s, mau %s", row.Hash, want)
 	}
-	if row.PasswordHash == nil || !strings.HasPrefix(*row.PasswordHash, "$argon2id$") {
-		t.Fatalf("password_hash bukan argon2id: %v", row.PasswordHash)
-	}
-	if row.Note != "Portal Key" {
+	if row.Note != "Key Bunda" {
 		t.Fatalf("note = %q", row.Note)
 	}
 	if row.IPHash != nil {
-		t.Fatalf("ip_hash = %v, mau NULL: key portal tidak diikat ke IP pembuat (audit §3.6)", *row.IPHash)
+		t.Fatalf("ip_hash = %v, mau NULL: key diikat ke akun, bukan ke IP", *row.IPHash)
 	}
 	if row.ExpiresAt-row.CreatedAt != 30*store.DaySeconds {
 		t.Fatalf("masa berlaku = %d detik, mau 30 hari", row.ExpiresAt-row.CreatedAt)
 	}
 
-	t.Run("password terlalu pendek", func(t *testing.T) {
+	t.Run("nama kosong", func(t *testing.T) {
 		before := h.keyCount()
-		resp, body := h.postAnon("/", url.Values{"nama": {"Pendek"}, "password": {"pendek"}}, nil)
+		resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"  "}}, nil)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("code = %d, mau 400", resp.StatusCode)
 		}
-		if !strings.Contains(body, "Password Key minimal 8 karakter.") {
+		if !strings.Contains(body, "Nama addon wajib diisi.") {
 			t.Fatal("copy kesalahan tidak muncul")
 		}
 		if h.keyCount() != before {
-			t.Fatal("key tidak boleh terbit saat password terlalu pendek")
+			t.Fatal("key tidak boleh terbit tanpa nama")
 		}
 	})
 
 	t.Run("nama terlalu panjang", func(t *testing.T) {
 		before := h.keyCount()
-		resp, _ := h.postAnon("/", url.Values{"nama": {strings.Repeat("a", 41)}, "password": {"rahasia123"}}, nil)
+		resp, _ := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {strings.Repeat("a", 41)}}, nil)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("code = %d, mau 400", resp.StatusCode)
 		}
@@ -752,48 +887,18 @@ func TestPortalCreateStoresHashAndArgon2(t *testing.T) {
 	})
 }
 
-func TestPortalCheckStates(t *testing.T) {
+// TestMemberRevokeOwnKey: member mencabut key miliknya sendiri lewat sesi,
+// tanpa perlu Password Key.
+func TestMemberRevokeOwnKey(t *testing.T) {
 	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
-	// Tidak ada key → state "tidak valid" dengan copy States.
-	_, body := h.postAnon("/cek", url.Values{"key": {"bd_live_tidakada"}}, nil)
-	if !strings.Contains(body, "Key tidak ditemukan") {
-		t.Fatal("state tidak valid tidak dirender")
-	}
-
-	resp, created := h.postAnon("/", url.Values{"nama": {"Cek Key"}, "password": {"rahasia123"}}, nil)
+	resp, created := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"Cabut Sendiri"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d", resp.StatusCode)
 	}
 	plain := plainKeyIn(t, created)
-
-	_, body = h.postAnon("/cek", url.Values{"key": {plain}}, nil)
-	if !strings.Contains(body, "Berlaku sampai") {
-		t.Fatal("state valid tidak dirender")
-	}
-	if !strings.Contains(body, "Track hari ini (IP Anda)") {
-		t.Fatal("meter track IP tidak dirender")
-	}
-
-	// Cabut lalu cek lagi: tidak valid (dicabut tidak dibedakan).
-	if err := store.RevokeWithPassword(h.db, plain, "rahasia123"); err != nil {
-		t.Fatalf("RevokeWithPassword: %v", err)
-	}
-	_, body = h.postAnon("/cek", url.Values{"key": {plain}}, nil)
-	if !strings.Contains(body, "Key tidak ditemukan") {
-		t.Fatal("key dicabut harus tampil sebagai tidak valid")
-	}
-}
-
-func TestPortalRevoke(t *testing.T) {
-	h := newHarness(t)
-
-	resp, created := h.postAnon("/", url.Values{"nama": {"Cabut Portal"}, "password": {"rahasia123"}}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("buat = %d", resp.StatusCode)
-	}
-	plain := plainKeyIn(t, created)
-
 	row, err := store.FindByKey(h.db, plain)
 	if err != nil {
 		t.Fatalf("FindByKey: %v", err)
@@ -802,33 +907,12 @@ func TestPortalRevoke(t *testing.T) {
 		t.Fatalf("manifest key aktif = %d, mau 200", h.addonStatus(plain))
 	}
 
-	// Password salah: pesan gagal, revoked_at tetap NULL.
-	resp, _ = h.postAnon("/", url.Values{"key": {plain}, "password": {"salah-banget"}}, nil)
+	resp, _ = h.post("/saya/key/cabut", url.Values{"csrf": {csrf}, "id": {itoa(row.ID)}}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("cabut salah = %d, mau 303", resp.StatusCode)
+		t.Fatalf("cabut = %d, mau 303", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/?flash=cabut-gagal" {
-		t.Fatalf("Location = %q, mau /?flash=cabut-gagal", loc)
-	}
-	still, err := store.FindByKey(h.db, plain)
-	if err != nil {
-		t.Fatalf("FindByKey setelah gagal: %v", err)
-	}
-	if still.RevokedAt != nil {
-		t.Fatal("revoked_at harus tetap NULL setelah password salah")
-	}
-	_, page := h.get("/?flash=cabut-gagal")
-	if !strings.Contains(page, "Key tidak bisa dicabut") {
-		t.Fatal("alert 'Key tidak bisa dicabut' tidak dirender")
-	}
-
-	// Password benar: dicabut, addon 404.
-	resp, _ = h.postAnon("/", url.Values{"key": {plain}, "password": {"rahasia123"}}, nil)
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("cabut benar = %d, mau 303", resp.StatusCode)
-	}
-	if loc := resp.Header.Get("Location"); loc != "/?flash=cabut" {
-		t.Fatalf("Location = %q, mau /?flash=cabut", loc)
+	if loc := resp.Header.Get("Location"); loc != "/saya/key?flash=cabut" {
+		t.Fatalf("Location = %q, mau /saya/key?flash=cabut", loc)
 	}
 	revoked, err := store.FindByKey(h.db, plain)
 	if err != nil {
@@ -840,17 +924,20 @@ func TestPortalRevoke(t *testing.T) {
 	if got := h.addonStatus(plain); got != http.StatusNotFound {
 		t.Fatalf("manifest key dicabut = %d, mau 404", got)
 	}
-	_ = row
 }
 
-func TestPortalCreateRateLimit(t *testing.T) {
+// TestMemberCreateRateLimit: batas buat_key_per_jam kini berlaku per akun pada
+// panel member (dulu per IP di portal publik).
+func TestMemberCreateRateLimit(t *testing.T) {
 	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
 	codes := make([]int, 0, 6)
 	for i := 0; i < 6; i++ {
-		resp, body := h.postAnon("/", url.Values{
-			"nama":     {"Banjir " + string(rune('A'+i))},
-			"password": {"rahasia123"},
+		resp, body := h.post("/saya/key", url.Values{
+			"csrf": {csrf},
+			"nama": {"Banjir " + string(rune('A'+i))},
 		}, nil)
 		codes = append(codes, resp.StatusCode)
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -873,6 +960,14 @@ func TestPortalCreateRateLimit(t *testing.T) {
 	}
 	if h.keyCount() != 5 {
 		t.Fatalf("key di DB = %d, mau 5", h.keyCount())
+	}
+
+	// Jatah dihitung per akun: member lain masih punya jatah penuh.
+	h.post("/keluar", url.Values{"csrf": {csrf}}, nil)
+	h.newMember("bunda2", "rahasia-bunda")
+	csrf2 := h.loginAs("bunda2", "rahasia-bunda")
+	if resp, body := h.post("/saya/key", url.Values{"csrf": {csrf2}, "nama": {"Punya Bunda2"}}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("member kedua = %d (%s), mau 200 (jatah terpisah)", resp.StatusCode, firstLine(body))
 	}
 }
 
@@ -1284,13 +1379,17 @@ func TestSettingsValidation(t *testing.T) {
 	if !strings.Contains(page, "Pengaturan disimpan. Berlaku untuk request berikutnya.") {
 		t.Fatal("alert tersimpan tidak dirender")
 	}
-	_, portal := h.get("/")
-	if !strings.Contains(portal, "7 hari") {
-		t.Fatal("portal tidak memakai durasi baru")
+	// Masa berlaku baru juga berlaku di panel member: form /saya/key menyebut
+	// durasi yang sama, dan key yang terbit benar-benar 7 hari.
+	h.post("/keluar", url.Values{"csrf": {csrf}}, nil)
+	h.newMember("bunda", "rahasia-bunda")
+	memberCSRF := h.loginAs("bunda", "rahasia-bunda")
+	_, panel := h.get("/saya/key")
+	if !strings.Contains(panel, "7 hari") {
+		t.Fatal("panel member tidak memakai durasi baru")
 	}
 
-	// Key portal berikutnya benar-benar memakai 7 hari.
-	resp, body := h.postAnon("/", url.Values{"nama": {"Tujuh Hari"}, "password": {"rahasia123"}}, nil)
+	resp, body := h.post("/saya/key", url.Values{"csrf": {memberCSRF}, "nama": {"Tujuh Hari"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d", resp.StatusCode)
 	}
@@ -1315,8 +1414,10 @@ func cloneValues(v url.Values) url.Values {
 
 func TestAPIStatus(t *testing.T) {
 	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
-	resp, created := h.postAnon("/", url.Values{"nama": {"Status Key"}, "password": {"rahasia123"}}, nil)
+	resp, created := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"Status Key"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d", resp.StatusCode)
 	}
@@ -1412,14 +1513,17 @@ func TestAPIStatusRateLimited(t *testing.T) {
 	}
 }
 
-// TestCreateRateLimitCountsValidAttemptsOnly membuktikan audit §3.5: percobaan
-// yang gagal validasi tidak memakan jatah buat key. Lima password pendek harus
-// 400 semua, lalu satu POST sah harus menerbitkan key (bukan 429).
+// TestCreateRateLimitCountsValidAttemptsOnly membuktikan audit §3.5 tetap
+// berlaku di panel member: percobaan yang gagal validasi tidak memakan jatah
+// buat key. Lima POST tanpa nama harus 400 semua, lalu satu POST sah harus
+// menerbitkan key (bukan 429).
 func TestCreateRateLimitCountsValidAttemptsOnly(t *testing.T) {
 	h := newHarness(t) // KEY_CREATE_PER_HOUR seed = 5
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
 	for i := 1; i <= 5; i++ {
-		resp, body := h.postAnon("/buat", url.Values{"nama": {"Salah Ketik"}, "password": {"pendek"}}, nil)
+		resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {""}}, nil)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("percobaan tidak sah ke-%d = %d (%s), mau 400", i, resp.StatusCode, firstLine(body))
 		}
@@ -1428,7 +1532,7 @@ func TestCreateRateLimitCountsValidAttemptsOnly(t *testing.T) {
 		t.Fatalf("key terbit dari input tidak sah: %d baris", n)
 	}
 
-	resp, body := h.postAnon("/buat", url.Values{"nama": {"Sah"}, "password": {"rahasia123"}}, nil)
+	resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"Sah"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST sah setelah 5 kegagalan = %d (%s), mau 200 (jatah tidak boleh termakan validasi)",
 			resp.StatusCode, firstLine(body))
@@ -1476,12 +1580,14 @@ func TestUnknownPathsAre404(t *testing.T) {
 }
 
 // TestPortalKeyWorksFromAnyIP membuktikan keputusan audit §3.6 di sisi addon:
-// key portal baru (tanpa ip_hash) sah dari dua alamat berbeda, sedangkan baris
-// lama yang punya ip_hash tetap 404 dari alamat lain.
+// key baru buatan member (tanpa ip_hash) sah dari dua alamat berbeda, sedangkan
+// baris lama yang punya ip_hash tetap 404 dari alamat lain.
 func TestPortalKeyWorksFromAnyIP(t *testing.T) {
 	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
 
-	resp, body := h.postAnon("/", url.Values{"nama": {"Multi IP"}, "password": {"rahasia123"}}, nil)
+	resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"Multi IP"}}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("buat = %d (%s), mau 200", resp.StatusCode, firstLine(body))
 	}
@@ -1546,11 +1652,14 @@ func TestAdminPagesRequireSession(t *testing.T) {
 		}
 	}
 
-	// Logout menghapus sesi.
-	h.login()
-	resp, _ := h.post("/keluar", nil, nil)
+	// Logout menghapus sesi. POST /keluar butuh token CSRF sesi.
+	csrf := h.login()
+	resp, _ := h.post("/keluar", url.Values{"csrf": {csrf}}, nil)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("keluar = %d, mau 303", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "/masuk?flash=sesi" {
+		t.Fatalf("Location keluar = %q, mau /masuk?flash=sesi", loc)
 	}
 	if resp, _ := h.get("/admin"); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("GET /admin setelah keluar = %d, mau 303", resp.StatusCode)
@@ -1652,10 +1761,13 @@ func TestAdminKeyNoJSFallback(t *testing.T) {
 		t.Fatal("form Tambah fallback tidak memuat token CSRF sesi")
 	}
 	// Fallback hanya aman kalau tidak bocor ke luar <noscript>: pemakai dengan
-	// JavaScript hidup tetap melihat desain aslinya (dialog + HTMX). Satu-satunya
-	// form di luar <noscript> adalah toolbar pencarian (GET).
-	if outside := strings.Count(body, "<form") - strings.Count(fallback, "<form"); outside != 1 {
-		t.Fatalf("form di luar <noscript> = %d, mau 1 (toolbar GET)", outside)
+	// JavaScript hidup tetap melihat desain aslinya (dialog + HTMX). Form di
+	// luar <noscript> hanya toolbar pencarian (GET) dan form keluar di header
+	// (POST /keluar, dipakai kedua header: desktop + mobile).
+	outside := strings.Count(body, "<form") - strings.Count(fallback, "<form")
+	logout := strings.Count(body, `action="/keluar"`)
+	if outside != 1+logout {
+		t.Fatalf("form di luar <noscript> = %d (keluar %d), mau %d (toolbar GET + keluar)", outside, logout, 1+logout)
 	}
 
 	// 2. Setelah ada key: form cabut + tautan konfirmasi hapus per baris.
@@ -1769,9 +1881,12 @@ func TestAdminKeyNoJSFallback(t *testing.T) {
 	if !strings.Contains(editFallback, `name="id" value="`+id2+`"`) {
 		t.Fatal("form status fallback di halaman Edit tanpa id key")
 	}
-	// Form simpan tetap satu-satunya form di luar <noscript> pada halaman Edit.
-	if outside := strings.Count(edit, "<form") - strings.Count(editFallback, "<form"); outside != 1 {
-		t.Fatalf("form di luar <noscript> di halaman Edit = %d, mau 1 (form simpan)", outside)
+	// Form simpan tetap satu-satunya form data di luar <noscript> pada halaman
+	// Edit; dua lagi adalah form keluar di header (desktop + mobile).
+	outside = strings.Count(edit, "<form") - strings.Count(editFallback, "<form")
+	logout = strings.Count(edit, `action="/keluar"`)
+	if outside != 1+logout {
+		t.Fatalf("form di luar <noscript> di halaman Edit = %d (keluar %d), mau %d (form simpan + keluar)", outside, logout, 1+logout)
 	}
 
 	// 6. Permintaan HTMX tetap menerima panel, bukan halaman penuh.

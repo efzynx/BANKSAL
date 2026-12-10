@@ -42,18 +42,47 @@ const (
 	ReasonCSRF      = "csrf"
 	ReasonOrigin    = "origin"
 	ReasonTooLarge  = "terlalu-besar"
+	// ReasonForbidden: sesi sah tetapi perannya tidak cukup (member memanggil
+	// endpoint owner).
+	ReasonForbidden = "peran"
 )
+
+// Identity adalah pemilik sesi: akun yang lolos verifikasi di tabel users
+// (docs/ARCHITECTURE.md §6). Manager tidak tahu isi tabel users maupun aturan
+// peran; ia hanya menyimpan dan mengembalikan identitas apa adanya.
+type Identity struct {
+	// UserID adalah id baris users. 0 berarti sesi tanpa akun (sesi lama).
+	UserID int64
+	// Username adalah username yang dipakai saat login.
+	Username string
+	// Role adalah "owner" atau "member"; kewenangannya ditegakkan pemanggil.
+	Role string
+}
 
 // Session adalah sesi operator yang sedang aktif.
 type Session struct {
 	Token   string
 	CSRF    string
 	Expires time.Time
+	// Identity adalah akun pemilik sesi. Sesi tanpa akun (UserID 0) hanya
+	// mungkin dibuat lewat NewSession, bukan lewat login.
+	Identity Identity
 }
+
+// IsOwner melaporkan apakah sesi milik akun berperan owner.
+func (s Session) IsOwner() bool { return s.Identity.Role == RoleOwner }
+
+// RoleOwner dan RoleMember adalah nilai role yang dikenal konsol. Duplikat
+// sadar dari internal/store: paket auth tidak boleh bergantung pada store.
+const (
+	RoleOwner  = "owner"
+	RoleMember = "member"
+)
 
 type entry struct {
 	expires time.Time
 	csrf    string
+	who     Identity
 }
 
 // DeniedFunc merender halaman 403 "Akses ditolak". Dipasang konsol supaya
@@ -126,9 +155,15 @@ func (m *Manager) SetDenied(fn DeniedFunc) {
 	m.mu.Unlock()
 }
 
-// NewSession membuat token 32 byte acak + token CSRF 32 byte acak, menyimpannya
-// di memori, dan mengirim cookie bd_session.
+// NewSession membuat sesi tanpa identitas akun. Dipakai test dan jalur lama;
+// login konsol memakai NewSessionFor supaya sesi membawa user_id + role.
 func (m *Manager) NewSession(w http.ResponseWriter, r *http.Request) Session {
+	return m.NewSessionFor(w, r, Identity{})
+}
+
+// NewSessionFor membuat token 32 byte acak + token CSRF 32 byte acak,
+// menyimpannya di memori bersama identitas akun, dan mengirim cookie bd_session.
+func (m *Manager) NewSessionFor(w http.ResponseWriter, r *http.Request, who Identity) Session {
 	token := randomToken()
 	csrf := randomToken()
 
@@ -136,7 +171,7 @@ func (m *Manager) NewSession(w http.ResponseWriter, r *http.Request) Session {
 	now := m.now()
 	m.sweepLocked(now)
 	expires := now.Add(m.ttl)
-	m.sessions[token] = entry{expires: expires, csrf: csrf}
+	m.sessions[token] = entry{expires: expires, csrf: csrf, who: who}
 	secure := m.secure
 	m.mu.Unlock()
 
@@ -149,7 +184,7 @@ func (m *Manager) NewSession(w http.ResponseWriter, r *http.Request) Session {
 		Secure:   secure,
 		SameSite: http.SameSiteStrictMode,
 	})
-	return Session{Token: token, CSRF: csrf, Expires: expires}
+	return Session{Token: token, CSRF: csrf, Expires: expires, Identity: who}
 }
 
 // Get mengembalikan sesi yang dirujuk cookie request ini, bila masih berlaku.
@@ -178,7 +213,26 @@ func (m *Manager) Get(r *http.Request) (Session, bool) {
 		m.mu.Unlock()
 		return Session{}, false
 	}
-	return Session{Token: c.Value, CSRF: e.csrf, Expires: e.expires}, true
+	return Session{Token: c.Value, CSRF: e.csrf, Expires: e.expires, Identity: e.who}, true
+}
+
+// DestroyUser menghapus semua sesi milik satu akun dan mengembalikan jumlahnya.
+// Dipakai saat akun dinonaktifkan atau sandinya direset: sesi yang sudah ada
+// tidak boleh bertahan melewati perubahan kredensial (§6.3).
+func (m *Manager) DestroyUser(userID int64) int {
+	if userID <= 0 {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for tok, e := range m.sessions {
+		if e.who.UserID == userID {
+			delete(m.sessions, tok)
+			n++
+		}
+	}
+	return n
 }
 
 // Destroy menghapus sesi request ini dari memori dan mengirim cookie yang sudah

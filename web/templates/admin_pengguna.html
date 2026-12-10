@@ -1,0 +1,134 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Pengguna</h1>
+    <p class="t-body-lg muted">Satu akun = satu orang. Setiap akun hanya melihat key miliknya sendiri.</p>
+  </div>
+</div>
+
+{{template "subnav" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+<div class="kpi-row">
+  {{range .Users.KPIs}}{{template "kpi_card" .}}{{end}}
+</div>
+
+<section class="card card--flush" aria-labelledby="daftar-user-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="daftar-user-title">Semua akun</h2>
+      <p class="t-body-md muted">Hanya owner yang bisa membuka halaman ini.</p>
+    </div>
+  </div>
+  <table class="keys-table">
+    <caption>Daftar akun konsol</caption>
+    <thead>
+      <tr>
+        <th scope="col">Username</th>
+        <th scope="col">Nama</th>
+        <th scope="col">Role</th>
+        <th scope="col">Status</th>
+        <th scope="col">Login terakhir</th>
+        <th scope="col">Key</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Users.Rows}}
+      <tr>
+        <td><span class="cell-key">{{.Username}}</span>{{if .IsSelf}} <span class="t-label-sm muted">(kamu)</span>{{end}}</td>
+        <td><span class="cell-name">{{.Display}}</span></td>
+        <td><span class="t-body-md">{{.RoleText}}</span></td>
+        <td>{{if .Disabled}}{{template "badge" (badge "Nonaktif" "error")}}{{else}}{{template "badge" (badge "Aktif" "success")}}{{end}}</td>
+        <td><span class="t-body-md">{{.LastLogin}}</span></td>
+        <td><span class="t-body-md">{{rp .ActiveKeys}} / {{rp .KeyCount}}</span></td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</section>
+
+<section class="card card--roomy" aria-labelledby="buat-user-title">
+  <div class="card__head">
+    <div class="card__title-group">
+      <span class="icon-tile">{{icon "add" 18}}</span>
+      <div class="card__text">
+        <h2 class="t-title-lg" id="buat-user-title">Buat akun</h2>
+        <p class="t-body-md muted">Password minimal 8 karakter. Berikan ke orangnya lewat jalur pribadi.</p>
+      </div>
+    </div>
+  </div>
+  <form class="stack gap-16" method="post" action="/admin/pengguna/buat">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="user-username">Username</label>
+        <input class="input" id="user-username" name="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
+      </div>
+      <div class="field">
+        <label class="field__label" for="user-display">Nama tampilan</label>
+        <input class="input" id="user-display" name="display" type="text" autocomplete="off" maxlength="60" placeholder="Opsional">
+      </div>
+    </div>
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="user-role">Role</label>
+        <div class="select-wrap">
+          <select class="select" id="user-role" name="role">
+            <option value="member">Member</option>
+            <option value="owner">Owner</option>
+          </select>
+          {{icon "expand_more" 15}}
+        </div>
+      </div>
+      <div class="field">
+        <label class="field__label" for="user-password">Password</label>
+        <input class="input" id="user-password" name="password" type="password" autocomplete="new-password" minlength="8" required>
+      </div>
+    </div>
+    <div class="row gap-8">
+      <button type="submit" class="btn btn--primary">{{icon "check" 15}}<span>Buat akun</span></button>
+    </div>
+  </form>
+</section>
+
+<section class="card card--roomy" aria-labelledby="ubah-user-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="ubah-user-title">Nonaktifkan atau reset password</h2>
+      <p class="t-body-md muted">Nonaktifkan mengakhiri sesi akun itu. Reset password juga memaksa masuk ulang.</p>
+    </div>
+  </div>
+  <form class="stack gap-16" method="post" action="/admin/pengguna/ubah">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field">
+      <label class="field__label" for="ubah-user">Akun</label>
+      <div class="select-wrap">
+        <select class="select" id="ubah-user" name="id" required>
+          {{range .Users.Rows}}{{if not .IsSelf}}<option value="{{.ID}}">{{.Username}} — {{.Display}}</option>{{end}}{{end}}
+        </select>
+        {{icon "expand_more" 15}}
+      </div>
+    </div>
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="ubah-aksi">Aksi</label>
+        <div class="select-wrap">
+          <select class="select" id="ubah-aksi" name="aksi">
+            <option value="nonaktifkan">Nonaktifkan akun</option>
+            <option value="reset">Reset password</option>
+          </select>
+          {{icon "expand_more" 15}}
+        </div>
+      </div>
+      <div class="field">
+        <label class="field__label" for="ubah-password">Password baru (untuk reset)</label>
+        <input class="input" id="ubah-password" name="password" type="password" autocomplete="new-password" minlength="8">
+      </div>
+    </div>
+    <div class="row gap-8">
+      <button type="submit" class="btn btn--destructive">{{icon "warning" 15}}<span>Terapkan</span></button>
+    </div>
+  </form>
+</section>
+{{end}}

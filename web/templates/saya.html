@@ -1,0 +1,55 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Halo, {{.Member.User.Display}}</h1>
+    <p class="t-body-lg muted">Key milik akun <span class="cell-key">{{.Member.User.Username}}</span> dan pemakaian hari ini.</p>
+  </div>
+  <a class="btn btn--primary" href="/saya/key">
+    {{icon "vpn_key" 15}}<span>Kelola key saya</span>
+  </a>
+</div>
+
+{{template "subnav_member" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+<div class="kpi-row">
+  {{range .Member.KPIs}}{{template "kpi_card" .}}{{end}}
+</div>
+
+<section class="card" aria-labelledby="saya-key-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="saya-key-title">Key saya</h2>
+      <p class="t-body-md muted">Hanya key yang terbit dari akun ini yang tampil di sini.</p>
+    </div>
+    <a class="btn btn--secondary btn--sm" href="/saya/key">Lihat semua</a>
+  </div>
+
+  {{if .Member.Keys}}
+  <table class="keys-table">
+    <caption>Key milik {{.Member.User.Display}}</caption>
+    <thead>
+      <tr>
+        <th scope="col">Nama Addon</th>
+        <th scope="col">Key</th>
+        <th scope="col">Status</th>
+        <th scope="col">Kedaluwarsa</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Member.Keys}}
+      <tr>
+        <td><span class="cell-name">{{.Name}}</span></td>
+        <td><span class="cell-key">{{.Masked}}</span></td>
+        <td>{{template "badge" (badge .Status .Tone)}}</td>
+        <td><span class="t-body-md">{{.ExpiresLabel}}</span></td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  {{template "empty" (emptyStateAction "Belum ada key" "Buat key pertama untuk memasang addon di BitChord." "inbox" "Buat API Key" "/saya/key" "add")}}
+  {{end}}
+</section>
+{{end}}
