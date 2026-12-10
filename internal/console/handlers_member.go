@@ -137,7 +137,7 @@ func (s *server) handleSayaRevoke(w http.ResponseWriter, r *http.Request) {
 		s.renderNotFound(w, r)
 		return
 	}
-	if err := store.RevokeByID(s.db, id); err != nil {
+	if err := store.RevokeByIDAs(s.db, id, &u.ID); err != nil {
 		slogWarn(r, err)
 		s.redirectFlash(w, r, "/saya/key", flashCabutGagal, "")
 		return

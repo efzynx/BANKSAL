@@ -246,8 +246,8 @@ func TestMigrateV3ToV4IsAdditive(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate v3→v4: %v", err)
 	}
-	if got := userVersion(t, db); got != 4 {
-		t.Fatalf("user_version = %d, mau 4", got)
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d", got, SchemaVersion)
 	}
 	if !tableExists(t, db, "users") {
 		t.Fatal("tabel users tidak dibuat oleh migrasi v4")
@@ -328,7 +328,69 @@ func TestMigrateV3ToV4IsAdditive(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate ulang: %v", err)
 	}
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version setelah Migrate ulang = %d, mau %d", got, SchemaVersion)
+	}
+}
+
+// TestMigrateV4ToV5IsAdditive: kolom events.user_id ditambahkan tanpa
+// menyentuh baris lama. Event lama tetap terbaca (user_id NULL), dan event baru
+// bisa mencatat akun pelaku — tanpa itu, audit "siapa mencabut key ini" tidak
+// bisa dijawab setelah portal publik dihapus.
+func TestMigrateV4ToV5IsAdditive(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v4.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 4; i++ {
+		if err := apply(db, i+1, migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
 	if got := userVersion(t, db); got != 4 {
-		t.Fatalf("user_version setelah Migrate ulang = %d, mau 4", got)
+		t.Fatalf("user_version awal = %d, mau 4", got)
+	}
+	if columnExists(t, db, "events", "user_id") {
+		t.Fatal("kolom events.user_id sudah ada di v4, tidak bisa membuktikan migrasi")
+	}
+
+	if _, err := db.Exec(`INSERT INTO users (username, display_name, password_hash, role, created_at)
+		VALUES ('owner', 'Owner', 'x', 'owner', 1)`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO events (at, kind, key_id, detail) VALUES (5, 'create', 1, 'lama')`); err != nil {
+		t.Fatalf("insert event lama: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v4→v5: %v", err)
+	}
+	if got := userVersion(t, db); got != 5 {
+		t.Fatalf("user_version = %d, mau 5", got)
+	}
+	if !columnExists(t, db, "events", "user_id") {
+		t.Fatal("kolom events.user_id tidak dibuat oleh migrasi v5")
+	}
+
+	// Event lama: tetap ada, user_id NULL.
+	events, err := RecentEvents(db, 10)
+	if err != nil {
+		t.Fatalf("RecentEvents: %v", err)
+	}
+	if len(events) != 1 || events[0].UserID != nil {
+		t.Fatalf("event lama = %+v, mau satu baris tanpa user_id", events)
+	}
+
+	// Event baru dengan pelaku tercatat.
+	uid := int64(1)
+	LogEventUser(db, "revoke", &uid, nil, nil, "mandiri")
+	events, err = RecentEvents(db, 10)
+	if err != nil {
+		t.Fatalf("RecentEvents kedua: %v", err)
+	}
+	if len(events) != 2 || events[0].UserID == nil || *events[0].UserID != uid {
+		t.Fatalf("event baru = %+v, mau user_id %d", events, uid)
 	}
 }

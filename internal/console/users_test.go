@@ -9,6 +9,7 @@ package console_test
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -427,5 +428,45 @@ func TestMemberTanpaSesiDiSaya(t *testing.T) {
 	}
 	if n := h.keyCount(); n != 0 {
 		t.Fatalf("keys = %d, mau 0", n)
+	}
+}
+
+// TestAuditEventMencatatUserID: setelah portal publik dihapus, pertanyaan
+// "siapa yang membuat/mencabut key ini" hanya bisa dijawab dari audit. Event
+// jalur member wajib membawa user_id; event lama (portal) tetap NULL.
+func TestAuditEventMencatatUserID(t *testing.T) {
+	h := newHarness(t)
+	uid := h.newMember("bunda", "rahasia-bunda")
+	csrf := h.loginAs("bunda", "rahasia-bunda")
+
+	if resp, body := h.post("/saya/key", url.Values{"csrf": {csrf}, "nama": {"uji audit"}}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("buat key = %d (%s)", resp.StatusCode, firstLine(body))
+	}
+	keys, err := store.KeysByUser(h.db, uid)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("KeysByUser = %d/%v, mau 1", len(keys), err)
+	}
+	if resp, body := h.post("/saya/key/cabut", url.Values{
+		"csrf": {csrf}, "id": {strconv.FormatInt(keys[0].ID, 10)},
+	}, nil); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("cabut key = %d (%s), mau 303", resp.StatusCode, firstLine(body))
+	}
+
+	events, err := store.RecentEvents(h.db, 20)
+	if err != nil {
+		t.Fatalf("RecentEvents: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, e := range events {
+		switch e.Kind {
+		case "create", "revoke":
+			if e.UserID == nil || *e.UserID != uid {
+				t.Fatalf("event %s user_id = %v, mau %d", e.Kind, e.UserID, uid)
+			}
+			seen[e.Kind] = true
+		}
+	}
+	if !seen["create"] || !seen["revoke"] {
+		t.Fatalf("event yang tercatat = %v, mau create+revoke", seen)
 	}
 }

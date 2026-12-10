@@ -4,23 +4,27 @@
 > `manifestID` berubah. Langkah pindahnya ada di [`CHANGELOG.md`](CHANGELOG.md);
 > env lama (`BD_*`) masih terbaca selama satu rilis.
 
-Satu binary Go: **konsol web** (portal publik + admin) dan **add-on BitChord** di
-dalam satu proses, dua listener. Tanpa Node, tanpa dependensi sistem — SQLite
-sudah di dalam binary (`modernc.org/sqlite`, pure Go).
+BANKSAL adalah **bank musik pribadi**: koleksi FLAC/ALAC milikmu sendiri,
+diputar di BitChord sebagai addon. Satu binary Go menjalankan dua listener —
+konsol web (akun, key, pemakaian) dan endpoint addon — tanpa Node, tanpa
+dependensi sistem, SQLite sudah di dalam binary. Setiap orang punya akun
+sendiri; tidak ada portal publik yang menerbitkan key tanpa login.
 
-Tiga hal yang menentukan perilakunya:
+Yang kamu butuhkan: **VPS kecil** (server hanya mengirim katalog dan URL
+bertanda tangan, byte audio tidak diproksi), **bucket Cloudflare R2** untuk
+menyimpan file audio, dan **BitChord** di perangkat pemutar. Pencarian memakai
+SQLite FTS5; `/stream` mengembalikan presigned URL sehingga audio mengalir
+langsung BitChord → R2 dengan byte asli, tanpa transcode.
 
-- **Key = tiket akses, bukan pemegang kuota.** Batasnya dua, seperti addon lama:
-  **120 track per alamat IP per hari** (keadilan) dan **20 GiB budget byte per
-  hari** untuk seluruh server (batas tagihan).
-- **Umur key 30 hari**, default *dan* maksimum, ditentukan server.
-- **Password Key** dipilih pembuat key di portal dan wajib untuk mencabut. Key
-  yang dibuat admin tidak punya Password Key — pencabutan lewat tabel admin.
+Memasang: `cp .env.example .env`, isi `BANKSAL_ADMIN_PASSWORD` dan kredensial
+`R2_*`, jalankan `./run.sh start`, impor koleksi
+(`./bin/banksal import --dir ~/Music --upload`), lalu masuk sebagai `owner` di
+`/masuk`, buat akun anggota di `/admin/pengguna`, dan ambil key per orang di
+`/saya`. Lengkapnya di [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
-Status: fase 0–8 selesai, `go build`/`vet`/`gofmt` bersih, 154 fungsi test hijau,
-termasuk `go test -race ./...`. CI (`.github/workflows/ci.yml`) menjalankan
-perintah yang sama. Batasan yang masih terbuka ada di
-[§9](#9-status--batasan) — baca sebelum mengekspos portal ke internet.
+Status: fase 0–3 selesai, `go build`/`vet`/`gofmt` bersih, `go test ./...` hijau
+(termasuk `-race` untuk paket konkurensi). Batasan yang masih terbuka ada di
+[§9](#9-status--batasan).
 
 ---
 
@@ -40,7 +44,7 @@ perintah yang sama. Batasan yang masih terbuka ada di
 ```bash
 git clone <repo> ~/Project/banksal && cd ~/Project/banksal
 ./run.sh start
-# buka http://localhost:8080/  (portal) — admin: http://localhost:8080/masuk
+# buka http://localhost:8080/masuk  (konsol; tidak ada portal publik)
 ```
 
 `./run.sh start` membangun biner, memasang unit `systemd --user` bernama
@@ -77,10 +81,12 @@ Lalu buka:
 
 | URL | Isi |
 |---|---|
-| <http://localhost:8080/> | portal publik: buat key, cek status, cabut key |
-| <http://localhost:8080/masuk> | login admin (kata sandi = `BANKSAL_ADMIN_PASSWORD`) |
+| <http://localhost:8080/> | halaman login (tidak ada portal publik) |
+| <http://localhost:8080/masuk> | login akun (owner pertama: `owner` + `BANKSAL_ADMIN_PASSWORD`) |
+| <http://localhost:8080/saya> | panel member: key sendiri + pemakaian hari ini |
 | <http://localhost:8080/admin> | ringkasan: KPI, tren 7 hari, IP paling aktif |
 | <http://localhost:8080/admin/key> | tabel CRUD key |
+| <http://localhost:8080/admin/pengguna> | daftar akun: buat, nonaktifkan, reset sandi |
 | <http://localhost:8080/admin/pengaturan> | durasi key, kuota, budget, batas teknis |
 
 Saat pertama jalan, binary membuat sendiri: `data/banksal.db`, `.cache/` (blok
@@ -92,16 +98,18 @@ Ketiganya ada di `.gitignore` — jangan commit.
 
 ## 3. Alur pertama (5 menit)
 
-1. Buka portal, isi **Nama Addon** + **Password Key** (minimal 8 karakter), klik
-   **Buat API Key**. Kredensial hanya tampil sekali — salin `bd_live_…` sekarang.
-2. Login admin, cek key itu muncul di **API Key**.
-3. Tempel URL manifest ke BitChord:
+1. Masuk `/masuk` sebagai `owner` (kata sandi = `BANKSAL_ADMIN_PASSWORD` yang
+   diisi saat boot pertama).
+2. Buka `/admin/pengguna`, buat akun anggota (mis. `bunda`) dengan kata sandi.
+3. Anggota masuk `/masuk`, lalu membuat key sendiri di `/saya/key`. Kode
+   `bd_live_…` hanya tampil sekali — salin sekarang.
+4. Tempel URL manifest ke BitChord:
 
    ```
    http://<host>:8081/<api-key>/manifest.json
    ```
 
-4. Pantau pemakaian:
+5. Pantau pemakaian:
 
    ```bash
    curl -s http://localhost:8081/<api-key>/healthz | jq .daily
@@ -112,7 +120,7 @@ Ketiganya ada di `.gitignore` — jangan commit.
     "tracks_per_ip":120,"addresses":0}
    ```
 
-5. Ubah batas kapan saja di **Pengaturan** (berlaku untuk request berikutnya;
+6. Ubah batas kapan saja di **Pengaturan** (berlaku untuk request berikutnya;
    key yang sudah terbit tidak berubah umurnya).
 
 ## 4. Endpoint
@@ -121,17 +129,21 @@ Ketiganya ada di `.gitignore` — jangan commit.
 
 | Method | Path | Fungsi |
 |---|---|---|
-| GET | `/` | portal: form buat / cek / cabut |
-| POST | `/` | **dispatcher** form portal: field `nama` = buat, `key` = cabut, `cek` = periksa |
-| POST | `/buat`, `/cek`, `/hapus` | jalur eksplisit untuk aksi yang sama (dipakai tanpa JS) |
-| GET | `/?cek=<key>` | hasil pengecekan key |
-| GET/POST | `/masuk`, POST `/keluar` | sesi admin |
-| GET | `/admin`, `/admin/key`, `/admin/pengaturan` | panel |
+| GET | `/`, `/masuk` | halaman login (sesi aktif → beranda peran) |
+| POST | `/masuk`, `/keluar` | mulai / akhiri sesi |
+| GET | `/saya`, `/saya/key` | panel member: ringkasan dan daftar key sendiri |
+| POST | `/saya/key`, `/saya/key/cabut` | terbitkan / cabut key sendiri |
+| GET | `/admin`, `/admin/key`, `/admin/pengaturan` | panel owner |
 | GET | `/admin/key/{id}` | halaman edit key (fallback tanpa JS) |
+| GET | `/admin/pengguna` | daftar akun + form buat/ubah |
+| POST | `/admin/pengguna/buat`, `/admin/pengguna/ubah` | buat akun / nonaktifkan / reset sandi |
 | GET | `/partials/dialog/{tambah\|edit\|hapus\|cabut}` | isi dialog (HTMX; `?dialog=` untuk tanpa JS) |
 | POST | `/admin/buat`, `/admin/ubah`, `/admin/cabut`, `/admin/pulihkan`, `/admin/hapus` | CRUD key |
 | GET | `/api/status?key=` | JSON meter (dipakai HTMX) |
 | GET | `/healthz` | probe konsol |
+
+Rute portal publik lama (`POST /`, `/buat`, `/cek`, `/hapus`) sudah dihapus dari
+mux: `POST /buat` menjawab 404, bukan sekadar disembunyikan.
 
 **Addon — `BANKSAL_ADDON_ADDR` (default `:8081`)** — semua di bawah segmen key; path lain 404.
 
@@ -139,9 +151,9 @@ Ketiganya ada di `.gitignore` — jangan commit.
 |---|---|---|
 | GET | `/<key>/manifest.json` | manifest BitChord |
 | GET | `/<key>/healthz` | status + `daily` + `keyDaily` |
-| GET | `/<key>/search?q=` | pencarian katalog |
-| GET | `/<key>/media/{id}` | metadata track + URL stream bertanda tangan |
-| GET | `/<key>/stream/{id}?exp=&sig=` | audio range-proxy |
+| GET | `/<key>/search?q=` | pencarian (katalog upstream atau SQLite FTS5) |
+| GET | `/<key>/stream/{id}` | JSON metadata + `url` audio (presigned R2 / signed `/media`) |
+| GET/HEAD | `/<key>/media/{id}?exp=&sig=` | byte audio ber-Range; mode R2 → 302 ke presigned URL |
 
 Bentuk route addon dan field `healthz` mengikuti tabel paritas
 ([`docs/PARITY.md`](docs/PARITY.md) baris 10, 17, 11): HMAC dihitung atas
@@ -150,7 +162,7 @@ Bentuk route addon dan field `healthz` mengikuti tabel paritas
 Contoh nyata:
 
 ```bash
-KEY=<api-key-dari-portal>          # contoh: bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx
+KEY=<api-key-dari-/saya>           # contoh: bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx
 curl -s "http://localhost:8081/$KEY/manifest.json" | head -c 120
 # {"id":"…","name":"BANKSAL — Bank Musik","version":"dev","allowDownloads":0,…}
 # "version" = console.Version: "dev" pada build lokal, pkgver/git describe pada
@@ -269,17 +281,18 @@ https / http://127.0.0.1:8080` (dan `:8081` untuk addon) — detail di DEPLOY.md
 ## 8. Struktur repo
 
 ```
-cmd/banksal/          # main: config → store → dua http.Server → shutdown
-internal/config/       # .env + env asli, validasi saat boot
-internal/store/        # SQLite: keys, usage, usage_ip, settings, events; migrasi user_version
-internal/store/        # termasuk NewKey(), hash SHA-256, hint, Password Key (argon2id)
+cmd/banksal/          # main: config → store → dua http.Server → shutdown; import
+internal/config/       # .env + env asli, validasi saat boot (termasuk R2)
+internal/store/        # SQLite: keys, users, usage, settings, events, tracks; migrasi v5
 internal/auth/         # sesi, CSRF, argon2id, rate limit
 internal/limits/       # per-IP harian, budget byte global, override key, WIB
+internal/library/      # parser tag FLAC/ALAC, importer, katalog lokal
+internal/storage/      # abstraksi byte: disk lokal + klien R2 SigV4 (r2/)
 internal/addon/        # data plane: manifest, search, media, stream, cache blok, signed URL
-internal/console/      # kontrol plane: SSR + HTMX, handler publik & admin
-internal/upstream/     # klien katalog (fallback, user-agent, stall)
+internal/console/      # kontrol plane: SSR + HTMX, handler member (/saya) & owner (/admin)
+internal/upstream/     # klien katalog (mode upstream, fallback, user-agent, stall)
 web/static/            # app.css, app.js, htmx.min.js, ikon SVG (go:embed)
-web/templates/         # SSR: portal, admin, login + partials/ (dialog, fallback tanpa JS)
+web/templates/         # SSR: masuk, saya, admin, partials/ (dialog, fallback tanpa JS)
 docs/                  # ARCHITECTURE.md, PARITY.md, DEPLOY.md
 design/                # sumber desain FigCraft + preview + prototype (jangan diubah dari sini)
 packaging/             # systemd unit, PKGBUILD
@@ -290,43 +303,31 @@ keduanya hanya bertemu lewat `store`, `keys`, `limits`.
 
 ## 9. Status & batasan
 
-Sudah berjalan: dua listener, migrasi SQLite, key 30 hari, Password Key, kuota
-per-IP + budget byte, override per key (track/data/stream), status aktif–dicabut–
-dipulihkan, pengaturan runtime, rate limit pembuatan key (terbukti 429 pada
-percobaan ke-4 berturut-turut), CSRF + sesi admin (POST admin tanpa token → 403),
-tabel CRUD, empty state, dan UI responsif 390/768/1024/1440 (diukur di Chromium).
+Sudah berjalan: dua listener, migrasi SQLite v5, akun owner/member dengan sesi
+argon2id, portal publik dihapus dari mux (`POST /buat` → 404), panel member
+`/saya`, panel owner `/admin/pengguna`, otorisasi peran di server (member → 403,
+key akun lain → 404), kuota per-IP + budget byte, override per key, pengaturan
+runtime, dan UI responsif tanpa JavaScript (form + CSRF di server).
 
-Belum, dan ini penting sebelum portal diekspos ke internet (butir 1–2 sudah
-ditutup; dicatat tetap di sini supaya jejak auditnya tidak hilang):
+Pustaka sendiri: `LIBRARY_MODE=local` membaca tag FLAC/ALAC, indeks FTS5,
+importer idempoten, dan byte dari Cloudflare R2 lewat presigned URL (Range/206
+sudah diuji terhadap bucket nyata: `206 1024`, `206 256` di tengah berkas,
+`403` setelah TTL, magic `fLaC`).
 
-1. **CSRF form publik — sudah ditutup.** `POST /` dengan `csrf=` kosong kini
-   dijawab `403` dan tabel `keys` tidak bertambah (sebelumnya key terbit).
-   Portal memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte
-   acak base64url (`SameSite=Strict`, `Path=/`, `Max-Age=7200`, `Secure` kecuali
-   `BANKSAL_INSECURE=1`) yang nilainya dirender server ke `<input name="csrf">`, lalu
-   dibandingkan dengan `subtle.ConstantTimeCompare`. `Origin`/`Sec-Fetch-Site`
-   tetap diperiksa lebih dulu, dan bila `BANKSAL_PUBLIC_BASE_URL` diisi, `Host` yang
-   tidak cocok ditolak — jadi DNS rebinding tidak lagi lolos. Rate limit
-   5 key/jam per IP tetap menjadi pembatas kedua.
-2. **Token CSRF terisi di HTML publik — sudah ditutup.**
-   `<input name="csrf" value="…">` tidak kosong lagi di portal, form cabut, dan
-   `/masuk`; nilainya sama dengan cookie `bd_csrf`. Token diisi oleh server,
-   bukan `app.js`, jadi alur tanpa JavaScript tetap jalan: GET halaman → token
-   di HTML + cookie → POST 200 (kredensial tampil sekali) atau 303 ke `/admin`.
-   Jalur admin tidak berubah: `POST /admin/*` tetap `RequireSession` +
-   `RequireCSRF` → `403` tanpa token sesi.
-3. **QA visual admin — sudah dilakukan.** `docs/AUDIT-ADMIN.md` memuat 6
-   screenshot (1440 dan 390) untuk Ringkasan, API Key, dan Pengaturan, lengkap
-   dengan temuan yang sudah diperbaiki di commit `226ec9f`. Halaman admin juga
-   berfungsi tanpa JavaScript: `<noscript>` menyediakan form Tambah penuh,
-   `?dialog=` + `partials/fallback.html` menutup alur Edit/Hapus.
+Belum:
+
+1. **Multi-akun belum diuji end-to-end di VPS produksi** — yang terbukti baru
+   test paket (`go test -race ./internal/console`) dan uji manual lokal.
+2. **Jurisdiction bucket R2** (EU/FedRAMP/US) belum diuji; endpoint-nya beda dan
+   harus diisi manual di `R2_ENDPOINT`.
+3. **Prefix key `bd_live_`** sengaja belum diganti; mengganti berarti semua key
+   beredar harus diterbitkan ulang (`CHANGELOG.md`).
 
 Catatan yang bukan bug, supaya tidak dikejar:
 
 - Listener addon hanya punya `/<key>/healthz` (bentuk field mengikuti PARITY #17).
   Probe systemd/uptime pakai `http://127.0.0.1:8080/healthz`.
-- Route publik punya dua jalur (`POST /` dispatcher dan `/buat`,`/cek`,`/hapus`);
-  `/admin/key` memakai HTMX, dengan fallback tanpa JS lewat `?dialog=` dan
+- `/admin/key` memakai HTMX, dengan fallback tanpa JS lewat `?dialog=` dan
   `partials/fallback.html`.
 - Angka "GB" adalah GiB (20 × 1024³).
 
@@ -337,7 +338,7 @@ Catatan yang bukan bug, supaya tidak dikejar:
 | proses keluar, log `BANKSAL_ADMIN_PASSWORD: wajib diisi` | isi kata sandi admin |
 | login berhasil tapi langsung kembali ke `/masuk` | cookie `Secure` di HTTP → `BANKSAL_INSECURE=1` (dev saja) |
 | `403 daily-tracks` / `daily-budget` | kuota hari itu habis; lihat `/<key>/healthz` → `daily`; pulih 00:00 WIB |
-| `429` saat buat key | batas `KEY_CREATE_PER_HOUR` (5/jam per IP) |
+| `429` saat buat key | batas pembuatan key per akun (`buat_key_per_jam`) |
 | port dipakai | ubah `BANKSAL_PORTAL_ADDR` / `BANKSAL_ADDON_ADDR` |
 | cache membengkak | `CACHE_MAX_MB` + `CACHE_PRUNE_MS`; cek dengan `du`, bukan `ls` (file sparse) |
 | dua instance, data kacau | satu proses per `BANKSAL_CACHE_DIR`, dan jangan dua proses memakai DB sama |
@@ -359,9 +360,11 @@ jangan dikarang ulang saat mengubah handler.
 
 ## 12. Privasi
 
-Proyek privat. Tidak ada akun pengguna, email, atau identitas: key adalah tiket
-tanpa nama, dan IP disimpan sebagai hash (`sha256(salt + ip)`), bukan alamat
-mentah.
+Proyek privat. Akun hanya untuk operator dan keluarganya — tidak ada
+pendaftaran publik, email, atau verifikasi pihak ketiga. Username dan nama
+tampilan disimpan apa adanya; IP disimpan sebagai hash (`sha256(salt + ip)`),
+bukan alamat mentah. Password di-hash argon2id; kode key hanya tersimpan sebagai
+`sha256`.
 
 ## 13. Lisensi
 

@@ -277,7 +277,7 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	if detail == "" {
 		detail = hint
 	}
-	LogEvent(db, "create", &id, nil, detail)
+	LogEventUser(db, "create", opts.UserID, &id, nil, detail)
 	bumpKeysVersion()
 
 	return &Credential{
@@ -413,6 +413,13 @@ func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
 // RevokeByID mencabut key (soft: set revoked_at). Idempoten untuk key yang
 // sudah dicabut; ErrNotFound bila id tidak ada.
 func RevokeByID(db *sql.DB, id int64) error {
+	return RevokeByIDAs(db, id, nil)
+}
+
+// RevokeByIDAs mencabut key atas nama akun tertentu. userID nil berarti aksi
+// jalur admin/sistem. Pemanggil yang punya sesi (panel member) wajib mengisi
+// userID supaya audit bisa menjawab "siapa".
+func RevokeByIDAs(db *sql.DB, id int64, userID *int64) error {
 	if db == nil {
 		return errors.New("store: RevokeByID: db nil")
 	}
@@ -431,7 +438,11 @@ func RevokeByID(db *sql.DB, id int64) error {
 		}
 		return nil // sudah dicabut
 	}
-	LogEvent(db, "revoke", &id, nil, "admin")
+	actor := "admin"
+	if userID != nil {
+		actor = "mandiri"
+	}
+	LogEventUser(db, "revoke", userID, &id, nil, actor)
 	bumpKeysVersion()
 	return nil
 }

@@ -701,6 +701,11 @@ detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
 ## 14. Checklist go-live
 
 - [ ] `BANKSAL_ADMIN_PASSWORD` diisi dan berkas env `chmod 600`.
+- [ ] Login `/masuk` sebagai `owner` berhasil; ganti sandi lewat panel setelah itu.
+- [ ] Akun anggota dibuat di `/admin/pengguna`; anggota bisa masuk `/masuk`.
+- [ ] Anggota membuat key sendiri di `/saya/key`, key itu dipakai BitChord dan
+      memutar satu lagu.
+- [ ] `POST /buat` menjawab **404** (portal publik benar-benar mati).
 - [ ] `BANKSAL_INSECURE=0` bila diakses lewat https.
 - [ ] `BANKSAL_PORTAL_ADDR`/`BANKSAL_ADDON_ADDR` hanya `127.0.0.1` (Caddy) atau di belakang
       Tailscale; tidak ada port terbuka ke publik.
@@ -714,10 +719,28 @@ detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
 - [ ] `journalctl --user -u banksal -f` dipantau saat pemakaian pertama.
 ---
 
-## 15. Mode pustaka sendiri (`LIBRARY_MODE=local`)
+## 15. Akun dan anggota keluarga
 
-Mode ini menyajikan koleksi FLAC/ALAC milik operator, bukan katalog pihak
-ketiga. Byte audio bisa dibaca dari disk atau dialirkan langsung dari Cloudflare
+Portal publik sudah dihapus. Urutan pemasangan akun:
+
+1. Boot pertama membuat akun `owner` dari `BANKSAL_ADMIN_PASSWORD` (hanya bila
+   tabel `users` masih kosong). Login di `/masuk` dengan username `owner`.
+2. Owner membuka `/admin/pengguna`, membuat satu akun per orang (username,
+   nama tampilan, role `member`, kata sandi minimal 8 karakter). Serahkan
+   sandi lewat jalur pribadi, bukan chat grup.
+3. Tiap anggota masuk `/masuk`, lalu membuat key sendiri di `/saya/key`. Kode
+   `bd_live_…` hanya tampil sekali; kalau hilang, cabut dan buat baru.
+4. Owner bisa menonaktifkan akun atau mereset sandi di `/admin/pengguna`.
+   Nonaktifkan langsung membuang sesi akun itu dan key-nya berhenti dipakai
+   addon (key tidak dihapus, hanya tidak bisa dipakai).
+
+Yang tidak ada lagi: pendaftaran sendiri, cek key tanpa login, dan Password Key
+per key. Kalau ada dokumentasi lama yang menyebut `POST /buat`, itu sudah tidak
+berlaku — rutenya tidak terdaftar dan menjawab 404.
+
+### 15.1 Mode pustaka sendiri (`LIBRARY_MODE=local`)
+
+Byte audio bisa dibaca dari disk atau dialirkan langsung dari Cloudflare
 R2; yang menentukan adalah `R2_*` di berkas env.
 
 ```bash
@@ -734,7 +757,7 @@ $EDITOR ~/.config/banksal/env
 ./run.sh restart
 ```
 
-### 15.1 R2 (byte langsung dari bucket)
+### 15.2 R2 (byte langsung dari bucket)
 
 Isi keempat nilai inti. Kosongkan **semua** untuk tetap memakai disk; mengisi
 sebagian membuat boot ditolak dengan pesan yang menyebut variabelnya.
@@ -781,7 +804,7 @@ Konsekuensi yang perlu diterima:
   itu pilihan sadar untuk bank pribadi, bukan kebocoran.
 - Byte tidak ditranscode: file 24/192 dikirim 24/192.
 
-### 15.2 Yang perlu diingat
+### 15.3 Yang perlu diingat
 
 - `--dir` menentukan **kunci objek**: path relatif terhadap direktori itulah yang
   disimpan di DB dan dipakai sebagai kunci storage. Memindahkan akar pustaka

@@ -110,7 +110,30 @@ nullable `keys.user_id`.
 - API `internal/store`: `CreateUser`, `UserByName`, `UserByID`, `ListUsers`,
   `SetUserPassword`, `DisableUser`, `TouchUserLogin`, `CountUsers`,
   `KeysByUser`; `CreateOpts.UserID` menautkan key baru ke akun.
-- Login per user, rute `/saya`, dan panel pengguna belum ada di perubahan ini.
+- Login per user, rute `/saya`, dan panel pengguna ditambahkan di bagian
+  berikutnya.
+
+### Multi-user: portal publik dihapus
+
+Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
+
+- Tabel `users` (v4) + `keys.user_id`, dan `events.user_id` (v5); semuanya
+  aditif, key lama tanpa pemilik tetap berfungsi tetapi tidak tampil di panel
+  member.
+- Login `/masuk` memakai username + kata sandi (argon2id). Username tak dikenal
+  tetap melewati satu verifikasi terhadap hash tiruan, jadi keberadaan akun
+  tidak bocor lewat waktu respons.
+- Rute portal publik `POST /`, `/buat`, `/cek`, `/hapus` **dihapus dari mux**:
+  `POST /buat` menjawab 404. `GET /` kini halaman login.
+- Panel member `/saya` + `/saya/key`: key hanya milik sendiri, `user_id` diambil
+  dari sesi. Key akun lain → 404.
+- Panel owner `/admin/pengguna`: buat akun, nonaktifkan, reset sandi. Member yang
+  memanggil rute owner → 403.
+- `BANKSAL_ADMIN_PASSWORD` kini **bootstrap**: hanya dipakai bila tabel `users`
+  kosong, untuk membuat akun `owner`. Setelah itu sandi dikelola di panel.
+- `events.user_id` (v5): audit mencatat pelaku pembuatan/cabut key dan siklus
+  akun bila diketahui.
+- Password Key per key dihapus bersama portal; pencabutan lewat sesi.
 
 ### TODO: prefix key `bd_live_`
 

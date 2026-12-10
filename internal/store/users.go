@@ -122,7 +122,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		return nil, fmt.Errorf("store: id user baru: %w", err)
 	}
 
-	LogEvent(db, "user_create", nil, nil, fmt.Sprintf("user #%d %s (%s)", id, username, role))
+	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("user #%d %s (%s)", id, username, role))
 	return &User{
 		ID:           id,
 		Username:     username,
@@ -216,7 +216,7 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if n == 0 {
 		return ErrUserNotFound
 	}
-	LogEvent(db, "user_password", nil, nil, fmt.Sprintf("user #%d", id))
+	LogEventUser(db, "user_password", &id, nil, nil, fmt.Sprintf("user #%d", id))
 	return nil
 }
 
@@ -243,7 +243,7 @@ func DisableUser(db *sql.DB, id int64) error {
 		}
 		return nil // sudah nonaktif
 	}
-	LogEvent(db, "user_disable", nil, nil, fmt.Sprintf("user #%d", id))
+	LogEventUser(db, "user_disable", &id, nil, nil, fmt.Sprintf("user #%d", id))
 	return nil
 }
 

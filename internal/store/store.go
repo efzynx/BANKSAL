@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -166,6 +166,13 @@ CREATE TABLE users (
 
 ALTER TABLE keys ADD COLUMN user_id INTEGER REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS keys_user ON keys(user_id);
+`,
+	// v5: events mencatat akun yang menyebabkan perubahan, bila diketahui.
+	// Aditif: event lama tetap punya user_id NULL, dan pembaca lama tidak
+	// terpengaruh kolom baru di ujung.
+	`
+ALTER TABLE events ADD COLUMN user_id INTEGER REFERENCES users(id);
+CREATE INDEX IF NOT EXISTS events_user ON events(user_id, at DESC);
 `,
 }
 
