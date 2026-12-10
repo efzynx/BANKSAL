@@ -672,6 +672,10 @@ func eventLabel(kind string) (label, tone string) {
 		return "Impor pustaka", "neutral"
 	case "import_notag":
 		return "Impor tanpa tag", "warning"
+	case "object_index":
+		return "Objek diindeks", "success"
+	case "object_index_bulk":
+		return "Indeks massal", "success"
 	default:
 		return kind, "neutral"
 	}

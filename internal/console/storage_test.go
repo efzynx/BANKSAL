@@ -80,7 +80,7 @@ func TestStoragePageMenampilkanIsi(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
-	for _, want := range []string{"Kelana.flac", "13.6 MB", "Belum", "Indeks", "bucket.example", "bank-music-flac"} {
+	for _, want := range []string{"Kelana.flac", "13.6 MB", "10 Des 2026, 16:00", "Belum", "Indeks", "bucket.example", "bank-music-flac", `form="indeks-0"`, `value="Tulus/Kelana/02. Kelana.flac"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("halaman tidak memuat %q", want)
 		}
