@@ -230,6 +230,20 @@
     legacyCopy(value, done);
   }
 
+  /* "Pilih semua" pada tabel penjelajah storage: satu checkbox induk
+     menyalakan semua checkbox baris di form yang sama. Tanpa JS, tombol
+     "Indeks semua yang belum" tetap bekerja karena server yang memperluas. */
+  var checkAll = document.querySelector("[data-check-all]");
+  if (checkAll) {
+    checkAll.addEventListener("change", function () {
+      var form = checkAll.closest("form");
+      if (!form) return;
+      form.querySelectorAll('input[name="key"]').forEach(function (box) {
+        box.checked = checkAll.checked;
+      });
+    });
+  }
+
   function legacyCopy(value, done) {
     var area = document.createElement("textarea");
     area.value = value;

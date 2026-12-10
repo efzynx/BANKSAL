@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -50,7 +49,23 @@ type StorageVM struct {
 	Objects   []StorageObjectVM
 	Next      string
 	Bucket    string
+	// Status adalah filter aktif: "" (semua), "belum", atau "sudah".
+	Status string
+	// CountSudah/CountBelum dihitung untuk seluruh objek di halaman ini,
+	// sebelum filter diterapkan.
+	CountSudah int
+	CountBelum int
+	// Truncated menandakan masih ada halaman berikutnya; filter status bekerja
+	// per halaman, bukan seluruh bucket.
+	Truncated bool
+	// BulkLimit adalah plafon objek per satu permintaan indeks massal.
+	BulkLimit int
 }
+
+// bulkIndexMax membatasi jumlah objek per satu permintaan indeks massal.
+// Setiap objek diunduh penuh untuk hash, jadi batching besar hanya membuat
+// satu request HTTP menggantung lama tanpa progres.
+const bulkIndexMax = 25
 
 // StorageCrumb adalah satu potongan breadcrumb.
 type StorageCrumb struct {
@@ -65,8 +80,8 @@ type StorageFolderVM struct {
 }
 
 // storagePage menyusun VM halaman penjelajah untuk satu prefix.
-func (s *server) storagePage(ctx context.Context, prefix, token string) (*StorageVM, error) {
-	vm := &StorageVM{Prefix: prefix, Available: false}
+func (s *server) storagePage(ctx context.Context, prefix, token, status string) (*StorageVM, error) {
+	vm := &StorageVM{Prefix: prefix, Available: false, Status: status, BulkLimit: bulkIndexMax}
 	if s.blob == nil || !s.cfg.R2Configured() {
 		vm.Reason = "Penjelajah hanya tersedia pada LIBRARY_MODE=local dengan R2 terkonfigurasi. " +
 			"Pada mode disk, berkas dibaca dari mesin ini dan tidak punya kunci objek."
@@ -128,12 +143,32 @@ func (s *server) storagePage(ctx context.Context, prefix, token string) (*Storag
 	}
 
 	for _, o := range page.Objects {
+		if indexed[o.Key] != "" {
+			vm.CountSudah++
+		} else {
+			vm.CountBelum++
+		}
+	}
+	vm.Truncated = page.Next != ""
+
+	for _, o := range page.Objects {
+		trackID := indexed[o.Key]
+		switch status {
+		case "belum":
+			if trackID != "" {
+				continue
+			}
+		case "sudah":
+			if trackID == "" {
+				continue
+			}
+		}
 		item := StorageObjectVM{
 			Key:      o.Key,
 			Name:     strings.TrimPrefix(o.Key, prefix),
 			Size:     humanBytes(o.Size),
 			Modified: objectTime(o.LastModified),
-			TrackID:  indexed[o.Key],
+			TrackID:  trackID,
 		}
 		if url, ok, err := s.blob.Presign(ctx, o.Key, 5*time.Minute); err == nil && ok {
 			item.DownloadURL = url
@@ -146,7 +181,11 @@ func (s *server) storagePage(ctx context.Context, prefix, token string) (*Storag
 // handleStorage merender penjelajah bucket.
 func (s *server) handleStorage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	vm, err := s.storagePage(r.Context(), q.Get("prefix"), q.Get("after"))
+	status := q.Get("status")
+	if status != "belum" && status != "sudah" {
+		status = ""
+	}
+	vm, err := s.storagePage(r.Context(), q.Get("prefix"), q.Get("after"), status)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -161,29 +200,131 @@ func (s *server) handleStorage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleStorageIndex memasukkan satu objek bucket ke katalog. Objek diunduh
-// sekali ke berkas sementara (sambil di-hash), tag dibaca, lalu baris tracks
-// ditulis — tanpa perlu salinan permanen di disk.
+// handleStorageIndex memasukkan objek bucket ke katalog. Mendukung satu objek
+// (tombol Indeks per baris), beberapa objek (checkbox), atau seluruh objek yang
+// belum terindeks di halaman ini (mode=belum).
+//
+// Objek diunduh sekali ke berkas sementara (sambil di-hash), tag dibaca, baris
+// tracks ditulis, lalu berkas sementara dihapus — tidak ada salinan permanen.
 func (s *server) handleStorageIndex(w http.ResponseWriter, r *http.Request) {
 	sess, _ := auth.FromContext(r.Context())
-	key := strings.TrimSpace(formValue(r, "key"))
 	prefix := formValue(r, "prefix")
+	status := formValue(r, "status")
 
 	back := "/admin/storage"
 	if prefix != "" {
 		back += "?prefix=" + url.QueryEscape(prefix)
 	}
 
-	_, out, err := library.IndexObject(r.Context(), s.db, s.blob, key)
-	if err != nil {
-		slogWarn(r, err)
-		s.redirectFlash(w, r, back, flashIndeksGagal, path.Base(key))
+	keys := r.PostForm["key"]
+
+	// mode=belum: perluas ke semua objek yang belum terindeks di halaman ini.
+	// Tanpa JavaScript ini satu-satunya cara "pilih semua".
+	mode := formValue(r, "mode")
+	if mode == "belum" {
+		vm, err := s.storagePage(r.Context(), prefix, "", "")
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		keys = keys[:0]
+		for _, o := range vm.Objects {
+			if o.TrackID == "" {
+				keys = append(keys, o.Key)
+			}
+		}
+	}
+
+	// Dedupe: checkbox ganda / baris terkirim dua kali tidak boleh mengunduh
+	// objek yang sama dua kali.
+	seen := make(map[string]struct{}, len(keys))
+	unique := keys[:0]
+	for _, k := range keys {
+		k = strings.TrimPrefix(strings.TrimSpace(k), "/")
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		unique = append(unique, k)
+	}
+	if len(unique) == 0 {
+		s.redirectFlash(w, r, back, flashIndeksKosong, "")
 		return
 	}
 
-	detail := fmt.Sprintf("%s (%s)", key, out)
-	store.LogEventUser(s.db, "object_index", &sess.Identity.UserID, nil, nil, detail)
-	s.redirectFlash(w, r, back, flashIndeks, "")
+	limited := unique
+	if len(limited) > bulkIndexMax {
+		limited = limited[:bulkIndexMax]
+	}
+
+	ok, failed := 0, 0
+	var firstErr error
+	for _, key := range limited {
+		if err := r.Context().Err(); err != nil {
+			failed++
+			continue
+		}
+		_, _, err := library.IndexObject(r.Context(), s.db, s.blob, key)
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", key, err)
+			}
+			continue
+		}
+		ok++
+	}
+
+	// Satu event per batch, bukan per berkas: audit 50 baris untuk satu klik
+	// hanya mengubur aktivitas lain.
+	if len(limited) > 1 {
+		store.LogEventUser(s.db, "object_index_bulk", &sess.Identity.UserID, nil, nil,
+			fmt.Sprintf("%d objek · %s", ok, prefixOrRoot(prefix)))
+	} else if ok == 1 {
+		store.LogEventUser(s.db, "object_index", &sess.Identity.UserID, nil, nil, limited[0])
+	}
+
+	if failed > 0 {
+		slogWarn(r, fmt.Errorf("indeks %d objek gagal: %w", failed, firstErr))
+	}
+
+	vm, err := s.storagePage(r.Context(), prefix, "", status)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	msg := fmt.Sprintf("%d objek diindeks", ok)
+	if failed > 0 {
+		msg += fmt.Sprintf(", %d gagal (lihat log server)", failed)
+	}
+	if len(unique) > len(limited) {
+		msg += fmt.Sprintf(". Batas %d per sekali proses — %d sisanya belum diproses, ulangi untuk melanjutkan.",
+			bulkIndexMax, len(unique)-len(limited))
+	}
+	kind := "success"
+	if failed > 0 {
+		kind = "warning"
+	}
+	s.render(w, r, "admin_storage", &Page{
+		Title:   "Penyimpanan",
+		Nav:     "admin",
+		Active:  "storage",
+		Path:    r.URL.Path,
+		Admin:   true,
+		Storage: vm,
+		Flash:   &Flash{Kind: kind, Text: msg},
+	})
+}
+
+// prefixOrRoot menampilkan prefix untuk detail audit.
+func prefixOrRoot(prefix string) string {
+	if prefix == "" {
+		return "akar bucket"
+	}
+	return prefix
 }
 
 // humanBytes memformat ukuran objek untuk kolom tabel.

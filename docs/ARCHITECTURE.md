@@ -825,7 +825,15 @@ per prefix (folder semu dari common prefix), ukuran, waktu, status katalog
 
 `Indeks` menjalankan `library.IndexObject`: objek dialirkan sekali ke berkas
 sementara sambil dihitung sha256-nya, tag dibaca dari berkas itu, lalu baris
-`tracks` ditulis dan berkas sementara dihapus. Jadi koleksi yang hanya ada di
+`tracks` ditulis dan berkas sementara dihapus.
+
+Indeks bisa massal: checkbox per objek + "Indeks terpilih", atau "Indeks semua
+yang belum" yang memperluas sendiri di server (jalan tanpa JavaScript). Satu
+permintaan dibatasi `bulkIndexMax` (25) objek, karena tiap objek diunduh penuh
+untuk hash — batching besar hanya membuat satu request menggantung tanpa
+progres. Filter `status=belum|sudah` dihitung per halaman (200 objek) dan
+disebutkan di UI saat halaman terpotong. Audit mencatat satu event
+`object_index_bulk` per batch, bukan satu per berkas. Jadi koleksi yang hanya ada di
 bucket (folder dibuat di dashboard R2) bisa masuk katalog tanpa salinan lokal
 permanen. Kunci objek = key relatif terhadap `R2_PREFIX`, sama dengan
 `tracks.path`, sehingga `/stream` langsung menemukan objeknya.

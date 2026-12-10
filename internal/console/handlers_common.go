@@ -43,8 +43,9 @@ const (
 	flashInvalidSandi = "invalid-sandi"
 
 	// Flash penjelajah storage (Fase 4).
-	flashIndeks      = "indeks"
-	flashIndeksGagal = "indeks-gagal"
+	flashIndeks       = "indeks"
+	flashIndeksGagal  = "indeks-gagal"
+	flashIndeksKosong = "indeks-kosong"
 )
 
 // flashText memetakan kode ke copy. Sumber copy: halaman 03 States
@@ -71,8 +72,9 @@ var flashText = map[string]*Flash{
 	flashUserDiri:     {Kind: "error", Text: "Akun sendiri tidak bisa dinonaktifkan dari halaman ini."},
 	flashInvalidSandi: {Kind: "error", Text: "Kata sandi terlalu pendek. Minimal 8 karakter."},
 
-	flashIndeks:      {Kind: "success", Text: "Objek diindeks ke katalog."},
-	flashIndeksGagal: {Kind: "error", Text: "Objek tidak bisa diindeks. Lihat log server untuk sebabnya."},
+	flashIndeks:       {Kind: "success", Text: "Objek diindeks ke katalog."},
+	flashIndeksGagal:  {Kind: "error", Text: "Objek tidak bisa diindeks. Lihat log server untuk sebabnya."},
+	flashIndeksKosong: {Kind: "info", Text: "Tidak ada objek yang dipilih atau belum terindeks di halaman ini."},
 }
 
 // flashFieldText adalah varian pesan per field untuk POST pengaturan yang

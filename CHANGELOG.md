@@ -144,6 +144,10 @@ Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
   `tracks` ditulis, berkas sementara dihapus (`library.IndexObject`).
 - `ListObjectsV2` diimplementasikan sendiri di `internal/storage/r2` (tanpa SDK),
   dengan uji query/pagination dan penolakan prefix `..`.
+- Indeks massal: checkbox per objek + "Indeks semua yang belum" (memperluas di
+  server, tetap jalan tanpa JavaScript), batas 25 objek per permintaan.
+- Filter `Belum terindeks` / `Sudah terindeks` per halaman.
+- Cache pencarian tidak lagi basi setelah impor/indeks (generasi katalog).
 - Belum ada unggah/hapus dari web: unggah butuh presigned PUT + JS, hapus butuh
   keputusan cascade katalog.
 
