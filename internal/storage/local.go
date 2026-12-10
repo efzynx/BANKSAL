@@ -60,7 +60,7 @@ func (l *Local) Head(_ context.Context, key string) (int64, error) {
 }
 
 // Put menolak: mode lokal tidak mengunggah apa pun (berkasnya sudah di sana).
-func (l *Local) Put(context.Context, string, io.Reader, int64, string) error {
+func (l *Local) Put(context.Context, string, io.Reader, int64, string, string) error {
 	return ErrReadOnly
 }
 

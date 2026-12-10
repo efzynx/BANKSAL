@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -37,6 +38,12 @@ type ImportOptions struct {
 	Prune bool
 	// Now mengganti sumber waktu (test).
 	Now func() time.Time
+
+	// Upload mengunggah byte setiap berkas yang berhasil dibaca ke Store.
+	// Idempoten: objek yang sudah ada dengan ukuran sama dilewati.
+	Upload bool
+	// Store wajib bila Upload true.
+	Store storage.Store
 }
 
 // ImportStats adalah ringkasan satu kali impor.
@@ -49,6 +56,10 @@ type ImportStats struct {
 	Failed    int
 	NoTag     int
 	Pruned    int
+	// Uploaded menghitung objek yang benar-benar dikirim; SkippedUpload yang
+	// sudah ada di bucket dengan ukuran sama.
+	Uploaded      int
+	SkippedUpload int
 	// Ready adalah jumlah berkas yang berhasil dibaca pada --dry-run (yang
 	// akan diimpor bila tidak dry-run).
 	Ready int
@@ -63,12 +74,20 @@ const maxReportedErrors = 20
 // Import menelusuri Dir, membaca tag tiap berkas audio, dan menyimpannya ke
 // tabel tracks. Idempoten: berkas yang isinya tidak berubah tidak menyentuh DB.
 //
-// Importer tidak pernah mengunggah apa pun; unggahan adalah langkah terpisah
-// (fase R2), supaya impor bisa diuji tanpa kredensial.
+// Unggahan hanya terjadi bila opts.Upload — langkah terpisah supaya impor bisa
+// diuji tanpa kredensial.
 func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, error) {
 	var stats ImportStats
 	if db == nil {
 		return stats, errors.New("library: import: db nil")
+	}
+	if opts.Upload && opts.Store == nil {
+		// Kesalahan perakitan, bukan berkas buruk: hentikan sebelum menulis
+		// katalog yang isinya tidak pernah sampai ke bucket.
+		return stats, errors.New("library: import: --upload butuh storage.Store")
+	}
+	if opts.Upload && opts.DryRun {
+		return stats, errors.New("library: import: --upload tidak bisa digabung --dry-run")
 	}
 	if strings.TrimSpace(opts.Dir) == "" {
 		return stats, errors.New("library: import: --dir wajib diisi")
@@ -144,6 +163,20 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 			return nil
 		}
 		stats.count(got)
+
+		if opts.Upload && !opts.DryRun {
+			uploaded, err := uploadOne(ctx, opts.Store, p, track)
+			if err != nil {
+				stats.Failed++
+				stats.note(fmt.Sprintf("%s: unggah: %v", key, err))
+				return nil
+			}
+			if uploaded {
+				stats.Uploaded++
+			} else {
+				stats.SkippedUpload++
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -165,6 +198,39 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 			stats.Duplicate, stats.Failed, stats.Pruned))
 	}
 	return stats, nil
+}
+
+// uploadOne mengunggah satu berkas bila objeknya belum ada di storage (atau
+// ukurannya berbeda). Booleannya berarti "benar-benar mengunggah".
+func uploadOne(ctx context.Context, st storage.Store, fullPath string, t store.Track) (bool, error) {
+	if st == nil {
+		return false, errors.New("storage belum dirakit")
+	}
+	if size, err := st.Head(ctx, t.Path); err == nil {
+		if size == t.SizeBytes {
+			return false, nil // sudah ada dan utuh
+		}
+	} else if !errors.Is(err, storage.ErrNotExist) {
+		return false, err
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return true, st.Put(ctx, t.Path, f, t.SizeBytes, mimeOfCodec(t.Codec), t.ContentHash)
+}
+
+// mimeOfCodec menamai isi objek sesuai codec yang tercatat.
+func mimeOfCodec(codec string) string {
+	switch codec {
+	case CodecFLAC:
+		return "audio/flac"
+	case CodecALAC, CodecAAC:
+		return "audio/mp4"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // count menambah penghitung sesuai hasil upsert.

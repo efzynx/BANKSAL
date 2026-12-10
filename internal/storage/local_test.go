@@ -73,7 +73,7 @@ func TestLocalIsReadOnly(t *testing.T) {
 	if url, ok, err := l.Presign(context.Background(), "Tulus/Kelana/02. Kelana.flac", 0); ok || url != "" || err != nil {
 		t.Fatalf("Presign = %q/%v/%v, mau tidak didukung", url, ok, err)
 	}
-	if err := l.Put(context.Background(), "x", strings.NewReader("y"), 1, "audio/flac"); !errors.Is(err, ErrReadOnly) {
+	if err := l.Put(context.Background(), "x", strings.NewReader("y"), 1, "audio/flac", ""); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("Put = %v, mau ErrReadOnly", err)
 	}
 }

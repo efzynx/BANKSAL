@@ -1,0 +1,192 @@
+package r2
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/efzynx/banksal/internal/storage"
+)
+
+// fakeR2 adalah R2 minimum: cukup untuk membuktikan bentuk request yang kita
+// kirim, bukan untuk meniru seluruh perilaku S3.
+func fakeR2(t *testing.T) (*httptest.Server, *Client) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "ada.flac"):
+			w.Header().Set("Content-Length", "4321")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("baca body PUT: %v", err)
+			}
+			sum := sha256.Sum256(body)
+			if got, want := r.Header.Get("x-amz-content-sha256"), hex.EncodeToString(sum[:]); got != want {
+				t.Errorf("x-amz-content-sha256 = %q, mau %q", got, want)
+			}
+			if got := r.Header.Get("Content-Type"); got != "audio/flac" {
+				t.Errorf("Content-Type = %q", got)
+			}
+			if got := r.Header.Get("Authorization"); !strings.HasPrefix(got, algorithm+" Credential=") {
+				t.Errorf("Authorization = %q", got)
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet:
+			// Sajikan byte "abcdefghij" dengan dukungan Range satu rentang.
+			payload := []byte("abcdefghij")
+			w.Header().Set("Content-Type", "audio/flac")
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(payload))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused",
+		AccessKey: "AKIDEXAMPLE",
+		SecretKey: "secret",
+		Bucket:    "bank-music-flac",
+		Endpoint:  srv.URL,
+		Now:       func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return srv, c
+}
+
+// TestPresignPathEncodedOnce menangkap bug yang paling mahal di sini: path yang
+// sudah ter-encode tidak boleh di-escape ulang menjadi %2520, karena signature
+// menandatangani bentuk %20 dan R2 akan menjawab 403.
+func TestPresignPathEncodedOnce(t *testing.T) {
+	_, c := fakeR2(t)
+	raw, ok, err := c.Presign(context.Background(), "Tulus/Kelana/02. Kelana – Hati.flac", 900*time.Second)
+	if err != nil || !ok {
+		t.Fatalf("Presign = %q/%v/%v", raw, ok, err)
+	}
+	if strings.Contains(raw, "%25") {
+		t.Fatalf("path ter-encode dua kali: %s", raw)
+	}
+	// Path pada URL harus sama persis dengan yang ikut ditandatangani.
+	wantPath := "/bank-music-flac/Tulus/Kelana/02.%20Kelana%20%E2%80%93%20Hati.flac"
+	if !strings.Contains(raw, wantPath) {
+		t.Fatalf("URL %s tidak memuat path %s", raw, wantPath)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := u.EscapedPath(); got != wantPath {
+		t.Fatalf("EscapedPath = %q, mau %q", got, wantPath)
+	}
+	if u.Query().Get("X-Amz-Expires") != "900" {
+		t.Fatalf("expires = %q", u.Query().Get("X-Amz-Expires"))
+	}
+}
+
+func TestHeadExistingAndMissing(t *testing.T) {
+	_, c := fakeR2(t)
+	n, err := c.Head(context.Background(), "ada.flac")
+	if err != nil || n != 4321 {
+		t.Fatalf("Head ada = %d/%v", n, err)
+	}
+	if _, err := c.Head(context.Background(), "hilang.flac"); !errors.Is(err, storage.ErrNotExist) {
+		t.Fatalf("Head hilang = %v, mau ErrNotExist", err)
+	}
+}
+
+func TestPutSignsBodyHash(t *testing.T) {
+	_, c := fakeR2(t)
+	body := strings.NewReader("fLaC-ish bytes")
+	sum := sha256.Sum256([]byte("fLaC-ish bytes"))
+	if err := c.Put(context.Background(), "Tulus/a.flac", body, int64(body.Len()), "audio/flac", hex.EncodeToString(sum[:])); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+}
+
+// TestOpenServesRanges membuktikan jalur cadangan /media benar-benar meminta
+// byte yang diminta, bukan seluruh objek.
+func TestOpenServesRanges(t *testing.T) {
+	_, c := fakeR2(t)
+	r, err := c.Open(context.Background(), "x.flac", 10)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer r.Close()
+
+	buf := make([]byte, 3)
+	if n, err := r.Read(buf); err != nil || n != 3 || string(buf) != "abc" {
+		t.Fatalf("Read awal = %q/%d/%v", buf, n, err)
+	}
+	if _, err := r.Seek(7, io.SeekStart); err != nil {
+		t.Fatalf("Seek: %v", err)
+	}
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if got := string(rest); got != "hij" {
+		t.Fatalf("sisa = %q, mau %q", got, "hij")
+	}
+}
+
+// TestPresignRejectsBadTTL menjaga agar TTL tidak pernah nol/negatif (URL tanpa
+// masa berlaku) atau melewati batas S3.
+func TestPresignRejectsBadTTL(t *testing.T) {
+	_, c := fakeR2(t)
+	for _, ttl := range []time.Duration{0, -time.Second, 8 * 24 * time.Hour} {
+		if _, _, err := c.Presign(context.Background(), "a.flac", ttl); err == nil {
+			t.Fatalf("ttl %v diterima, mau error", ttl)
+		}
+	}
+}
+
+func TestPrefixPrepended(t *testing.T) {
+	srv, _ := fakeR2(t)
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "b", Endpoint: srv.URL, Prefix: "/musik/",
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	raw, _, err := c.Presign(context.Background(), "Tulus/a.flac", time.Minute)
+	if err != nil {
+		t.Fatalf("Presign: %v", err)
+	}
+	if !strings.Contains(raw, "/b/musik/Tulus/a.flac") {
+		t.Fatalf("prefix tidak dipakai: %s", raw)
+	}
+}
+
+func TestNewValidates(t *testing.T) {
+	cases := []Config{
+		{Bucket: "b", AccountID: "a"},                    // tanpa kredensial
+		{AccessKey: "k", SecretKey: "s", AccountID: "a"}, // tanpa bucket
+		{AccessKey: "k", SecretKey: "s", Bucket: "b"},    // tanpa account/endpoint
+		{AccessKey: "k", SecretKey: "s", Bucket: "b", Endpoint: "ftp://x"},
+	}
+	for i, cfg := range cases {
+		if _, err := New(cfg); err == nil {
+			t.Errorf("kasus %d: konfigurasi tidak valid diterima", i)
+		}
+	}
+}
+
+var _ = fmt.Sprintf

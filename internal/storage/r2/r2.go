@@ -1,0 +1,529 @@
+// Package r2 adalah klien Cloudflare R2 (S3 API) tanpa SDK.
+//
+// Repo ini sengaja minimal: hanya golang.org/x/crypto dan modernc.org/sqlite.
+// Karena itu SigV4 diimplementasikan sendiri, dan diuji terhadap vektor resmi
+// AWS (lihat sigv4_test.go) — bukan terhadap dirinya sendiri.
+//
+// Yang dipakai addon hanya tiga hal: presign GET (klien mengambil byte langsung
+// dari R2), HEAD (importer melewati objek yang sudah ada), dan PUT (unggahan).
+package r2
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/efzynx/banksal/internal/storage"
+)
+
+const (
+	algorithm = "AWS4-HMAC-SHA256"
+	service   = "s3"
+	// unsignedPayload dipakai untuk presigned URL: byte yang diambil klien tidak
+	// pernah melewati server ini, jadi tidak ada yang bisa di-hash.
+	unsignedPayload = "UNSIGNED-PAYLOAD"
+	// defaultRegion: R2 memakai "auto"; S3 asli butuh region sebenarnya.
+	defaultRegion = "auto"
+)
+
+// Config adalah kredensial dan alamat bucket.
+type Config struct {
+	AccountID string // R2_ACCOUNT_ID
+	AccessKey string // R2_ACCESS_KEY_ID
+	SecretKey string // R2_SECRET_ACCESS_KEY
+	Bucket    string // R2_BUCKET
+	Endpoint  string // R2_ENDPOINT — kosong = https://<account>.r2.cloudflarestorage.com
+	Prefix    string // R2_PREFIX — awalan key objek, opsional
+	Region    string // kosong = auto
+	// HTTP boleh nil. Untuk presign tidak dipakai sama sekali.
+	HTTP *http.Client
+	// Now mengganti jam (test). Nilai harus UTC.
+	Now func() time.Time
+}
+
+// Client adalah implementasi storage.Store di atas R2.
+type Client struct {
+	cfg      Config
+	endpoint *url.URL
+	http     *http.Client
+}
+
+// New memvalidasi konfigurasi dan menyiapkan klien. Kredensial kosong adalah
+// error: pemanggil harus memilih storage lain secara eksplisit.
+func New(cfg Config) (*Client, error) {
+	if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
+		return nil, errors.New("r2: R2_ACCESS_KEY_ID dan R2_SECRET_ACCESS_KEY wajib diisi")
+	}
+	if strings.TrimSpace(cfg.Bucket) == "" {
+		return nil, errors.New("r2: R2_BUCKET wajib diisi")
+	}
+	raw := strings.TrimSpace(cfg.Endpoint)
+	if raw == "" {
+		if strings.TrimSpace(cfg.AccountID) == "" {
+			return nil, errors.New("r2: R2_ACCOUNT_ID wajib diisi bila R2_ENDPOINT kosong")
+		}
+		raw = "https://" + cfg.AccountID + ".r2.cloudflarestorage.com"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("r2: R2_ENDPOINT %q tidak valid", cfg.Endpoint)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return nil, fmt.Errorf("r2: R2_ENDPOINT %q harus http(s)", cfg.Endpoint)
+	}
+	if cfg.Region == "" {
+		cfg.Region = defaultRegion
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 5 * time.Minute}
+	}
+	if cfg.Now == nil {
+		cfg.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &Client{cfg: cfg, endpoint: u, http: cfg.HTTP}, nil
+}
+
+// objectPath menyusun path gaya S3 (/<bucket>/<prefix><key>) dan meng-encode
+// setiap segmen. Kunci objek berasal dari nama berkas, jadi bisa berisi spasi
+// atau karakter non-ASCII.
+func (c *Client) objectPath(key string) string {
+	key = strings.TrimPrefix(key, "/")
+	if p := strings.Trim(c.cfg.Prefix, "/"); p != "" {
+		key = p + "/" + key
+	}
+	return "/" + c.cfg.Bucket + "/" + uriEncode(key, false)
+}
+
+// Presign membuat URL GET bertanda tangan dengan masa berlaku ttl.
+//
+// ok selalu true bila tidak ada error: R2 memang bisa memberi URL langsung.
+func (c *Client) Presign(_ context.Context, key string, ttl time.Duration) (string, bool, error) {
+	u, err := c.presign(http.MethodGet, key, ttl)
+	if err != nil {
+		return "", false, err
+	}
+	return u, true, nil
+}
+
+// presign membangun URL bertanda tangan untuk satu objek.
+func (c *Client) presign(method, key string, ttl time.Duration) (string, error) {
+	enc := c.objectPath(key)
+	q, err := c.presignQuery(method, enc, c.endpoint.Host, ttl)
+	if err != nil {
+		return "", err
+	}
+	// Path di canonical request sudah ter-encode sekali (itu yang ditandatangani).
+	// url.URL.Path berisi bentuk ter-decode, sedangkan RawPath menyimpan bentuk
+	// ter-encode; mengisi Path dengan string ber-% membuat String() meng-escape
+	// ulang menjadi %2520 dan signature tidak lagi cocok dengan path yang
+	// dikirim — R2 menjawab 403 tanpa menjelaskan sebabnya.
+	decoded, err := url.PathUnescape(enc)
+	if err != nil {
+		return "", fmt.Errorf("r2: pathobjek %q tidak bisa di-decode: %w", key, err)
+	}
+	u := *c.endpoint
+	u.Path = decoded
+	u.RawPath = enc
+	u.RawQuery = q
+	return u.String(), nil
+}
+
+// presignQuery menghasilkan query bertanda tangan untuk host+path tertentu.
+// host dipisahkan supaya vektor uji resmi AWS (yang memakai virtual-host style)
+// bisa dibuktikan terhadap fungsi yang sama dengan yang menandatangani R2.
+func (c *Client) presignQuery(method, path, host string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		return "", errors.New("r2: ttl presign harus > 0")
+	}
+	// Batas keras S3: 7 hari. BANKSAL sendiri memakai 900 detik.
+	if ttl > 7*24*time.Hour {
+		return "", errors.New("r2: ttl presign maksimal 7 hari")
+	}
+	now := c.cfg.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := dateStamp + "/" + c.cfg.Region + "/" + service + "/aws4_request"
+
+	q := url.Values{}
+	q.Set("X-Amz-Algorithm", algorithm)
+	q.Set("X-Amz-Credential", c.cfg.AccessKey+"/"+scope)
+	q.Set("X-Amz-Date", amzDate)
+	q.Set("X-Amz-Expires", fmt.Sprintf("%d", int(ttl/time.Second)))
+	q.Set("X-Amz-SignedHeaders", "host")
+
+	canonicalHeaders := "host:" + host + "\n"
+	canonicalRequest := strings.Join([]string{
+		method,
+		path,
+		canonicalQuery(q),
+		canonicalHeaders,
+		"host",
+		unsignedPayload,
+	}, "\n")
+
+	sig := sign(c.cfg.SecretKey, c.cfg.Region, dateStamp, amzDate, canonicalRequest)
+	q.Set("X-Amz-Signature", sig)
+	return canonicalQuery(q), nil
+}
+
+// Head mengembalikan ukuran objek.
+func (c *Client) Head(ctx context.Context, key string) (int64, error) {
+	resp, err := c.do(ctx, http.MethodHead, key, nil, 0, "", "")
+	if err != nil {
+		return 0, err
+	}
+	defer drainClose(resp)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return resp.ContentLength, nil
+	case http.StatusNotFound:
+		return 0, storage.ErrNotExist
+	default:
+		return 0, statusError("HEAD", key, resp)
+	}
+}
+
+// Put mengunggah objek. sha256Hex wajib: S3 menandatangani hash body, dan
+// importer sudah menghitungnya saat membaca berkas (tidak ada pembacaan kedua).
+func (c *Client) Put(ctx context.Context, key string, r io.Reader, size int64, contentType, sha256Hex string) error {
+	if sha256Hex == "" {
+		return errors.New("r2: Put membutuhkan sha256 isi objek")
+	}
+	resp, err := c.do(ctx, http.MethodPut, key, io.LimitReader(r, size), size, contentType, strings.ToLower(sha256Hex))
+	if err != nil {
+		return err
+	}
+	defer drainClose(resp)
+	if resp.StatusCode/100 != 2 {
+		return statusError("PUT", key, resp)
+	}
+	return nil
+}
+
+// Delete menghapus objek. Tidak ada di jalur addon; dipakai operasi manual.
+func (c *Client) Delete(ctx context.Context, key string) error {
+	resp, err := c.do(ctx, http.MethodDelete, key, nil, 0, "", emptySHA256)
+	if err != nil {
+		return err
+	}
+	defer drainClose(resp)
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound {
+		return statusError("DELETE", key, resp)
+	}
+	return nil
+}
+
+// Open mengembalikan reader untuk proxy Range. Implementasinya melakukan satu
+// GET ber-Range per Read: cukup benar untuk cadangan, tapi jalur utama R2 adalah
+// presigned URL (klien mengambil langsung), jadi ini tidak dipakai rutin.
+func (c *Client) Open(ctx context.Context, key string, size int64) (io.ReadSeekCloser, error) {
+	if size <= 0 {
+		n, err := c.Head(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		size = n
+	}
+	return &objectReader{ctx: ctx, c: c, key: key, size: size}, nil
+}
+
+// do menjalankan satu request bertanda tangan header (SigV4 Authorization).
+func (c *Client) do(ctx context.Context, method, key string, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
+	if payloadHash == "" {
+		payloadHash = emptySHA256
+	}
+	path := c.objectPath(key)
+	now := c.cfg.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := dateStamp + "/" + c.cfg.Region + "/" + service + "/aws4_request"
+
+	headers := map[string]string{
+		"host":                 c.endpoint.Host,
+		"x-amz-content-sha256": payloadHash,
+		"x-amz-date":           amzDate,
+	}
+	if contentType != "" {
+		headers["content-type"] = contentType
+	}
+
+	canonicalRequest := strings.Join([]string{
+		method,
+		path,
+		"",
+		canonicalHeaders(headers),
+		signedHeaders(headers),
+		payloadHash,
+	}, "\n")
+	sig := sign(c.cfg.SecretKey, c.cfg.Region, dateStamp, amzDate, canonicalRequest)
+
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint.Scheme+"://"+c.endpoint.Host+path, body)
+	if err != nil {
+		return nil, fmt.Errorf("r2: susun request: %w", err)
+	}
+	if size > 0 {
+		req.ContentLength = size
+	}
+	for k, v := range headers {
+		if k == "host" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Authorization", fmt.Sprintf(
+		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		algorithm, c.cfg.AccessKey, scope, signedHeaders(headers), sig))
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("r2: %s %s: %w", method, key, err)
+	}
+	return resp, nil
+}
+
+// ---- SigV4 -----------------------------------------------------------------
+
+const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// sign menghitung signature SigV4 untuk service s3.
+func sign(secret, region, dateStamp, amzDate, canonicalRequest string) string {
+	return signWithService(secret, region, service, dateStamp, amzDate, canonicalRequest)
+}
+
+// signWithService adalah inti SigV4. service diparameterkan supaya vektor uji
+// resmi AWS (yang memakai service "service") bisa dipakai apa adanya.
+func signWithService(secret, region, svc, dateStamp, amzDate, canonicalRequest string) string {
+	scope := dateStamp + "/" + region + "/" + svc + "/aws4_request"
+	stringToSign := strings.Join([]string{
+		algorithm,
+		amzDate,
+		scope,
+		sha256Hex([]byte(canonicalRequest)),
+	}, "\n")
+
+	key := hmacSHA256([]byte("AWS4"+secret), dateStamp)
+	key = hmacSHA256(key, region)
+	key = hmacSHA256(key, svc)
+	key = hmacSHA256(key, "aws4_request")
+	return hex.EncodeToString(hmacSHA256(key, stringToSign))
+}
+
+// canonicalQuery menyusun query kanonik: nama dan nilai di-encode RFC 3986,
+// diurutkan berdasarkan nama lalu nilai.
+func canonicalQuery(q url.Values) string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		values := append([]string(nil), q[k]...)
+		sort.Strings(values)
+		for j, v := range values {
+			if i > 0 || j > 0 {
+				b.WriteByte('&')
+			}
+			b.WriteString(uriEncode(k, true))
+			b.WriteByte('=')
+			b.WriteString(uriEncode(v, true))
+		}
+	}
+	return b.String()
+}
+
+// canonicalHeaders menyusun "name:value\n" terurut. Nama header sudah lowercase,
+// dan nilai dinormalisasi: spasi/tab berurutan di dalam nilai diciutkan menjadi
+// satu spasi. Vektor resmi AWS get-header-value-trim membuktikannya
+// ("a   b   c" → "a b c"); tanpa penciutan, signature berbeda dari yang AWS
+// hitung dan R2 menjawab 403 tanpa menjelaskan sebabnya.
+func canonicalHeaders(h map[string]string) string {
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, k := range names {
+		b.WriteString(k)
+		b.WriteByte(':')
+		b.WriteString(normalizeHeaderValue(h[k]))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// normalizeHeaderValue memotong spasi pinggir dan menciutkan spasi/tab
+// berurutan di tengah nilai menjadi satu spasi.
+func normalizeHeaderValue(v string) string {
+	v = strings.TrimSpace(v)
+	if !strings.ContainsAny(v, "\t\n\r  ") {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v))
+	space := false
+	for _, r := range v {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// signedHeaders mengembalikan daftar nama header terurut dipisah ';'.
+func signedHeaders(h map[string]string) string {
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ";")
+}
+
+// uriEncode meng-encode sesuai RFC 3986: hanya A-Z a-z 0-9 - _ . ~ yang
+// dibiarkan. encodeSlash=false mempertahankan '/' (path objek).
+func uriEncode(s string, encodeSlash bool) string {
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/4)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case ch >= 'A' && ch <= 'Z', ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9',
+			ch == '-', ch == '_', ch == '.', ch == '~':
+			b.WriteByte(ch)
+		case ch == '/' && !encodeSlash:
+			b.WriteByte(ch)
+		default:
+			const hexDigits = "0123456789ABCDEF"
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[ch>>4])
+			b.WriteByte(hexDigits[ch&0x0f])
+		}
+	}
+	return b.String()
+}
+
+func hmacSHA256(key []byte, data string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(data))
+	return m.Sum(nil)
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// statusError mengubah respons gagal menjadi error yang menyebut operasi dan
+// key, dengan potongan body untuk diagnosis (R2 mengirim XML <Error>).
+func statusError(op, key string, resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return fmt.Errorf("r2: %s %s: HTTP %d: %s", op, key, resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// drainClose menutup body sambil menghabiskan sisa byte supaya koneksi bisa
+// dipakai ulang.
+func drainClose(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+}
+
+// objectReader membaca objek lewat ranged GET. Seek hanya memindahkan offset;
+// byte diambil saat Read, jadi tidak ada buffering seluruh berkas.
+type objectReader struct {
+	ctx  context.Context
+	c    *Client
+	key  string
+	size int64
+	off  int64
+}
+
+func (o *objectReader) Read(p []byte) (int, error) {
+	if o.off >= o.size {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if rem := o.size - o.off; n > rem {
+		n = rem
+	}
+
+	path := o.c.objectPath(o.key)
+	now := o.c.cfg.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := dateStamp + "/" + o.c.cfg.Region + "/" + service + "/aws4_request"
+	rangeVal := fmt.Sprintf("bytes=%d-%d", o.off, o.off+n-1)
+
+	headers := map[string]string{
+		"host":                 o.c.endpoint.Host,
+		"range":                rangeVal,
+		"x-amz-content-sha256": emptySHA256,
+		"x-amz-date":           amzDate,
+	}
+	canonicalRequest := strings.Join([]string{
+		http.MethodGet, path, "", canonicalHeaders(headers), signedHeaders(headers), emptySHA256,
+	}, "\n")
+	sig := sign(o.c.cfg.SecretKey, o.c.cfg.Region, dateStamp, amzDate, canonicalRequest)
+
+	req, err := http.NewRequestWithContext(o.ctx, http.MethodGet,
+		o.c.endpoint.Scheme+"://"+o.c.endpoint.Host+path, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Range", rangeVal)
+	req.Header.Set("x-amz-content-sha256", emptySHA256)
+	req.Header.Set("x-amz-date", amzDate)
+	req.Header.Set("Authorization", fmt.Sprintf(
+		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		algorithm, o.c.cfg.AccessKey, scope, signedHeaders(headers), sig))
+
+	resp, err := o.c.http.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("r2: GET range %s: %w", o.key, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+		return 0, statusError("GET", o.key, resp)
+	}
+	read, err := io.ReadFull(resp.Body, p[:n])
+	o.off += int64(read)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return read, err
+	}
+	return read, nil
+}
+
+func (o *objectReader) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+		o.off = offset
+	case io.SeekCurrent:
+		o.off += offset
+	case io.SeekEnd:
+		o.off = o.size + offset
+	default:
+		return 0, errors.New("r2: whence tidak dikenal")
+	}
+	if o.off < 0 {
+		o.off = 0
+	}
+	return o.off, nil
+}
+
+func (o *objectReader) Close() error { return nil }
