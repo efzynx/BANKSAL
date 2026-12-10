@@ -53,11 +53,11 @@ func (j *Job) fetchBlock(idx int) {
 			lastErr = io.ErrUnexpectedEOF
 		} else {
 			lastErr = err
-			// 404/429 tidak membaik dengan cepat; job ditandai gagal supaya
-			// handler bisa memetakan 404/429 dan request berikutnya membangun
-			// ulang job.
+			// 404/429/sesi ditolak tidak membaik dengan cepat; job ditandai
+			// gagal supaya handler bisa memetakan 404/429/502 dan request
+			// berikutnya membangun ulang job.
 			var rl *upstream.ErrRateLimited
-			if errors.Is(err, upstream.ErrNotFound) || errors.As(err, &rl) {
+			if errors.Is(err, upstream.ErrNotFound) || errors.Is(err, upstream.ErrSessionRejected) || errors.As(err, &rl) {
 				j.fail(errUpstream("ambil blok "+j.id, err))
 				return
 			}

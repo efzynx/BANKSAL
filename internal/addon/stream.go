@@ -87,6 +87,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusTooManyRequests, errorBody{Error: "upstream rate limited"})
 				return
 			}
+			if errors.Is(perr, upstream.ErrSessionRejected) {
+				writeUnavailable(w, perr)
+				return
+			}
 			// 6. Upstream gagal: 503 + Retry-After 3.
 			w.Header().Set("Retry-After", "3")
 			writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "upstream unavailable"})
@@ -177,6 +181,14 @@ func writePlain(w http.ResponseWriter, status int, body string, retry int) {
 func writeUnavailable(w http.ResponseWriter, err error) {
 	if errors.Is(err, upstream.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, errorBody{Error: "unknown track"})
+		return
+	}
+	if errors.Is(err, upstream.ErrSessionRejected) {
+		// Gerbang sesi upstream: bukan gangguan, bukan juga kesalahan klien.
+		// 502 dengan pesan sendiri supaya operator tahu yang harus diperbarui
+		// adalah token `s`, bukan menarik ulang cache.
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusBadGateway, errorBody{Error: "upstream session expired"})
 		return
 	}
 	var rl *upstream.ErrRateLimited

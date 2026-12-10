@@ -185,6 +185,11 @@ func (f *fakeCatalogue) fail(w http.ResponseWriter, mode string) bool {
 	case "502":
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 		return true
+	case "401":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"SESSION_REQUIRED"}`))
+		return true
 	}
 	return false
 }
@@ -604,6 +609,25 @@ func TestStreamUpstreamDown(t *testing.T) {
 	}
 }
 
+// TestStreamSessionExpired memastikan gerbang sesi upstream dipetakan ke 502
+// dengan pesan sendiri, bukan 503 "upstream unavailable": 503 mengundang
+// retry yang tidak akan pernah berhasil sampai token `s` diganti.
+func TestStreamSessionExpired(t *testing.T) {
+	env := newTestEnv(t)
+	env.cat.setMode("401")
+
+	rec := env.do(t, http.MethodGet, env.streamURL("tr-01"))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, mau 502 (%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, mau 60", got)
+	}
+	if !strings.Contains(rec.Body.String(), "session expired") {
+		t.Fatalf("body = %s, mau memuat session expired", rec.Body.String())
+	}
+}
+
 // holdWriter menahan body response supaya slot stream tetap dipegang.
 type holdWriter struct {
 	mu      sync.Mutex
@@ -944,7 +968,7 @@ func TestHealthzShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("bukan JSON: %v", err)
 	}
-	for _, field := range []string{"ok", "auth", "hosts", "catalogue", "cached", "key", "unlimited", "daily", "keyDaily"} {
+	for _, field := range []string{"ok", "auth", "hosts", "catalogue", "cached", "key", "unlimited", "upstream_session", "daily", "keyDaily"} {
 		if _, ok := raw[field]; !ok {
 			t.Fatalf("field %q tidak ada di healthz: %v", field, raw)
 		}
@@ -954,6 +978,9 @@ func TestHealthzShape(t *testing.T) {
 	}
 	if hosts, ok := raw["hosts"].([]any); !ok || len(hosts) != 0 {
 		t.Fatalf("hosts = %v, mau array kosong", raw["hosts"])
+	}
+	if raw["upstream_session"] != false {
+		t.Fatalf("upstream_session = %v, mau false saat sesi belum disetel", raw["upstream_session"])
 	}
 	daily, _ := raw["daily"].(map[string]any)
 	if daily == nil {

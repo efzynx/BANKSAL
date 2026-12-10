@@ -23,6 +23,7 @@ const (
 	mode404   = "404"
 	mode429   = "429"
 	mode502   = "502"
+	mode401   = "401"
 	modeStall = "stall"
 )
 
@@ -38,6 +39,7 @@ type fakeCatalog struct {
 	searchHits  int
 	releaseHits int
 	ranges      []string
+	sParams     []string
 	data        []byte
 	pluralOnly  bool
 }
@@ -132,6 +134,7 @@ func (f *fakeCatalog) handleTrack(w http.ResponseWriter, r *http.Request) {
 	if rh := r.Header.Get("Range"); rh != "" {
 		f.ranges = append(f.ranges, rh)
 	}
+	f.sParams = append(f.sParams, r.URL.Query().Get("s"))
 	f.mu.Unlock()
 
 	if mode == modeStall {
@@ -204,6 +207,11 @@ func (f *fakeCatalog) fail(w http.ResponseWriter, mode string) bool {
 		return true
 	case mode502:
 		http.Error(w, "bad gateway", http.StatusBadGateway)
+		return true
+	case mode401:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"SESSION_REQUIRED"}`))
 		return true
 	}
 	return false

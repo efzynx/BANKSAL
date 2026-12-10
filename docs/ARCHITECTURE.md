@@ -119,6 +119,8 @@ Semua nilai divalidasi saat boot; gagal validasi = keluar dengan pesan jelas.
 | `CATALOG_BASE` | `https://tracks.monochrome.st` | katalog |
 | `UPSTREAM_FALLBACKS` | — | koma, dicoba setelah `CATALOG_BASE` |
 | `STREAM_BASE` | — | koma, host audio; default = katalog |
+| `UPSTREAM_SESSION_FILE` | — | file token `?s=` audio; dibaca ulang tiap detik |
+| `UPSTREAM_SESSION` | — | token `?s=` statis (butuh restart); kalah dari file |
 | `UPSTREAM_USER_AGENT` | UA Chrome desktop | override |
 | `DAILY_TRACKS_PER_IP` | `120` | seed `kuota_per_ip` |
 | `DAILY_BUDGET_GB` | `20` | seed `budget_harian` |
@@ -303,6 +305,9 @@ dibaca dari 1 KiB pertama (FLAC STREAMINFO). `format` = container atau codec.
   dengan copy dari States.
 - Track tidak ada di katalog: `404`. Upstream 502/timeout saat track valid:
   `503` + `Retry-After: 3`.
+- Sesi audio upstream ditolak (token `?s=` kosong/kedaluwarsa):
+  `502 {"error":"upstream session expired"}` + `Retry-After: 60`. Sengaja bukan
+  503: retry tidak akan pernah berhasil sampai operator mengganti token.
 - Signed URL salah/kedaluwarsa: `403 {"error":"link expired or invalid"}`.
 - Range tidak bisa diparse: `416` + `Content-Range: bytes */<total|*>`.
 - Manifest: `Cache-Control: public, max-age=600`. Media: `private, max-age=3600`.
@@ -447,6 +452,14 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
 - Search: `GET <CATALOG_BASE>/search?q=`.
 - Judul album: `GET <CATALOG_BASE>/release/<id>` (baca field judul; cache 10 mnt).
 - Audio: `GET <STREAM_BASE atau CATALOG_BASE>/track/<id>` dengan `Range`.
+- Sesi audio: katalog menolak `/track/` tanpa `?s=<session>` (`401
+  SESSION_REQUIRED`). bd-addon menempelkan token dari `UPSTREAM_SESSION_FILE`
+  (dibaca ulang tiap detik; menang atas env) atau `UPSTREAM_SESSION` (statis).
+  File menerima token mentah atau JSON `{"session":"…","expires":…}` — bentuk
+  isi localStorage `playback-session` klien resmi. Tanpa token, URL dikirim apa
+  adanya dan handler menjawab `502 upstream session expired`.
+- 401/403 dari endpoint audio = `ErrSessionRejected`: fatal, tidak dicoba ke
+  base lain, dan job cache ditandai gagal (bukan retry 4×).
 - UA dari `UPSTREAM_USER_AGENT`; timeout 15 s; fallback base berurutan.
 - Jangan mengubah/menambah endpoint upstream di luar ini.
 

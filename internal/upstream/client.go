@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -48,6 +49,11 @@ var ErrUpstream = errors.New("upstream: gagal")
 type ErrRateLimited struct {
 	RetryAfter int
 }
+
+// ErrSessionRejected menandai 401/403 dari endpoint audio upstream: token `s`
+// tidak ada, kedaluwarsa, atau ditolak. Tidak layak dicoba ulang di base lain
+// karena gerbangnya ada di sesi, bukan di host.
+var ErrSessionRejected = errors.New("upstream: sesi audio ditolak")
 
 // Error memenuhi error.
 func (e *ErrRateLimited) Error() string {
@@ -126,6 +132,10 @@ type Client struct {
 	streamBases []string
 	ua          string
 
+	// session menyediakan token `s` untuk endpoint audio. Nil jika operator
+	// tidak mengonfigurasi sesi (URL dikirim apa adanya).
+	session *sessionProvider
+
 	// http dipakai untuk permintaan kecil (JSON, ukuran) dan punya timeout
 	// total 15 detik.
 	http *http.Client
@@ -177,6 +187,7 @@ func New(cfg *config.Config) *Client {
 		fallbacks:   fallbacks,
 		streamBases: streams,
 		ua:          ua,
+		session:     newSessionProvider(cfg.UpstreamSession, cfg.UpstreamSessionFile),
 		http:        &http.Client{Timeout: requestTimeout, Transport: transport},
 		stream:      &http.Client{Transport: transport},
 		titles:      make(map[string]titleEntry),
@@ -265,13 +276,54 @@ func releasePaths(id string) []string {
 	return []string{"/release/" + esc, "/releases/" + esc}
 }
 
+// SessionConfigured melaporkan apakah operator sudah menitipkan token `s`.
+// Handler memakainya untuk membedakan "belum disetel" dari "kedaluwarsa".
+func (c *Client) SessionConfigured() bool {
+	return c != nil && c.session.enabled()
+}
+
+// audioURL merakit URL audio `<base>/track/<id>` dan menempelkan `?s=<token>`
+// bila sesi dikonfigurasi. Tanpa token, URL dikirim apa adanya (perilaku lama).
+func (c *Client) audioURL(base, id string) string {
+	raw := base + "/track/" + url.PathEscape(id)
+	tok := c.session.token()
+	if c.session.consumeReadErr() {
+		slog.Warn("upstream: file sesi audio tidak terbaca; token lama dipertahankan",
+			"path", c.session.file)
+	}
+	if tok == "" {
+		return raw
+	}
+	sep := "?"
+	if strings.Contains(raw, "?") {
+		sep = "&"
+	}
+	return raw + sep + "s=" + url.QueryEscape(tok)
+}
+
+// classifyAudio seperti classify, tetapi 401/403 diterjemahkan menjadi
+// ErrSessionRejected: gerbang audio upstream memang berbasis sesi.
+func (c *Client) classifyAudio(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		c.session.noteRejected()
+		if c.session.consumeRejected() {
+			configured := c.session.enabled()
+			slog.Warn("upstream: endpoint audio menolak sesi",
+				"status", resp.StatusCode, "sesi_dikonfigurasi", configured)
+		}
+		return fmt.Errorf("%w: HTTP %d", ErrSessionRejected, resp.StatusCode)
+	}
+	return classify(resp)
+}
+
 // TrackSize mengembalikan ukuran satu track lewat Range 0-0 dan Content-Range,
 // dengan fallback base berurutan. Content-Length dipakai bila Content-Range
 // tidak ada.
 func (c *Client) TrackSize(ctx context.Context, id string) (int64, error) {
 	var lastErr error
 	for _, base := range c.streamBases {
-		rawURL := base + "/track/" + url.PathEscape(id)
+		rawURL := c.audioURL(base, id)
 		header := http.Header{}
 		header.Set("Range", probeRange)
 		header.Set("Accept", "*/*")
@@ -280,7 +332,7 @@ func (c *Client) TrackSize(ctx context.Context, id string) (int64, error) {
 			lastErr = err
 			continue
 		}
-		cerr := classify(resp)
+		cerr := c.classifyAudio(resp)
 		if cerr != nil {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
@@ -307,7 +359,7 @@ func (c *Client) TrackSize(ctx context.Context, id string) (int64, error) {
 func (c *Client) OpenTrack(ctx context.Context, id string, from, to int64) (io.ReadCloser, int, error) {
 	var lastErr error
 	for _, base := range c.streamBases {
-		rawURL := base + "/track/" + url.PathEscape(id)
+		rawURL := c.audioURL(base, id)
 		header := http.Header{}
 		header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
 		header.Set("Accept", "*/*")
@@ -327,7 +379,7 @@ func (c *Client) OpenTrack(ctx context.Context, id string, from, to int64) (io.R
 			resp.Body.Close()
 			return nil, resp.StatusCode, &ErrRateLimited{RetryAfter: ra}
 		default:
-			cerr := classify(resp)
+			cerr := c.classifyAudio(resp)
 			resp.Body.Close()
 			lastErr = cerr
 			if fatal(cerr) {
@@ -445,7 +497,7 @@ func fatal(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrSessionRejected) {
 		return true
 	}
 	var rl *ErrRateLimited
