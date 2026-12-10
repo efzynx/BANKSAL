@@ -295,6 +295,8 @@ tombol.
 | GET | `/admin/pengaturan` | owner | form 6 setelan |
 | POST | `/admin/pengaturan` | owner + CSRF | simpan; validasi; gagal → nilai lama dipakai + pesan |
 | GET | `/admin/pengguna` | owner | daftar akun + form buat/ubah |
+| GET | `/admin/storage` | owner | penjelajah bucket R2 (folder, objek, unduh) |
+| POST | `/admin/storage/indeks` | owner + CSRF | indeks satu objek R2 ke tabel `tracks` |
 | POST | `/admin/pengguna/buat` | owner + CSRF | buat akun (username, display, role, password) |
 | POST | `/admin/pengguna/ubah` | owner + CSRF | nonaktifkan akun atau reset kata sandi |
 | GET | `/api/status?key=` | publik | JSON status/kuota (lihat §6.3) |
@@ -815,7 +817,29 @@ codec yang tercatat (`audio/flac`, `audio/mp4`), bukan dari ekstensi.
 `--upload` menolak `--dry-run`, dan menolak mode disk (`Local.Put` →
 `ErrReadOnly`): berkasnya sudah ada di disk, tidak ada yang perlu dikirim.
 
-### 16.7 Kualitas di manifest
+### 16.7 Penjelajah bucket (`/admin/storage`)
+
+Owner bisa melihat isi bucket tanpa membuka dashboard Cloudflare: daftar objek
+per prefix (folder semu dari common prefix), ukuran, waktu, status katalog
+(`Terindeks`/`Belum`), tautan **Unduh** presigned 5 menit, dan tombol **Indeks**.
+
+`Indeks` menjalankan `library.IndexObject`: objek dialirkan sekali ke berkas
+sementara sambil dihitung sha256-nya, tag dibaca dari berkas itu, lalu baris
+`tracks` ditulis dan berkas sementara dihapus. Jadi koleksi yang hanya ada di
+bucket (folder dibuat di dashboard R2) bisa masuk katalog tanpa salinan lokal
+permanen. Kunci objek = key relatif terhadap `R2_PREFIX`, sama dengan
+`tracks.path`, sehingga `/stream` langsung menemukan objeknya.
+
+`internal/storage.ListPage`/`Browser` adalah antarmuka opsional: konsol hanya
+menampilkan penjelajah bila storage aktif adalah R2. Mode disk tidak punya kunci
+objek, dan halaman menjelaskan itu alih-alih menampilkan tabel kosong.
+
+Yang **belum** ada di halaman ini: unggah dan hapus. Unggah butuh presigned PUT
++ UI berbasis JavaScript (byte langsung browser → R2); hapus butuh keputusan
+cascade katalog (baris `tracks` ikut dihapus atau ditolak). Keduanya sengaja
+tidak dibuat setengah jadi.
+
+### 16.8 Kualitas di manifest
 
 `checkValidLossless: 0` dan setelan `quality` hanya punya satu nilai,
 `original`: byte dikirim apa adanya. Menawarkan beberapa tingkat kualitas berarti

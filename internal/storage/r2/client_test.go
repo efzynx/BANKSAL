@@ -190,3 +190,78 @@ func TestNewValidates(t *testing.T) {
 }
 
 var _ = fmt.Sprintf
+
+// TestListUsesPrefixAndPagination memastikan ListObjectsV2 menandatangani query
+// yang benar, memakai path bucket tanpa garis miring, dan mengembalikan key
+// relatif terhadap R2_PREFIX — key itulah yang dipakai tracks.path.
+func TestListUsesPrefixAndPagination(t *testing.T) {
+	var gotQuery url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bank-music-flac" {
+			t.Errorf("path = %q, mau /bank-music-flac (tanpa garis miring)", r.URL.Path)
+		}
+		gotQuery = r.URL.Query()
+		if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, algorithm+" Credential=") {
+			t.Errorf("Authorization = %q", auth)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok-2</NextContinuationToken>
+  <Contents>
+    <Key>Music/Tulus/Kelana/02. Kelana.flac</Key>
+    <Size>14225407</Size>
+    <LastModified>2026-12-10T09:00:00.000Z</LastModified>
+  </Contents>
+  <CommonPrefixes><Prefix>Music/Hindia/</Prefix></CommonPrefixes>
+</ListBucketResult>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank-music-flac", Endpoint: srv.URL, Prefix: "Music",
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	page, err := c.List(context.Background(), "Tulus/", "/", "tok-1", 50)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := gotQuery.Get("prefix"); got != "Music/Tulus/" {
+		t.Errorf("prefix terkirim = %q, mau Music/Tulus/", got)
+	}
+	if got := gotQuery.Get("continuation-token"); got != "tok-1" {
+		t.Errorf("token = %q", got)
+	}
+	if got := gotQuery.Get("list-type"); got != "2" {
+		t.Errorf("list-type = %q", got)
+	}
+	if got := gotQuery.Get("max-keys"); got != "50" {
+		t.Errorf("max-keys = %q", got)
+	}
+	if len(page.Objects) != 1 || page.Objects[0].Key != "Tulus/Kelana/02. Kelana.flac" {
+		t.Fatalf("objek = %+v, mau key tanpa awalan Music/", page.Objects)
+	}
+	if page.Objects[0].Size != 14225407 {
+		t.Errorf("size = %d", page.Objects[0].Size)
+	}
+	if len(page.Prefixes) != 1 || page.Prefixes[0] != "Hindia/" {
+		t.Fatalf("common prefix = %v, mau Hindia/", page.Prefixes)
+	}
+	if page.Next != "tok-2" {
+		t.Errorf("Next = %q, mau tok-2", page.Next)
+	}
+}
+
+// TestListRejectsDotDot: prefix dari UI tidak boleh bisa keluar dari R2_PREFIX.
+func TestListRejectsDotDot(t *testing.T) {
+	_, c := fakeR2(t)
+	if _, err := c.List(context.Background(), "../../lain/", "/", "", 10); err == nil {
+		t.Fatal("prefix '..' diterima, mau error")
+	}
+}

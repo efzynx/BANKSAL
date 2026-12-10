@@ -21,6 +21,7 @@ import (
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/console"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -73,7 +74,7 @@ func newHarness(t *testing.T) *harness {
 
 // newHarnessWith sama seperti newHarness, dengan kesempatan mengubah config
 // sebelum konsol dirakit (mis. mengisi BANKSAL_PUBLIC_BASE_URL).
-func newHarnessWith(t *testing.T, tweak func(*config.Config)) *harness {
+func newHarnessWith(t *testing.T, tweak func(*config.Config), storageOpt ...storage.Store) *harness {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -127,7 +128,11 @@ func newHarnessWith(t *testing.T, tweak func(*config.Config)) *harness {
 	t.Cleanup(lim.Close)
 
 	clock := newFakeClock()
-	handler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Now: clock.Now})
+	opts := console.Options{Limits: lim, Now: clock.Now}
+	if len(storageOpt) > 0 {
+		opts.Storage = storageOpt[0]
+	}
+	handler := console.NewWithOptions(db, cfg, opts)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 

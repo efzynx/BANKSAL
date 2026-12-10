@@ -21,6 +21,7 @@ import (
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 	"github.com/efzynx/banksal/web"
 )
@@ -49,9 +50,10 @@ type healthFail struct {
 
 // server memegang template, aset, sesi, dan dependensi data konsol.
 type server struct {
-	db  *sql.DB
-	cfg *config.Config
-	lim *limits.Limits
+	db   *sql.DB
+	cfg  *config.Config
+	lim  *limits.Limits
+	blob storage.Store
 	// trusted adalah TRUSTED_PROXIES yang sudah diparse; definisi IP klien
 	// dipakai bersama listener addon lewat internal/httpx (audit §3.3/§3.6).
 	trusted []*net.IPNet
@@ -78,6 +80,9 @@ type Options struct {
 	// Limits adalah objek limits bersama listener addon (boleh nil). Bila nil,
 	// pemakaian budget dibaca dari DB saja.
 	Limits *limits.Limits
+	// Storage adalah tempat byte audio (R2). Kosong/disk berarti penjelajah
+	// bucket tidak tersedia; konsol tetap jalan normal.
+	Storage storage.Store
 	// Now mengganti sumber waktu seluruh komponen konsol (sesi, rate limit,
 	// render). Hanya dipakai test; nil berarti time.Now.
 	Now func() time.Time
@@ -117,6 +122,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		db:       db,
 		cfg:      cfg,
 		lim:      opts.Limits,
+		blob:     opts.Storage,
 		trusted:  cfg.TrustedNets,
 		sess:     sess,
 		keys:     auth.NewWindowLimiter(),
@@ -175,8 +181,10 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	mux.Handle("GET /admin/key", s.ownerOnly(s.handleKeys))
 	mux.Handle("GET /admin/key/{id}", s.ownerOnly(s.handleKeyEdit))
 	mux.Handle("GET /admin/pengaturan", s.ownerOnly(s.handleSettings))
+	mux.Handle("GET /admin/storage", s.ownerOnly(s.handleStorage))
 
 	mux.Handle("POST /admin/buat", s.ownerPOST(s.handleAdminCreate))
+	mux.Handle("POST /admin/storage/indeks", s.ownerPOST(s.handleStorageIndex))
 	mux.Handle("POST /admin/ubah", s.ownerPOST(s.handleAdminUpdate))
 	mux.Handle("POST /admin/pengaturan", s.ownerPOST(s.handleSettingsPost))
 	mux.Handle("POST /admin/cabut", s.ownerPOST(s.handleRevokeID))

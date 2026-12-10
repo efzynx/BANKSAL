@@ -43,3 +43,27 @@ type ReadSeekCloser interface {
 	io.Seeker
 	io.Closer
 }
+
+// ObjectInfo adalah satu objek di bucket, dengan key relatif terhadap prefix
+// yang dikonfigurasi (bukan key mentah S3).
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+}
+
+// ListPage adalah satu halaman hasil daftar objek. Prefixes memuat "folder"
+// (common prefix) satu tingkat; Next diisi bila masih ada halaman berikutnya.
+type ListPage struct {
+	Objects  []ObjectInfo
+	Prefixes []string
+	Next     string
+}
+
+// Browser adalah storage yang isinya bisa dijelajahi (R2). Storage disk lokal
+// tidak memenuhinya: isinya bukan kunci objek, melainkan path di mesin ini.
+type Browser interface {
+	// List mendaftar objek di bawah prefix (relatif terhadap R2_PREFIX).
+	// delimiter "/" menghasilkan common prefix satu tingkat (folder semu).
+	List(ctx context.Context, prefix, delimiter, token string, max int) (ListPage, error)
+}

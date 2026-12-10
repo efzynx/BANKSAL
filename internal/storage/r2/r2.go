@@ -13,12 +13,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -236,12 +238,101 @@ func (c *Client) Open(ctx context.Context, key string, size int64) (io.ReadSeekC
 	return &objectReader{ctx: ctx, c: c, key: key, size: size}, nil
 }
 
-// do menjalankan satu request bertanda tangan header (SigV4 Authorization).
+// objectRoot adalah path bucket tanpa objek, dipakai operasi tingkat bucket
+// seperti ListObjectsV2. Tanpa garis miring akhir: itu bentuk yang
+// ditandatangani S3.
+func (c *Client) objectRoot() string { return "/" + c.cfg.Bucket }
+
+// List mendaftar objek di bawah prefix (relatif terhadap R2_PREFIX).
+// delimiter "/" mengelompokkan satu tingkat (folder semu).
+//
+// Key yang dikembalikan sudah dipotong dari R2_PREFIX, jadi UI tidak pernah
+// melihat awalan bucket — dan tombol "indeks" memakai key yang sama dengan
+// kolom tracks.path.
+func (c *Client) List(ctx context.Context, prefix, delimiter, token string, max int) (storage.ListPage, error) {
+	var page storage.ListPage
+	if max <= 0 || max > 1000 {
+		max = 200
+	}
+	if strings.Contains(prefix, "..") {
+		return page, fmt.Errorf("r2: prefix %q tidak boleh memuat '..'", prefix)
+	}
+	q := url.Values{}
+	q.Set("list-type", "2")
+	q.Set("max-keys", strconv.Itoa(max))
+	if delimiter != "" {
+		q.Set("delimiter", delimiter)
+	}
+	if token != "" {
+		q.Set("continuation-token", token)
+	}
+	if full := c.fullPrefix(prefix); full != "" {
+		q.Set("prefix", full)
+	}
+
+	resp, err := c.signedDo(ctx, http.MethodGet, c.objectRoot(), q, nil, 0, "", "")
+	if err != nil {
+		return page, err
+	}
+	defer drainClose(resp)
+	if resp.StatusCode != http.StatusOK {
+		return page, statusError("LIST", prefix, resp)
+	}
+	var doc listBucketResult
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&doc); err != nil {
+		return page, fmt.Errorf("r2: baca daftar objek: %w", err)
+	}
+	for _, o := range doc.Contents {
+		page.Objects = append(page.Objects, storage.ObjectInfo{
+			Key:          c.trimPrefix(o.Key),
+			Size:         o.Size,
+			LastModified: parseS3Time(o.LastModified),
+		})
+	}
+	for _, p := range doc.CommonPrefixes {
+		page.Prefixes = append(page.Prefixes, c.trimPrefix(p.Prefix))
+	}
+	if doc.IsTruncated {
+		page.Next = doc.NextContinuationToken
+	}
+	return page, nil
+}
+
+// fullPrefix menggabungkan R2_PREFIX dengan prefix relatif dari UI.
+func (c *Client) fullPrefix(prefix string) string {
+	p := strings.Trim(c.cfg.Prefix, "/")
+	prefix = strings.TrimPrefix(prefix, "/")
+	switch {
+	case p == "":
+		return prefix
+	case prefix == "":
+		return p + "/"
+	default:
+		return p + "/" + prefix
+	}
+}
+
+// trimPrefix memotong R2_PREFIX dari key S3 supaya cocok dengan tracks.path.
+func (c *Client) trimPrefix(key string) string {
+	p := strings.Trim(c.cfg.Prefix, "/")
+	if p == "" {
+		return key
+	}
+	return strings.TrimPrefix(key, p+"/")
+}
+
+// Do menjalankan satu request bertanda tangan header (SigV4 Authorization).
 func (c *Client) do(ctx context.Context, method, key string, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
+	return c.signedDo(ctx, method, c.objectPath(key), nil, body, size, contentType, payloadHash)
+}
+
+// signedDo adalah inti request bertanda tangan. Query dipisahkan supaya operasi
+// tingkat bucket (ListObjectsV2) bisa menandatangani parameter yang dikirim,
+// bukan path objek.
+func (c *Client) signedDo(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
 	if payloadHash == "" {
 		payloadHash = emptySHA256
 	}
-	path := c.objectPath(key)
 	now := c.cfg.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
@@ -259,14 +350,18 @@ func (c *Client) do(ctx context.Context, method, key string, body io.Reader, siz
 	canonicalRequest := strings.Join([]string{
 		method,
 		path,
-		"",
+		canonicalQuery(query),
 		canonicalHeaders(headers),
 		signedHeaders(headers),
 		payloadHash,
 	}, "\n")
 	sig := sign(c.cfg.SecretKey, c.cfg.Region, dateStamp, amzDate, canonicalRequest)
 
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint.Scheme+"://"+c.endpoint.Host+path, body)
+	rawURL := c.endpoint.Scheme + "://" + c.endpoint.Host + path
+	if len(query) > 0 {
+		rawURL += "?" + canonicalQuery(query)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("r2: susun request: %w", err)
 	}
@@ -285,7 +380,7 @@ func (c *Client) do(ctx context.Context, method, key string, body io.Reader, siz
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("r2: %s %s: %w", method, key, err)
+		return nil, fmt.Errorf("r2: %s %s: %w", method, path, err)
 	}
 	return resp, nil
 }
@@ -293,6 +388,30 @@ func (c *Client) do(ctx context.Context, method, key string, body io.Reader, siz
 // ---- SigV4 -----------------------------------------------------------------
 
 const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// listBucketResult adalah subset ListBucketResult S3 yang kita pakai.
+type listBucketResult struct {
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key          string `xml:"Key"`
+		Size         int64  `xml:"Size"`
+		LastModified string `xml:"LastModified"`
+	} `xml:"Contents"`
+	CommonPrefixes []struct {
+		Prefix string `xml:"Prefix"`
+	} `xml:"CommonPrefixes"`
+}
+
+// parseS3Time membaca waktu ISO-8601 S3. Waktu yang tidak terbaca menjadi nol
+// (UI menampilkan "—"), bukan error yang menggagalkan seluruh daftar.
+func parseS3Time(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
 
 // sign menghitung signature SigV4 untuk service s3.
 func sign(secret, region, dateStamp, amzDate, canonicalRequest string) string {

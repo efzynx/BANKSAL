@@ -216,8 +216,11 @@ func run() (err error) {
 	// Mode local: katalog dari SQLite + byte dari storage. Mode upstream
 	// membiarkan lib nil, dan addon memakai jalur lama apa adanya.
 	var lib *library.Library
+	// st dipakai bersama: addon menyajikan byte, konsol menampilkan penjelajah
+	// bucket. Nil pada mode upstream (tidak ada storage sendiri).
+	var st storage.Store
 	if cfg.LibraryMode == config.LibraryLocal {
-		st, err := buildStorage(cfg)
+		st, err = buildStorage(cfg)
 		if err != nil {
 			return err
 		}
@@ -229,7 +232,7 @@ func run() (err error) {
 			"presign_ttl", cfg.PresignTTLSeconds)
 	}
 
-	portalHandler := console.New(db, cfg, lim)
+	portalHandler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Storage: st})
 	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{
 		Limits:  lim,
 		Version: console.Version,

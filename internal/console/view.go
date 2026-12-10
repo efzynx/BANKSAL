@@ -55,6 +55,7 @@ type Page struct {
 	KeyEdit    *KeyEditVM
 	Member     *MemberVM
 	Users      *UsersVM
+	Storage    *StorageVM
 	StatusCode int
 
 	// User adalah akun pemilik sesi (nama tampil + role) dan Owner adalah

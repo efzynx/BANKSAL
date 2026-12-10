@@ -24,6 +24,7 @@ var pages = []string{
 	"admin_pengaturan",
 	"admin_key_edit",
 	"admin_pengguna",
+	"admin_storage",
 }
 
 // loadPages mem-parse layout + partials + satu file halaman menjadi set

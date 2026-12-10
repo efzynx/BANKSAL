@@ -136,6 +136,7 @@ Ketiganya ada di `.gitignore` — jangan commit.
 | GET | `/admin`, `/admin/key`, `/admin/pengaturan` | panel owner |
 | GET | `/admin/key/{id}` | halaman edit key (fallback tanpa JS) |
 | GET | `/admin/pengguna` | daftar akun + form buat/ubah |
+| GET | `/admin/storage` | penjelajah bucket R2: folder, objek, unduh, indeks |
 | POST | `/admin/pengguna/buat`, `/admin/pengguna/ubah` | buat akun / nonaktifkan / reset sandi |
 | GET | `/partials/dialog/{tambah\|edit\|hapus\|cabut}` | isi dialog (HTMX; `?dialog=` untuk tanpa JS) |
 | POST | `/admin/buat`, `/admin/ubah`, `/admin/cabut`, `/admin/pulihkan`, `/admin/hapus` | CRUD key |
