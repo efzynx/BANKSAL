@@ -54,11 +54,12 @@ dihidupkan ulang otomatis (`Restart=always`, jeda 2 detik), reboot pun ikut
 `./run.sh status`, `./run.sh logs`, `./run.sh restart`, `./run.sh stop`,
 `./run.sh doctor`, `./run.sh uninstall`.
 
-> **Peringatan:** `BANKSAL_ADMIN_PASSWORD` **dibuat acak** oleh `run.sh` (24
-> heksadesimal) dan disimpan di `~/.config/banksal/env` (0600) — skrip tidak
-> pernah mencetaknya. Lihat atau ganti nilainya di berkas itu, lalu
-> `./run.sh restart`. Tanpa systemd? `./run.sh --foreground` menjalankan loop
-> auto-restart di latar depan. Detail: `docs/DEPLOY.md` §0.
+> **Env:** sumber tunggalnya adalah `.env` di root repo. `run.sh` **tidak**
+> membuat berkas env sendiri — ia mengecek `.env` ada, `BANKSAL_ADMIN_PASSWORD`
+> terisi, izin 600, lalu menyambungkan `~/.config/banksal/env` sebagai symlink
+> ke berkas itu supaya unit systemd membaca sumber yang sama. Tanpa systemd?
+> `./run.sh --foreground` menjalankan loop auto-restart di latar depan.
+> Detail: `docs/DEPLOY.md` §0 dan §5.
 
 ### Dev manual
 
@@ -255,7 +256,7 @@ Ringkas; langkah lengkap ada di [`docs/DEPLOY.md`](docs/DEPLOY.md).
 ```bash
 install -Dm755 bin/banksal ~/.local/bin/banksal
 install -d ~/.local/share/banksal ~/.config/banksal
-install -Dm600 .env ~/.config/banksal/env        # berisi BANKSAL_ADMIN_PASSWORD
+ln -sfn "$PWD/.env" ~/.config/banksal/env         # sumber tunggal, bukan salinan
 install -Dm644 packaging/banksal.service ~/.config/systemd/user/banksal.service
 systemctl --user daemon-reload
 systemctl --user enable --now banksal
@@ -269,7 +270,7 @@ Untuk Arch/CachyOS ada `packaging/PKGBUILD` (`makepkg -si`).
 **Akses dari HP di jaringan yang sama:**
 
 ```bash
-# di ~/.config/banksal/env
+# di .env repo
 BANKSAL_PORTAL_ADDR=0.0.0.0:8080
 BANKSAL_ADDON_ADDR=0.0.0.0:8081
 BANKSAL_ADMIN_PASSWORD=<kata sandi>

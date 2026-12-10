@@ -18,11 +18,13 @@
 # Semua yang ditulis skrip ini ada di bawah $HOME (tidak ada yang ke sistem):
 #   biner   ~/.local/bin/banksal
 #   unit    ~/.config/systemd/user/banksal.service
-#   env     ~/.config/banksal/env          (0600, memuat BANKSAL_ADMIN_PASSWORD)
+#   env     <repo>/.env                    (0600, memuat BANKSAL_ADMIN_PASSWORD)
 #   data    ~/.local/share/banksal/        (db, cache, .media-secret, run.pid)
 #
-# Skrip ini TIDAK mencetak BANKSAL_ADMIN_PASSWORD. Nilainya dibuat acak saat
-# pertama dijalankan dan hanya bisa dibaca dari berkas env di atas.
+# Skrip ini TIDAK PERNAH membuat berkas env sendiri. Yang dipakai adalah .env
+# yang sudah ada di root repo (sumber tunggal: `cp .env.example .env` lalu isi).
+# Unit systemd membaca berkas itu lewat symlink ~/.config/banksal/env, sehingga
+# mengedit .env + `./run.sh restart` sudah cukup.
 set -euo pipefail
 
 SERVICE="banksal"
@@ -32,7 +34,16 @@ BIN_SRC="$REPO_DIR/bin/$SERVICE"
 BIN_DST="$HOME/.local/bin/$SERVICE"
 DATA_DIR="$HOME/.local/share/$SERVICE"
 CONF_DIR="$HOME/.config/$SERVICE"
-ENV_FILE="$CONF_DIR/env"
+# Sumber tunggal adalah .env repo. Berkas env lama (~/.config/banksal/env yang
+# dibuat versi sebelumnya) hanya dipakai bila .env repo belum ada, supaya
+# instalasi lama tidak mati mendadak.
+LEGACY_ENV_FILE="$CONF_DIR/env"
+REPO_ENV_FILE="$REPO_DIR/.env"
+if [ -f "$REPO_ENV_FILE" ]; then
+  ENV_FILE="$REPO_ENV_FILE"
+else
+  ENV_FILE="$LEGACY_ENV_FILE"
+fi
 UNIT_SRC="$REPO_DIR/packaging/$SERVICE.service"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT_DST="$UNIT_DIR/$SERVICE.service"
@@ -157,64 +168,55 @@ ensure_dirs() {
   chmod 700 "$DATA_DIR" "$DATA_DIR/data" "$CONF_DIR" 2>/dev/null || true
 }
 
-random_hex24() {
-  local out=""
-  if command -v openssl >/dev/null 2>&1; then
-    out=$(openssl rand -hex 12 2>/dev/null) || out=""
+require_env_file() {
+  if [ ! -f "$ENV_FILE" ]; then
+    die "berkas env tidak ada: $ENV_FILE
+       salin template lalu isi: cp '$ENV_EXAMPLE' '$REPO_ENV_FILE'
+       minimal BANKSAL_ADMIN_PASSWORD wajib; R2_* bila memakai LIBRARY_MODE=local."
   fi
-  if [ -z "$out" ]; then
-    # Cadangan tanpa openssl: 12 byte dari /dev/urandom -> 24 heksadesimal.
-    out=$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')
+  local mode
+  mode=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || printf '?')
+  if [ "$mode" != "600" ]; then
+    chmod 600 "$ENV_FILE"
+    log "Izin $ENV_FILE diperbaiki menjadi 600 (sebelumnya $mode)."
   fi
-  [ "${#out}" -eq 24 ] || die "gagal membuat kata sandi acak 24 heksadesimal"
-  printf '%s' "$out"
+  if [ -z "$(env_get BANKSAL_ADMIN_PASSWORD)" ] && [ -z "$(env_get BD_ADMIN_PASSWORD)" ]; then
+    die "BANKSAL_ADMIN_PASSWORD kosong di $ENV_FILE — banksal akan menolak boot."
+  fi
+  if [ "$ENV_FILE" != "$REPO_ENV_FILE" ]; then
+    warn "memakai env lama $ENV_FILE (repo belum punya .env). Pindahkan isinya ke $REPO_ENV_FILE agar satu sumber."
+  fi
+  # systemd EnvironmentFile lebih kaku daripada loader .env aplikasi: ia tidak
+  # membuang komentar di belakang nilai dan tidak mengenal "export".
+  if grep -qE '^[[:space:]]*export[[:space:]]+' "$ENV_FILE"; then
+    warn "$ENV_FILE memakai 'export ' — systemd EnvironmentFile tidak mendukungnya; hapus kata 'export'."
+  fi
+  if grep -qE '^[A-Za-z_][A-Za-z0-9_]*=[^"'"'"']*[[:space:]]+#' "$ENV_FILE"; then
+    warn "$ENV_FILE punya komentar di belakang nilai — systemd akan memasukkannya sebagai bagian nilai. Pindahkan komentar ke baris sendiri."
+  fi
+  return 0
 }
 
-ensure_env_file() {
-  if [ -f "$ENV_FILE" ]; then
-    local mode
-    mode=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || printf '?')
-    if [ "$mode" != "600" ]; then
-      chmod 600 "$ENV_FILE"
-      log "Izin $ENV_FILE diperbaiki menjadi 600 (sebelumnya $mode)."
+# Unit systemd membaca EnvironmentFile=%h/.config/banksal/env. Supaya tetap satu
+# sumber, path itu dijadikan symlink ke .env repo — bukan salinan.
+sync_unit_env() {
+  local target=$CONF_DIR/env cur
+  [ "$ENV_FILE" = "$target" ] && return 0
+  mkdir -p "$CONF_DIR"
+  if [ -L "$target" ]; then
+    cur=$(readlink -f -- "$target" 2>/dev/null || true)
+    if [ "$cur" = "$(readlink -f -- "$ENV_FILE")" ]; then
+      return 0
     fi
-    return 1
+    rm -f "$target"
+  elif [ -e "$target" ]; then
+    # Berkas env lama (bukan symlink): simpan sebagai cadangan, jangan timpa.
+    local backup="$target.lama.$(date +%Y%m%d%H%M%S)"
+    mv -- "$target" "$backup"
+    log "Env lama dipindah ke $backup (sekarang memakai $ENV_FILE)."
   fi
-
-  local pw tmp
-  pw=$(random_hex24)
-  tmp=$(mktemp "$ENV_FILE.XXXXXX")
-  chmod 600 "$tmp"
-  {
-    printf '# banksal — konfigurasi operasional.\n'
-    printf '# Dibuat otomatis oleh run.sh pada %s.\n' "$(date -Is)"
-    printf '# Berkas ini memuat BANKSAL_ADMIN_PASSWORD: jangan di-commit, jangan dibagikan.\n'
-    printf '# Lihat nilainya:  grep ^BANKSAL_ADMIN_PASSWORD= %s\n' "$ENV_FILE"
-    printf '# Ubah lalu terapkan:  ./run.sh restart\n\n'
-    if [ -f "$ENV_EXAMPLE" ]; then
-      # Template lengkap (komentar + default), kecuali kunci yang diisi di bawah.
-      grep -v -E '^[[:space:]]*(BANKSAL_ADMIN_PASSWORD|BANKSAL_PORTAL_ADDR|BANKSAL_ADDON_ADDR|BANKSAL_DB_PATH|BANKSAL_CACHE_DIR|BANKSAL_INSECURE)=' "$ENV_EXAMPLE" || true
-    else
-      warn "template $ENV_EXAMPLE tidak ada; menulis env minimal"
-    fi
-    printf '\n# ── Diisi run.sh ──────────────────────────────────────────────────────\n'
-    printf '# Kedua listener di semua antarmuka supaya bisa diakses dari HP/LAN.\n'
-    printf '# Batasi dengan firewall/Tailscale/Caddy; jangan buka ke internet publik.\n'
-    printf 'BANKSAL_PORTAL_ADDR=%s\n' "$DEFAULT_PORTAL_ADDR"
-    printf 'BANKSAL_ADDON_ADDR=%s\n' "$DEFAULT_ADDON_ADDR"
-    printf '# Path absolut: tidak bergantung pada direktori kerja proses.\n'
-    printf 'BANKSAL_DB_PATH=%s\n' "$DATA_DIR/data/$SERVICE.db"
-    printf 'BANKSAL_CACHE_DIR=%s\n' "$DATA_DIR/.cache"
-    printf '# 1 = cookie sesi tanpa flag Secure. Benar untuk akses http di mesin ini\n'
-    printf '# (localhost/LAN). Di belakang HTTPS set 0 lalu ./run.sh restart.\n'
-    printf 'BANKSAL_INSECURE=1\n'
-    printf '# Kata sandi operator, dibuat acak 24 heksadesimal. Ganti bila mau.\n'
-    printf 'BANKSAL_ADMIN_PASSWORD=%s\n' "$pw"
-  } > "$tmp"
-  mv -f "$tmp" "$ENV_FILE"
-  chmod 600 "$ENV_FILE"
-  unset pw
-  return 0
+  ln -sfn -- "$ENV_FILE" "$target"
+  log "Unit memakai env: $target -> $ENV_FILE"
 }
 
 # ── Build & pasang ───────────────────────────────────────────────────────────
@@ -293,7 +295,7 @@ run_foreground() {
   if [ ! -x "$BIN_DST" ] || needs_build; then
     build_binary
   fi
-  ensure_env_file >/dev/null || true
+  require_env_file
 
   local child=0 stopping=0 rc=0
   fg_stop() {
@@ -341,7 +343,7 @@ print_access() {
   log "Portal admin : $(portal_url)"
   log "Addon        : $(addon_url)"
   log "Health       : $(portal_health)"
-  log "Env          : $ENV_FILE (0600)"
+  log "Env          : $ENV_FILE$([ "$ENV_FILE" = "$REPO_ENV_FILE" ] && printf ' (sumber tunggal)' || printf ' (lama)')"
   log "Data         : $DATA_DIR"
   log "Log          : ./run.sh logs"
   log "Kata sandi   : tersimpan di $ENV_FILE — lihat dengan"
@@ -351,6 +353,8 @@ print_access() {
 
 cmd_install() {
   ensure_dirs
+  require_env_file
+  sync_unit_env
   if needs_build; then
     build_binary
   else
@@ -366,12 +370,8 @@ cmd_install() {
 
 cmd_start() {
   ensure_dirs
+  require_env_file
   cmd_install
-  if ensure_env_file; then
-    log "Berkas env baru dibuat: $ENV_FILE (0600, BANKSAL_ADMIN_PASSWORD acak)."
-  else
-    log "Berkas env sudah ada: $ENV_FILE"
-  fi
 
   if ! have_systemd_user; then
     warn "systemd user tidak tersedia di mesin ini; beralih ke ./run.sh --foreground."
@@ -612,7 +612,8 @@ cmd_doctor() {
       fail=$((fail + 1))
     fi
   else
-    log "[--]   env            belum ada (./run.sh start membuatnya, 0600)"
+    log "[--]   env            belum ada — salin $ENV_EXAMPLE ke $REPO_ENV_FILE"
+    fail=$((fail + 1))
   fi
 
   # port

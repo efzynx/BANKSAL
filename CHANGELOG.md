@@ -147,6 +147,22 @@ Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
 - Belum ada unggah/hapus dari web: unggah butuh presigned PUT + JS, hapus butuh
   keputusan cascade katalog.
 
+### Perbaikan: run.sh memakai `.env` repo, tidak lagi membuat env sendiri
+
+Sebelumnya `run.sh` membuat `~/.config/banksal/env` dengan kata sandi acak saat
+berkas itu belum ada, sehingga `.env` yang sudah diisi operator (R2, mode
+pustaka, kata sandi) tidak pernah terbaca oleh unit systemd. Sekarang:
+
+- Sumber tunggal adalah `.env` di root repo. Skrip mengecek keberadaannya,
+  `BANKSAL_ADMIN_PASSWORD` tidak kosong, dan izin 600 — lalu berhenti dengan
+  pesan jelas bila belum ada (tidak ada pembuatan otomatis).
+- `~/.config/banksal/env` dibuat sebagai **symlink** ke `.env` repo, jadi unit
+  systemd dan `./run.sh --foreground` membaca berkas yang sama.
+- Env lama (berkas biasa dari versi sebelumnya, bukan symlink) disimpan sebagai
+  `env.lama.<timestamp>` sebelum symlink dipasang; isinya tidak ditimpa.
+- Skrip memperingatkan format yang tidak didukung systemd EnvironmentFile:
+  `export ` dan komentar di belakang nilai.
+
 ### Perbaikan: unit systemd user unit tidak start di host tanpa user namespace
 
 Unit memakai `ProtectSystem=strict`, `ProtectHome=`, `PrivateTmp=`, dan
