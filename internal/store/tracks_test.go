@@ -179,3 +179,35 @@ func TestFTSQuerySanitizesInput(t *testing.T) {
 		t.Errorf("query tanpa huruf: %v %d", err, len(got))
 	}
 }
+
+// TestTracksVersionBumps: generasi katalog harus naik pada insert/update/hapus,
+// dan tidak berubah untuk upsert yang isinya sama. Cache pencarian memakai
+// angka ini sebagai penanda.
+func TestTracksVersionBumps(t *testing.T) {
+	db := newTestDB(t)
+
+	start := TracksVersion()
+	if _, err := UpsertTrack(db, Track{Path: "a.flac", Title: "A", Artist: "X", Codec: "flac", ContentHash: "h1"}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+	if got := TracksVersion(); got <= start {
+		t.Fatalf("versi tidak naik setelah insert: %d -> %d", start, got)
+	}
+
+	afterInsert := TracksVersion()
+	if out, err := UpsertTrack(db, Track{Path: "a.flac", Title: "A", Artist: "X", Codec: "flac", ContentHash: "h1"}); err != nil {
+		t.Fatalf("UpsertTrack kedua: %v", err)
+	} else if out != TrackUnchanged {
+		t.Fatalf("outcome = %s, mau tetap", out)
+	}
+	if got := TracksVersion(); got != afterInsert {
+		t.Fatalf("versi naik untuk upsert tanpa perubahan: %d -> %d", afterInsert, got)
+	}
+
+	if err := DeleteTrackByPath(db, "a.flac"); err != nil {
+		t.Fatalf("DeleteTrackByPath: %v", err)
+	}
+	if got := TracksVersion(); got <= afterInsert {
+		t.Fatalf("versi tidak naik setelah hapus: %d -> %d", afterInsert, got)
+	}
+}

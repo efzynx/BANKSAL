@@ -204,3 +204,46 @@ func TestHealthzReportsLocalMode(t *testing.T) {
 		t.Fatalf("cached = %v, mau jumlah track (1)", doc["cached"])
 	}
 }
+
+// TestSearchCacheInvalidatedByCatalogChange: hasil kosong yang sudah di-cache
+// tidak boleh bertahan setelah katalog berubah. Tanpa invalidasi, track yang
+// baru diindeks dari R2 tidak muncul sampai TTL 10 menit habis — persis gejala
+// "sudah diindeks tapi search masih kosong".
+func TestSearchCacheInvalidatedByCatalogChange(t *testing.T) {
+	env, _ := newLocalEnv(t)
+
+	// Query yang belum punya hasil: di-cache sebagai daftar kosong.
+	rec := env.do(t, http.MethodGet, "/"+env.key+"/search?q=teh")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Cache"); got != "MISS" {
+		t.Fatalf("X-Cache pertama = %q, mau MISS", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"tracks":[]`) {
+		t.Fatalf("hasil pertama = %s, mau kosong", body)
+	}
+
+	// Katalog berubah (setara indeks objek R2).
+	if _, err := store.UpsertTrack(env.db, store.Track{
+		Path:       "Tulus/Teh Hijau.flac",
+		Title:      "Teh Hijau",
+		Artist:     "Tulus",
+		Codec:      "flac",
+		SampleRate: 48000,
+		BitDepth:   24,
+		Channels:   2,
+		DurationMS: 180000,
+		SizeBytes:  45147034,
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	rec = env.do(t, http.MethodGet, "/"+env.key+"/search?q=teh")
+	if got := rec.Header().Get("X-Cache"); got != "MISS" {
+		t.Fatalf("X-Cache setelah perubahan = %q, mau MISS (cache lama harus dibuang)", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Teh Hijau") {
+		t.Fatalf("hasil setelah indeks = %s, mau memuat 'Teh Hijau'", body)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -44,6 +45,17 @@ func (t Track) DurationSeconds() int64 {
 	}
 	return (t.DurationMS + 500) / 1000
 }
+
+// tracksVersion bertambah setiap isi katalog berubah (insert, update, hapus).
+// Cache pencarian di listener addon memakainya sebagai penanda: hasil yang
+// diambil sebelum perubahan tidak boleh disajikan lagi.
+var tracksVersion atomic.Uint64
+
+// TracksVersion adalah nomor generasi katalog saat ini.
+func TracksVersion() uint64 { return tracksVersion.Load() }
+
+// bumpTracksVersion dipanggil setelah perubahan katalog yang berhasil.
+func bumpTracksVersion() { tracksVersion.Add(1) }
 
 // UpsertOutcome melaporkan apa yang terjadi pada satu berkas saat impor.
 type UpsertOutcome int
@@ -156,6 +168,7 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 		if err := tx.Commit(); err != nil {
 			return 0, fmt.Errorf("store: commit track baru: %w", err)
 		}
+		bumpTracksVersion()
 		return TrackInserted, nil
 
 	case err != nil:
@@ -183,6 +196,7 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("store: commit perbarui track: %w", err)
 	}
+	bumpTracksVersion()
 	return TrackUpdated, nil
 }
 
@@ -285,6 +299,7 @@ func DeleteTrackByPath(db *sql.DB, path string) error {
 	if _, err := db.Exec(`DELETE FROM tracks WHERE path = ?`, path); err != nil {
 		return fmt.Errorf("store: hapus track %s: %w", path, err)
 	}
+	bumpTracksVersion()
 	return nil
 }
 
