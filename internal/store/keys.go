@@ -81,6 +81,8 @@ type Key struct {
 	DailyTracks  *int
 	Slots        *int
 	IPHash       *string
+	// UserID adalah pemilik key (NULL untuk key lama tanpa akun).
+	UserID *int64
 }
 
 // StatusOf mengembalikan status turunan pada waktu now (unix detik).
@@ -155,6 +157,8 @@ type CreateOpts struct {
 	DailyMB     *int
 	DailyTracks *int
 	Slots       *int
+	// UserID menautkan key baru ke akun pemiliknya (nil = key tanpa pemilik).
+	UserID *int64
 }
 
 // ListOpts adalah filter daftar key untuk tabel admin.
@@ -255,10 +259,11 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	note := truncateNote(opts.Note)
 
 	res, err := db.Exec(
-		`INSERT INTO keys (hash, hint, password_hash, note, created_at, expires_at, unlimited, daily_mb, daily_tracks, slots)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO keys (hash, hint, password_hash, note, created_at, expires_at, unlimited, daily_mb, daily_tracks, slots, user_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		HashKey(plain), hint, passwordHash, note, now, expires, boolInt(opts.Unlimited),
 		nullableInt(opts.DailyMB), nullableInt(opts.DailyTracks), nullableInt(opts.Slots),
+		opts.UserID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: simpan key: %w", err)
@@ -272,7 +277,7 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	if detail == "" {
 		detail = hint
 	}
-	LogEvent(db, "create", &id, nil, detail)
+	LogEventUser(db, "create", opts.UserID, &id, nil, detail)
 	bumpKeysVersion()
 
 	return &Credential{
@@ -408,6 +413,13 @@ func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
 // RevokeByID mencabut key (soft: set revoked_at). Idempoten untuk key yang
 // sudah dicabut; ErrNotFound bila id tidak ada.
 func RevokeByID(db *sql.DB, id int64) error {
+	return RevokeByIDAs(db, id, nil)
+}
+
+// RevokeByIDAs mencabut key atas nama akun tertentu. userID nil berarti aksi
+// jalur admin/sistem. Pemanggil yang punya sesi (panel member) wajib mengisi
+// userID supaya audit bisa menjawab "siapa".
+func RevokeByIDAs(db *sql.DB, id int64, userID *int64) error {
 	if db == nil {
 		return errors.New("store: RevokeByID: db nil")
 	}
@@ -426,7 +438,11 @@ func RevokeByID(db *sql.DB, id int64) error {
 		}
 		return nil // sudah dicabut
 	}
-	LogEvent(db, "revoke", &id, nil, "admin")
+	actor := "admin"
+	if userID != nil {
+		actor = "mandiri"
+	}
+	LogEventUser(db, "revoke", userID, &id, nil, actor)
 	bumpKeysVersion()
 	return nil
 }
@@ -655,7 +671,7 @@ func RevokeWithPassword(db *sql.DB, plain, password string) error {
 }
 
 // keyColumns adalah daftar kolom yang selalu discan ke Key, berurutan.
-const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash`
+const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash, user_id`
 
 // scanner adalah *sql.Row atau *sql.Rows.
 type scanner interface {
@@ -674,11 +690,12 @@ func scanKey(s scanner) (*Key, error) {
 		dailyTracks sql.NullInt64
 		slots       sql.NullInt64
 		ipHash      sql.NullString
+		userID      sql.NullInt64
 	)
 	if err := s.Scan(
 		&k.ID, &k.Hash, &k.Hint, &password, &note,
 		&k.CreatedAt, &k.ExpiresAt, &revoked, &unlimited,
-		&dailyMB, &dailyTracks, &slots, &ipHash,
+		&dailyMB, &dailyTracks, &slots, &ipHash, &userID,
 	); err != nil {
 		return nil, err
 	}
@@ -709,6 +726,10 @@ func scanKey(s scanner) (*Key, error) {
 	if ipHash.Valid {
 		v := ipHash.String
 		k.IPHash = &v
+	}
+	if userID.Valid {
+		v := userID.Int64
+		k.UserID = &v
 	}
 	return &k, nil
 }

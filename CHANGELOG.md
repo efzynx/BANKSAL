@@ -92,6 +92,49 @@ perilakunya sampai operator memilih `local`.
   ulang menjadi `%2520`; signature menandatangani `%20`, dan versi yang salah
   membuat R2 menjawab 403 tanpa penjelasan.
 
+### Akun operator (skema v4)
+
+Fondasi multi-user: migrasi v3→v4 aditif (tabel `keys`, `usage`, `settings`,
+`events`, `tracks` tidak disentuh) yang menambah tabel `users` dan kolom
+nullable `keys.user_id`.
+
+- `users`: `username` unik `COLLATE NOCASE`, `password_hash` argon2id PHC dari
+  `internal/auth`, `role` (`owner`/`member`), `disabled_at`, `last_login_at`.
+- `keys.user_id` NULL untuk baris lama: key lama tetap berfungsi, tapi tidak
+  punya pemilik.
+- Saat boot, bila tabel `users` masih kosong, akun `owner` (display "Owner")
+  dibuat dari `BANKSAL_ADMIN_PASSWORD` — ini yang menjaga instalasi lama tetap
+  bisa masuk setelah portal publik dimatikan. Env hanya dipakai sekali: user
+  yang sudah ada tidak pernah ditimpa, dan password kosong saat tabel masih
+  kosong menggagalkan boot dengan pesan yang menyebut env-nya.
+- API `internal/store`: `CreateUser`, `UserByName`, `UserByID`, `ListUsers`,
+  `SetUserPassword`, `DisableUser`, `TouchUserLogin`, `CountUsers`,
+  `KeysByUser`; `CreateOpts.UserID` menautkan key baru ke akun.
+- Login per user, rute `/saya`, dan panel pengguna ditambahkan di bagian
+  berikutnya.
+
+### Multi-user: portal publik dihapus
+
+Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
+
+- Tabel `users` (v4) + `keys.user_id`, dan `events.user_id` (v5); semuanya
+  aditif, key lama tanpa pemilik tetap berfungsi tetapi tidak tampil di panel
+  member.
+- Login `/masuk` memakai username + kata sandi (argon2id). Username tak dikenal
+  tetap melewati satu verifikasi terhadap hash tiruan, jadi keberadaan akun
+  tidak bocor lewat waktu respons.
+- Rute portal publik `POST /`, `/buat`, `/cek`, `/hapus` **dihapus dari mux**:
+  `POST /buat` menjawab 404. `GET /` kini halaman login.
+- Panel member `/saya` + `/saya/key`: key hanya milik sendiri, `user_id` diambil
+  dari sesi. Key akun lain → 404.
+- Panel owner `/admin/pengguna`: buat akun, nonaktifkan, reset sandi. Member yang
+  memanggil rute owner → 403.
+- `BANKSAL_ADMIN_PASSWORD` kini **bootstrap**: hanya dipakai bila tabel `users`
+  kosong, untuk membuat akun `owner`. Setelah itu sandi dikelola di panel.
+- `events.user_id` (v5): audit mencatat pelaku pembuatan/cabut key dan siklus
+  akun bila diketahui.
+- Password Key per key dihapus bersama portal; pencabutan lewat sesi.
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai

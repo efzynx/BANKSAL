@@ -33,6 +33,14 @@ const (
 	flashCabutGagal = "cabut-gagal"
 	flashSesi       = "sesi"
 	flashDitolak    = "ditolak"
+
+	// Flash panel akun (Fase 3).
+	flashUserBuat     = "user-buat"
+	flashUserAda      = "user-ada"
+	flashUserNonaktif = "user-nonaktif"
+	flashUserReset    = "user-reset"
+	flashUserDiri     = "user-diri"
+	flashInvalidSandi = "invalid-sandi"
 )
 
 // flashText memetakan kode ke copy. Sumber copy: halaman 03 States
@@ -51,6 +59,13 @@ var flashText = map[string]*Flash{
 	flashCabutGagal: {Kind: "error", Text: "Key tidak bisa dicabut"},
 	flashSesi:       {Kind: "warning", Text: "Sesi berakhir. Masuk lagi untuk melanjutkan."},
 	flashDitolak:    {Kind: "error", Text: "Halaman ini hanya untuk operator."},
+
+	flashUserBuat:     {Kind: "success", Text: "Akun baru dibuat."},
+	flashUserAda:      {Kind: "error", Text: "Username itu sudah dipakai. Pilih yang lain."},
+	flashUserNonaktif: {Kind: "success", Text: "Akun dinonaktifkan dan sesinya diakhiri."},
+	flashUserReset:    {Kind: "success", Text: "Kata sandi diperbarui. Akun itu diminta masuk lagi."},
+	flashUserDiri:     {Kind: "error", Text: "Akun sendiri tidak bisa dinonaktifkan dari halaman ini."},
+	flashInvalidSandi: {Kind: "error", Text: "Kata sandi terlalu pendek. Minimal 8 karakter."},
 }
 
 // flashFieldText adalah varian pesan per field untuk POST pengaturan yang
@@ -188,7 +203,7 @@ func notFoundPage() string {
 		`<main class="main wrap" id="main"><div class="page-head"><div class="page-head__text">` +
 		`<h1 class="t-display-lg">Halaman tidak ditemukan</h1>` +
 		`<p class="t-body-lg muted">Alamat ini bukan bagian dari konsol.</p></div>` +
-		`<a class="btn btn--secondary" href="/">Kembali ke portal</a></div></main></div></body></html>`
+		`<a class="btn btn--secondary" href="/saya">Kembali ke panel</a></div></main></div></body></html>`
 }
 
 // deniedPage membungkus satu alert menjadi halaman utuh dengan aset yang sama
@@ -201,7 +216,7 @@ func deniedPage(alert string) string {
 		`<main class="main wrap" id="main"><div class="page-head"><div class="page-head__text">` +
 		`<h1 class="t-display-lg">Akses ditolak</h1>` +
 		`<p class="t-body-lg muted">Halaman ini hanya untuk operator.</p></div>` +
-		`<a class="btn btn--secondary" href="/">Kembali ke portal</a></div>` +
+		`<a class="btn btn--secondary" href="/saya">Kembali ke panel</a></div>` +
 		alert + `</main></div></body></html>`
 }
 

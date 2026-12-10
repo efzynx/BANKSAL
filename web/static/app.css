@@ -1569,6 +1569,63 @@ button.pill:hover {
   gap: 4px;
 }
 
+/* ---- konfirmasi tanpa JavaScript --------------------------------------- */
+/* <details> menyembunyikan form pencabutan sampai dibuka, jadi satu klik pada
+   "Cabut" belum mencabut apa pun. Berlaku untuk semua form destruktif yang
+   tidak memakai dialog HTMX. */
+.revoke > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.revoke > summary::-webkit-details-marker {
+  display: none;
+}
+.revoke > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.revoke__form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-solid);
+  border-radius: var(--radius-control);
+  background: var(--low);
+  text-align: left;
+}
+
+/* baris konfirmasi "saya yakin" pada form kelola akun */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--soft);
+  cursor: pointer;
+}
+.check-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+/* baris tombol form: di layar kecil tombol melebar penuh supaya mudah ditekan */
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* kontrol yang hanya berguna bila skrip jalan (mis. intip kata sandi): tanpa
+   JavaScript tombolnya disembunyikan, bukan dibiarkan mati. */
+html:not(.has-js) .js-only {
+  display: none;
+}
+
 /* ---- settings cards ---------------------------------------------------- */
 .settings-grid {
   display: grid;
@@ -2285,6 +2342,14 @@ summary:focus-visible {
   }
   .keys-cards {
     gap: 12px;
+  }
+  /* form konfirmasi ikut lebar kartu, jangan melebihi 390 px */
+  .revoke__form {
+    min-width: 0;
+  }
+  /* tombol utama melebar penuh di layar kecil */
+  .form-actions .btn {
+    width: 100%;
   }
   .toast-stack {
     left: 16px;

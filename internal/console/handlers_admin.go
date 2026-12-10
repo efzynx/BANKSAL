@@ -15,65 +15,110 @@ import (
 
 // ---- login / logout -----------------------------------------------------
 
-// handleLogin merender form login. Tautan "Keluar" di header menunjuk /masuk
-// (§10 siap pakai), jadi sesi aktif yang datang ke sini otomatis diakhiri —
-// itu satu-satunya cara keluar yang disediakan UI.
+// handleLogin merender form login (username + password). Dipakai "/" dan
+// "/masuk": portal publik dihapus, jadi "/" sekarang halaman masuk.
+//
+// Sesi yang sudah aktif diarahkan ke beranda perannya, bukan diakhiri diam-diam:
+// keluar adalah aksi eksplisit lewat POST /keluar.
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.sess.Get(r); ok {
-		s.sess.Destroy(w, r)
+	if sess, ok := s.sess.Get(r); ok {
+		http.Redirect(w, r, s.homePath(sess), http.StatusSeeOther)
+		return
 	}
 	v := newViews(s.db, s.cfg)
 	s.render(w, r, "masuk", withFlash(v.login(r), r))
 }
 
-// handleLoginPost memverifikasi kata sandi operator dengan jeda 15 menit
-// setelah 5 kegagalan beruntun dari IP yang sama (§7.5, §9).
+// homePath adalah beranda sesuai peran: owner ke panel admin, member ke /saya.
+func (s *server) homePath(sess auth.Session) string {
+	if sess.IsOwner() {
+		return "/admin"
+	}
+	return "/saya"
+}
+
+// handleLoginPost memverifikasi username + password terhadap tabel users.
+// Hanya akun aktif yang boleh masuk; pesan gagal seragam supaya username mana
+// yang ada tidak bisa ditebak dari layar (§6.3). Jeda 15 menit setelah 5
+// kegagalan beruntun dari IP yang sama tetap berlaku (§7.5, §9).
 func (s *server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
 
 	// Sedang dijeda: tolak walau kata sandinya benar.
 	if wait := s.login.Locked(ip); wait > 0 {
-		s.renderLoginError(w, r, fmt.Sprintf(
+		s.renderLoginError(w, r, "", fmt.Sprintf(
 			"Batas %d percobaan tercapai. Coba lagi dalam %d menit.",
 			s.login.MaxFails(), auth.MinutesUntil(wait)), http.StatusTooManyRequests)
 		return
 	}
 
+	username := formValue(r, "username")
 	password := r.PostForm.Get("password")
-	if s.adminPHC == "" || !auth.VerifyPassword(s.adminPHC, password) {
+
+	// Satu kegagalan = satu pesan. Username tidak dikenal, akun nonaktif, dan
+	// sandi salah tidak dibedakan.
+	u, ok := s.loginAttempt(w, r, username, password)
+	if !ok {
 		remaining, locked := s.login.Failed(ip)
 		if locked > 0 {
-			s.renderLoginError(w, r, fmt.Sprintf(
+			s.renderLoginError(w, r, username, fmt.Sprintf(
 				"Batas %d percobaan tercapai. Coba lagi dalam %d menit.",
 				s.login.MaxFails(), auth.MinutesUntil(locked)), http.StatusTooManyRequests)
 			return
 		}
-		// Copy 09b apa adanya.
-		s.renderLoginError(w, r, fmt.Sprintf(
-			"Kata sandi salah. Sisa %d percobaan sebelum jeda 15 menit.", remaining),
+		s.renderLoginError(w, r, username, fmt.Sprintf(
+			"Username atau kata sandi salah. Sisa %d percobaan sebelum jeda 15 menit.", remaining),
 			http.StatusUnauthorized)
 		return
 	}
 
 	s.login.Reset(ip)
-	s.sess.NewSession(w, r)
+	sess := s.sess.NewSessionFor(w, r, auth.Identity{
+		UserID:   u.ID,
+		Username: u.Username,
+		Role:     string(u.Role),
+	})
+	// Best-effort: gagal mencatat waktu login tidak boleh menggagalkan login.
+	_ = store.TouchUserLogin(s.db, u.ID)
+
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	http.Redirect(w, r, s.homePath(sess), http.StatusSeeOther)
 }
 
-// renderLoginError menampilkan form login lagi dengan pesan gagal.
-func (s *server) renderLoginError(w http.ResponseWriter, r *http.Request, msg string, status int) {
+// loginAttempt memverifikasi satu percobaan login dan mengembalikan akun yang
+// lolos (nil, false bila gagal).
+//
+// Username yang tidak ada tetap melewati satu verifikasi argon2id terhadap hash
+// tiruan: tanpa itu, akun yang ada menjawab lebih lambat dan keberadaan sebuah
+// username bisa ditebak dari waktu respons.
+func (s *server) loginAttempt(w http.ResponseWriter, r *http.Request, username, password string) (*store.User, bool) {
+	u, err := store.UserByName(s.db, username)
+	if err != nil || u == nil || !u.Active() {
+		auth.VerifyPassword(s.dummyPHC, password)
+		return nil, false
+	}
+	if !auth.VerifyPassword(u.PasswordHash, password) {
+		return nil, false
+	}
+	return u, true
+}
+
+// renderLoginError menampilkan form login lagi dengan pesan gagal. username
+// dikembalikan ke field supaya tidak perlu diketik ulang.
+func (s *server) renderLoginError(w http.ResponseWriter, r *http.Request, username, msg string, status int) {
 	v := newViews(s.db, s.cfg)
 	p := v.login(r)
 	if p.Login == nil {
 		p.Login = &LoginVM{}
 	}
+	p.Login.Username = username
 	p.Login.Error = msg
 	p.StatusCode = status
 	s.render(w, r, "masuk", p)
 }
 
-// handleLogout menghapus sesi dan kembali ke portal.
+// handleLogout menghapus sesi dan kembali ke halaman masuk. POST + CSRF supaya
+// keluar tidak bisa dipicu dari tautan/gambar di halaman lain.
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	// Semua POST lewat batas badan 64 KiB, termasuk yang tidak membaca form.
 	if r.Body != nil && !s.sess.ParseForm(w, r) {
@@ -81,7 +126,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sess.Destroy(w, r)
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, "/?flash=sesi", http.StatusSeeOther)
+	http.Redirect(w, r, "/masuk?flash=sesi", http.StatusSeeOther)
 }
 
 // ---- halaman admin ------------------------------------------------------
@@ -182,8 +227,6 @@ func (s *server) handleDialog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.renderPartial(w, r, "dialog_hapus", &Page{Keys: &KeysVM{Dialog: "hapus", Target: target}})
-	case "cabut":
-		s.renderPartial(w, r, "dialog_cabut", &Page{Portal: &PortalVM{Dialog: "cabut"}})
 	default:
 		http.NotFound(w, r)
 	}

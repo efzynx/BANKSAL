@@ -1,5 +1,6 @@
 // Package console berisi mux listener konsol (BANKSAL_PORTAL_ADDR): halaman SSR,
-// aset embed, form portal publik, CRUD admin, dan /api/status.
+// aset embed, login per akun, panel member (/saya), CRUD admin, dan /api/status.
+// Portal publik (buat/cek/cabut key tanpa login) dihapus di Fase 3.
 package console
 
 import (
@@ -7,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -55,12 +57,14 @@ type server struct {
 	trusted []*net.IPNet
 	// ipSalt dibaca sekali saat konstruksi; salt konstan selama proses hidup,
 	// jadi tidak ada SELECT per request (audit §5.3).
-	ipSalt   string
-	sess     *auth.Manager
-	keys     *auth.WindowLimiter
-	login    *auth.LoginLimiter
-	status   *auth.WindowLimiter
-	adminPHC string
+	ipSalt string
+	sess   *auth.Manager
+	keys   *auth.WindowLimiter
+	login  *auth.LoginLimiter
+	status *auth.WindowLimiter
+	// dummyPHC adalah hash argon2id tiruan untuk menyamakan waktu respons saat
+	// username tidak dikenal (dibuat sekali saat boot).
+	dummyPHC string
 	pages    map[string]*template.Template
 	partials *template.Template
 	assets   map[string]*staticAsset
@@ -100,15 +104,12 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		panic(fmt.Sprintf("console: sub static: %v", err))
 	}
 
-	// Kata sandi operator di-hash argon2id sekali saat boot dan hanya PHC-nya
-	// yang disimpan di memori (§9).
-	phc := ""
-	if cfg.AdminPassword != "" {
-		h, err := auth.HashPassword(cfg.AdminPassword)
-		if err != nil {
-			panic(fmt.Sprintf("console: hash kata sandi admin: %v", err))
-		}
-		phc = h
+	// Kata sandi operator tidak lagi dipegang konsol: verifikasi login memakai
+	// tabel users (docs/ARCHITECTURE.md §6). Bootstrap owner dari
+	// BANKSAL_ADMIN_PASSWORD terjadi saat boot di cmd/banksal.
+	dummyPHC, err := auth.HashPassword("banksal-dummy-password")
+	if err != nil {
+		panic(fmt.Sprintf("console: hash tiruan: %v", err))
 	}
 
 	sess := auth.NewManager(!cfg.Insecure)
@@ -121,7 +122,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		keys:     auth.NewWindowLimiter(),
 		login:    auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
 		status:   auth.NewWindowLimiter(),
-		adminPHC: phc,
+		dummyPHC: dummyPHC,
 		pages:    loadPages(),
 		partials: loadPartials(),
 		assets:   loadStaticAssets(sub, time.Now()),
@@ -152,47 +153,54 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	mux := http.NewServeMux()
 
 	// ---- publik ----------------------------------------------------------
-	mux.HandleFunc("GET /{$}", s.handlePortal)
-	// Form portal di markup Fase 4 menunjuk action="/" untuk buat maupun cabut,
-	// jadi path ini tetap ada — tetapi sebagai pola {$} yang hanya cocok dengan
-	// "/" persis. Pola lama "POST /" menelan setiap path dan membuat Semua path
-	// tak dikenal dijawab 405 (audit §3.7).
-	mux.Handle("POST /{$}", s.publicPOST(s.handlePortalPost))
-	mux.Handle("POST /buat", s.publicPOST(s.handleCreate))
-	mux.Handle("POST /cek", s.publicPOST(s.handleCheck))
-	mux.Handle("POST /hapus", s.publicPOST(s.handleRevoke))
+	// Portal publik (POST /, /buat, /cek, /hapus) DIHAPUS di Fase 3: bank ini
+	// privat, jadi tidak ada jalan membuat atau mengecek key tanpa login
+	// (BANKSAL-agent-prompt.md §6.2). "/" kini halaman login; path lama tidak
+	// punya route, jadi jatuh ke handleNotFound dan dijawab 404.
+	mux.HandleFunc("GET /{$}", s.handleLogin)
 
 	// ---- sesi ------------------------------------------------------------
 	mux.HandleFunc("GET /masuk", s.handleLogin)
 	mux.Handle("POST /masuk", s.publicPOST(s.handleLoginPost))
-	mux.Handle("POST /keluar", s.adminOnly(s.handleLogout))
+	mux.Handle("POST /keluar", s.userPOST(s.handleLogout))
+
+	// ---- member ----------------------------------------------------------
+	mux.Handle("GET /saya", s.userOnly(s.handleSaya))
+	mux.Handle("GET /saya/key", s.userOnly(s.handleSayaKeys))
+	mux.Handle("POST /saya/key", s.userPOST(s.handleSayaCreate))
+	mux.Handle("POST /saya/key/cabut", s.userPOST(s.handleSayaRevoke))
 
 	// ---- admin -----------------------------------------------------------
-	mux.Handle("GET /admin", s.adminOnly(s.handleRingkasan))
-	mux.Handle("GET /admin/key", s.adminOnly(s.handleKeys))
-	mux.Handle("GET /admin/key/{id}", s.adminOnly(s.handleKeyEdit))
-	mux.Handle("GET /admin/pengaturan", s.adminOnly(s.handleSettings))
+	mux.Handle("GET /admin", s.ownerOnly(s.handleRingkasan))
+	mux.Handle("GET /admin/key", s.ownerOnly(s.handleKeys))
+	mux.Handle("GET /admin/key/{id}", s.ownerOnly(s.handleKeyEdit))
+	mux.Handle("GET /admin/pengaturan", s.ownerOnly(s.handleSettings))
 
-	mux.Handle("POST /admin/buat", s.adminPOST(s.handleAdminCreate))
-	mux.Handle("POST /admin/ubah", s.adminPOST(s.handleAdminUpdate))
-	mux.Handle("POST /admin/pengaturan", s.adminPOST(s.handleSettingsPost))
-	mux.Handle("POST /admin/cabut", s.adminPOST(s.handleRevokeID))
-	mux.Handle("POST /admin/pulihkan", s.adminPOST(s.handleRestoreID))
-	mux.Handle("POST /admin/hapus", s.adminPOST(s.handleDeleteID))
-	mux.Handle("POST /admin/cabut-semua", s.adminPOST(s.handleRevokeAll))
+	mux.Handle("POST /admin/buat", s.ownerPOST(s.handleAdminCreate))
+	mux.Handle("POST /admin/ubah", s.ownerPOST(s.handleAdminUpdate))
+	mux.Handle("POST /admin/pengaturan", s.ownerPOST(s.handleSettingsPost))
+	mux.Handle("POST /admin/cabut", s.ownerPOST(s.handleRevokeID))
+	mux.Handle("POST /admin/pulihkan", s.ownerPOST(s.handleRestoreID))
+	mux.Handle("POST /admin/hapus", s.ownerPOST(s.handleDeleteID))
+	mux.Handle("POST /admin/cabut-semua", s.ownerPOST(s.handleRevokeAll))
 
 	// Jalur yang dipakai markup Fase 4 (dialog Tambah/Edit/Hapus): form-nya
 	// menunjuk ke path berbasis id, bukan ke /admin/ubah. Keduanya menuju
 	// handler yang sama supaya dokumen §6.1 dan UI tetap benar.
-	mux.Handle("POST /admin/key", s.adminPOST(s.handleAdminCreate))
-	mux.Handle("POST /admin/key/{id}", s.adminPOST(s.handleAdminUpdate))
-	mux.Handle("POST /admin/key/{id}/hapus", s.adminPOST(s.handleDeleteID))
+	mux.Handle("POST /admin/key", s.ownerPOST(s.handleAdminCreate))
+	mux.Handle("POST /admin/key/{id}", s.ownerPOST(s.handleAdminUpdate))
+	mux.Handle("POST /admin/key/{id}/hapus", s.ownerPOST(s.handleDeleteID))
+
+	// ---- admin: akun -----------------------------------------------------
+	mux.Handle("GET /admin/pengguna", s.ownerOnly(s.handleUsers))
+	mux.Handle("POST /admin/pengguna/buat", s.ownerPOST(s.handleUserCreate))
+	mux.Handle("POST /admin/pengguna/ubah", s.ownerPOST(s.handleUserUpdate))
 
 	// ---- data ------------------------------------------------------------
 	mux.HandleFunc("GET /api/status", s.handleAPIStatus)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("GET /static/", s.handleStatic())
-	mux.Handle("GET /partials/dialog/{name}", s.adminOnly(s.handleDialog))
+	mux.Handle("GET /partials/dialog/{name}", s.ownerOnly(s.handleDialog))
 
 	// ---- fallback --------------------------------------------------------
 	// Pola tanpa method ini menangkap setiap path/method yang tidak punya
@@ -203,15 +211,40 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	return securityHeaders(mux)
 }
 
-// adminOnly mewajibkan sesi operator.
-func (s *server) adminOnly(h http.HandlerFunc) http.Handler {
+// userOnly mewajibkan sesi akun (owner maupun member).
+func (s *server) userOnly(h http.HandlerFunc) http.Handler {
 	return s.sess.RequireSession(h)
 }
 
-// adminPOST mewajibkan sesi operator lalu token CSRF + Origin/Sec-Fetch-Site.
-func (s *server) adminPOST(h http.HandlerFunc) http.Handler {
+// userPOST mewajibkan sesi akun lalu token CSRF + Origin/Sec-Fetch-Site.
+func (s *server) userPOST(h http.HandlerFunc) http.Handler {
 	return s.sess.RequireSession(s.sess.RequireCSRF(h))
 }
+
+// ownerOnly mewajibkan sesi akun berperan owner. Penolakan terjadi di server,
+// bukan hanya disembunyikan di UI: member yang memanggil endpoint owner
+// mendapat halaman 403 "Akses ditolak" (§6.3).
+func (s *server) ownerOnly(h http.HandlerFunc) http.Handler {
+	return s.sess.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, _ := auth.FromContext(r.Context())
+		if !sess.IsOwner() {
+			slogWarn(r, errNotOwner)
+			s.denied(w, r, auth.ReasonForbidden)
+			return
+		}
+		h(w, r)
+	}))
+}
+
+// ownerPOST adalah ownerOnly + token CSRF.
+func (s *server) ownerPOST(h http.HandlerFunc) http.Handler {
+	return s.ownerOnly(func(w http.ResponseWriter, r *http.Request) {
+		s.sess.RequireCSRF(h).ServeHTTP(w, r)
+	})
+}
+
+// errNotOwner dicatat saat member mencoba endpoint owner.
+var errNotOwner = errors.New("console: butuh peran owner")
 
 // publicPOST menjaga form publik (tanpa sesi): Origin/Sec-Fetch-Site diperiksa
 // bila header-nya dikirim, Host harus cocok dengan BANKSAL_PUBLIC_BASE_URL bila
@@ -328,21 +361,42 @@ func (s *server) prepare(w http.ResponseWriter, r *http.Request, p *Page) {
 	if r == nil {
 		return
 	}
-	if p.Portal != nil || p.Login != nil {
+	if p.Login != nil {
 		p.CSRF = s.sess.AnonymousCSRF(w, r)
 		return
 	}
 	if sess, ok := auth.FromContext(r.Context()); ok {
 		p.CSRF = sess.CSRF
+		s.fillUser(r, p, sess)
 		return
 	}
 	if sess, ok := s.sess.Get(r); ok {
 		p.CSRF = sess.CSRF
+		s.fillUser(r, p, sess)
 		return
 	}
 	// Halaman tanpa sesi dan tanpa form publik (mis. 403): token anonim tetap
 	// aman dirender, tidak ada yang memakainya untuk POST.
 	p.CSRF = s.sess.AnonymousCSRF(w, r)
+}
+
+// fillUser mengisi identitas pemilik sesi ke Page supaya header dan subnav
+// tahu siapa yang masuk dan apakah ia owner. Dibaca dari DB agar nama tampilan
+// selalu segar (akun bisa diganti nama di panel).
+func (s *server) fillUser(r *http.Request, p *Page, sess auth.Session) {
+	if p == nil || sess.Identity.UserID <= 0 {
+		return
+	}
+	u, err := store.UserByID(s.db, sess.Identity.UserID)
+	if err != nil {
+		// Akun hilang di tengah sesi: tampilkan yang ada di sesi saja.
+		p.User = &UserVM{ID: sess.Identity.UserID, Username: sess.Identity.Username, Display: sess.Identity.Username, Role: sess.Identity.Role}
+		p.Owner = sess.IsOwner()
+		return
+	}
+	row := userRow(u)
+	p.User = &row
+	p.Owner = u.IsOwner()
 }
 
 // ping memeriksa DB dengan timeout pendek; hasilnya hanya dipakai untuk titik

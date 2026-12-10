@@ -1,0 +1,176 @@
+{{define "page"}}
+<div class="page-head">
+  <div class="page-head__text">
+    <h1 class="t-display-lg">Pengguna</h1>
+    <p class="t-body-lg muted">Satu akun = satu orang. Setiap akun hanya melihat key miliknya sendiri.</p>
+  </div>
+  <a class="btn btn--primary" href="#buat-user">{{icon "add" 15}}<span>Buat akun</span></a>
+</div>
+
+{{template "subnav" .}}
+
+{{with .Flash}}{{template "alert" .}}{{end}}
+
+<div class="kpi-row">
+  {{range .Users.KPIs}}{{template "kpi_card" .}}{{end}}
+</div>
+
+<section class="card card--flush" aria-labelledby="daftar-user-title">
+  <div class="card__head">
+    <div class="card__text">
+      <h2 class="t-title-lg" id="daftar-user-title">Semua akun</h2>
+      <p class="t-body-md muted">Terakhir login dicatat saat akun dipakai masuk. Kolom key = aktif / total.</p>
+    </div>
+  </div>
+
+  <table class="keys-table">
+    <caption>Daftar akun konsol</caption>
+    <thead>
+      <tr>
+        <th scope="col">Username</th>
+        <th scope="col">Nama</th>
+        <th scope="col">Role</th>
+        <th scope="col">Status</th>
+        <th scope="col">Login terakhir</th>
+        <th scope="col">Key</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Users.Rows}}
+      <tr>
+        <td>
+          <span class="cell-key">{{.Username}}</span>
+          {{if .IsSelf}}<span class="t-label-sm muted">(kamu)</span>{{end}}
+        </td>
+        <td><span class="cell-name">{{.Display}}</span></td>
+        <td><span class="t-body-md{{if eq .Role "owner"}} accent-ink{{end}}">{{.RoleText}}</span></td>
+        <td>{{if .Disabled}}{{template "badge" (badge "Nonaktif" "error")}}{{else}}{{template "badge" (badge "Aktif" "success")}}{{end}}</td>
+        <td><span class="t-body-md">{{.LastLogin}}</span></td>
+        <td><span class="t-body-md nowrap">{{rp .ActiveKeys}} / {{rp .KeyCount}}</span></td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <ul class="keys-cards">
+    {{range .Users.Rows}}
+    <li class="key-card">
+      <div class="key-card__head">
+        <span class="key-card__name">{{.Display}}</span>
+        <span class="t-label-sm {{if eq .Role "owner"}}accent-ink{{else}}muted{{end}}">{{.RoleText}}</span>
+      </div>
+      <span class="key-card__key">{{.Username}}{{if .IsSelf}} · akun kamu{{end}}</span>
+      <div class="key-card__foot">
+        <span class="key-card__meta">
+          <span class="t-label-sm muted">Login terakhir {{.LastLogin}}</span>
+          <span class="t-label-sm muted">{{rp .ActiveKeys}} dari {{rp .KeyCount}} key aktif</span>
+        </span>
+        {{if .Disabled}}{{template "badge" (badgeSmall "Nonaktif" "error")}}{{else}}{{template "badge" (badgeSmall "Aktif" "success")}}{{end}}
+      </div>
+    </li>
+    {{end}}
+  </ul>
+</section>
+
+<section class="card card--roomy" id="buat-user" aria-labelledby="buat-user-title">
+  <div class="card__head">
+    <div class="card__title-group">
+      <span class="icon-tile">{{icon "add" 18}}</span>
+      <div class="card__text">
+        <h2 class="t-title-lg" id="buat-user-title">Buat akun</h2>
+        <p class="t-body-md muted">Username dipakai untuk masuk dan tidak bisa diubah. Serahkan password lewat jalur pribadi.</p>
+      </div>
+    </div>
+  </div>
+  <form class="stack gap-16" method="post" action="/admin/pengguna/buat">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="user-username">Username</label>
+        <input class="input" id="user-username" name="username" type="text" autocomplete="off"
+               autocapitalize="none" spellcheck="false" maxlength="32" required aria-describedby="user-username-hint">
+        <span class="field__hint" id="user-username-hint">Huruf kecil, tanpa spasi. Contoh: bunda.</span>
+      </div>
+      <div class="field">
+        <label class="field__label" for="user-display">Nama tampilan</label>
+        <input class="input" id="user-display" name="display" type="text" autocomplete="off"
+               maxlength="60" placeholder="Opsional">
+        <span class="field__hint">Kosongkan untuk memakai username.</span>
+      </div>
+    </div>
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="user-role">Role</label>
+        <div class="select-wrap">
+          <select class="select" id="user-role" name="role" aria-describedby="user-role-hint">
+            <option value="member">Member — hanya key sendiri</option>
+            <option value="owner">Owner — semua panel</option>
+          </select>
+          {{icon "expand_more" 15}}
+        </div>
+        <span class="field__hint" id="user-role-hint">Owner bisa membuat akun dan mengatur setelan.</span>
+      </div>
+      <div class="field">
+        <label class="field__label" for="user-password">Password</label>
+        <input class="input" id="user-password" name="password" type="password"
+               autocomplete="new-password" minlength="8" required aria-describedby="user-password-hint">
+        <span class="field__hint" id="user-password-hint">Minimal 8 karakter.</span>
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn--primary">{{icon "check" 15}}<span>Buat akun</span></button>
+    </div>
+  </form>
+</section>
+
+<section class="card card--roomy" aria-labelledby="ubah-user-title">
+  <div class="card__head">
+    <div class="card__title-group">
+      <span class="icon-tile icon-tile--error">{{icon "shield_lock" 18}}</span>
+      <div class="card__text">
+        <h2 class="t-title-lg" id="ubah-user-title">Nonaktifkan atau reset password</h2>
+        <p class="t-body-md muted">Dua-duanya mengakhiri sesi akun itu. Nonaktifkan membuat akun tidak bisa masuk lagi.</p>
+      </div>
+    </div>
+  </div>
+  <form class="stack gap-16" method="post" action="/admin/pengguna/ubah">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="field__row">
+      <div class="field">
+        <label class="field__label" for="ubah-user">Akun</label>
+        <div class="select-wrap">
+          <select class="select" id="ubah-user" name="id" required>
+            {{range .Users.Rows}}{{if not .IsSelf}}<option value="{{.ID}}">{{.Username}} — {{.Display}}{{if .Disabled}} (nonaktif){{end}}</option>{{end}}{{end}}
+          </select>
+          {{icon "expand_more" 15}}
+        </div>
+        <span class="field__hint">Akun kamu sendiri tidak muncul di sini.</span>
+      </div>
+      <div class="field">
+        <label class="field__label" for="ubah-aksi">Aksi</label>
+        <div class="select-wrap">
+          <select class="select" id="ubah-aksi" name="aksi">
+            <option value="nonaktifkan">Nonaktifkan akun</option>
+            <option value="reset">Reset password</option>
+          </select>
+          {{icon "expand_more" 15}}
+        </div>
+        <span class="field__hint">Nonaktifkan tidak menghapus key; key-nya langsung tidak bisa dipakai.</span>
+      </div>
+    </div>
+    <div class="field">
+      <label class="field__label" for="ubah-password">Password baru</label>
+      <input class="input" id="ubah-password" name="password" type="password"
+             autocomplete="new-password" minlength="8" aria-describedby="ubah-password-hint">
+      <span class="field__hint" id="ubah-password-hint">Wajib untuk Reset password, minimal 8 karakter. Diabaikan untuk Nonaktifkan.</span>
+    </div>
+    <label class="check-row">
+      <input type="checkbox" name="yakin" value="1" required>
+      <span class="t-label-sm">Saya yakin dengan perubahan ini.</span>
+    </label>
+    <div class="form-actions">
+      <button type="submit" class="btn btn--destructive">{{icon "warning" 15}}<span>Terapkan</span></button>
+    </div>
+  </form>
+</section>
+{{end}}

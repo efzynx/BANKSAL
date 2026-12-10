@@ -44,17 +44,19 @@ Status: disetujui untuk implementasi (Fase 0–7 di §11).
   dari klien mana pun. Admin boleh memperpendek lewat dialog Edit (jumlah hari
   1..durasi maksimal, dihitung dari `created_at`), tidak boleh memperpanjang
   melewati durasi maksimal.
-- Password Key: dipilih pembuat key di portal, minimal 8 karakter, disimpan
-  argon2id. Wajib untuk mencabut lewat portal. Key buatan admin `password_hash`
-  NULL dan dicabut dari tabel admin tanpa kata sandi.
+- Password Key: **dihapus bersama portal.** Pencabutan key kini lewat sesi akun
+  (`/saya/key`) atau panel admin; tidak ada lagi kata sandi per key yang diketik
+  di form publik. Key buatan admin `password_hash` NULL.
 - Status turunan: `revoked_at != NULL` → **Dicabut**; `expires_at <= now` →
   **Kedaluwarsa**; selain itu **Aktif**. `unlimited=1` ditandai **Tanpa Kuota**
   dan tidak mengubah aturan kedaluwarsa.
-- Cabut (portal & admin) = soft: set `revoked_at`. Pulihkan = `revoked_at = NULL`.
+- Cabut = soft: set `revoked_at`. Pulihkan = `revoked_at = NULL`.
   Hapus (admin) = hard delete baris + usage-nya.
 - Hari dihitung di Go pada zona `Asia/Jakarta` (`time.FixedZone("WIB", 7*3600)`),
   disimpan `YYYY-MM-DD`. Bukan `date('now')` SQLite.
-- Tanpa akun, tanpa email, tanpa sesi pengguna portal.
+- **Akun menggantikan portal.** Setiap orang punya baris `users` dengan peran
+  `owner`/`member`; key selalu terikat `user_id`. Tanpa email, tanpa pendaftaran
+  publik: akun dibuat owner di `/admin/pengguna`, member masuk lewat `/masuk`.
 
 ---
 
@@ -227,6 +229,45 @@ CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
 `ip_hash` = `sha256(ip_salt + "|" + ip)[:32]`; `ip_salt` acak per instalasi,
 disimpan di `settings` (`ip_salt`) dan dibuat saat pertama dipakai.
 
+### 5.1 Akun operator (SchemaVersion 5)
+
+Portal publik dihapus, jadi tiap orang punya akun. Migrasi v3→v4 aditif:
+
+```sql
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL,
+  password_hash TEXT NOT NULL,          -- argon2id PHC (internal/auth)
+  role          TEXT NOT NULL,          -- 'owner' | 'member'
+  created_at    INTEGER NOT NULL,
+  disabled_at   INTEGER,                -- NULL = aktif
+  last_login_at INTEGER
+);
+
+ALTER TABLE keys ADD COLUMN user_id INTEGER REFERENCES users(id);
+CREATE INDEX keys_user ON keys(user_id);
+```
+
+v4→v5 menambahkan kolom audit (aditif, event lama tetap `NULL`):
+
+```sql
+ALTER TABLE events ADD COLUMN user_id INTEGER REFERENCES users(id);
+CREATE INDEX events_user ON events(user_id, at DESC);
+```
+
+`COLLATE NOCASE` membuat login dan keunikan username tidak peka kapitalisasi.
+`keys.user_id` nullable: baris lama tetap `NULL`, key-nya tetap berfungsi (deploy
+lama tidak mati) tetapi tidak tampil di panel member (§6.3). Akun owner pertama
+dibuat saat boot dari `BANKSAL_ADMIN_PASSWORD` **hanya bila tabel `users`
+kosong**; sesudah itu env tidak pernah menimpa user yang ada.
+
+`events.user_id` diisi saat pelakunya diketahui: pembuatan key member, cabut
+mandiri (`detail='mandiri'`), dan siklus akun (`user_create`, `user_disable`,
+`user_password`). Jalur sistem (importer, cabut oleh admin lewat id) tetap
+`NULL`/`detail='admin'`, jadi audit tidak berpura-pura tahu siapa yang menekan
+tombol.
+
 ---
 
 ## 6. Permukaan HTTP
@@ -235,30 +276,41 @@ disimpan di `settings` (`ip_salt`) dan dibuat saat pertama dipakai.
 
 | Method | Path | Auth | Hasil |
 |---|---|---|---|
-| GET | `/` | publik | portal + form buat, cek, cabut; info batas dari settings |
-| POST | `/buat` | publik | buat key; sukses → halaman kredensial inline (bukan redirect, key tampil sekali); rate limit 5/jam/IP |
-| POST | `/cek` | publik | hasil cek key: status, sisa hari, track hari ini (IP peminta), budget server |
-| POST | `/hapus` | key + Password Key | cabut (soft) key; salah → pesan gagal, tidak membocorkan apakah key ada |
-| GET | `/masuk` | publik | form login admin (sama dengan `/admin` saat belum login) |
-| POST | `/masuk` | publik | verifikasi kata sandi operator; sukses → cookie sesi 12 jam |
-| POST | `/keluar` | sesi | hapus sesi, redirect `/` |
-| GET | `/admin` | sesi | Ringkasan admin |
-| GET | `/admin/key?id=` | sesi | halaman/dialog Edit Key (fallback non-HTMX) |
-| POST | `/admin/buat` | sesi + CSRF | buat key admin (tanpa Password Key) |
-| POST | `/admin/ubah` | sesi + CSRF | ubah nama, status, masa berlaku, slots, daily_tracks, daily_mb, unlimited |
-| POST | `/admin/cabut` | sesi + CSRF | set `revoked_at = now` |
-| POST | `/admin/pulihkan` | sesi + CSRF | `revoked_at = NULL` |
-| POST | `/admin/hapus` | sesi + CSRF | hapus permanen + usage |
-| POST | `/admin/cabut-semua` | sesi + CSRF | cabut semua key aktif |
-| GET | `/admin/pengaturan` | sesi | form 6 setelan |
-| POST | `/admin/pengaturan` | sesi + CSRF | simpan; validasi; gagal → nilai lama dipakai + pesan |
+| GET | `/` | publik | halaman login (sama dengan `/masuk`); sesi aktif → beranda peran |
+| GET | `/masuk` | publik | form login username + kata sandi |
+| POST | `/masuk` | publik + CSRF anonim | verifikasi akun; sukses → cookie sesi 12 jam + beranda peran |
+| POST | `/keluar` | sesi | hapus sesi, redirect `/masuk` |
+| GET | `/saya` | sesi | ringkasan akun: key sendiri + pemakaian hari ini |
+| GET | `/saya/key` | sesi | daftar key milik akun yang masuk |
+| POST | `/saya/key` | sesi + CSRF | terbitkan key milik sendiri (`user_id` dari sesi, bukan form) |
+| POST | `/saya/key/cabut` | sesi + CSRF | cabut key sendiri; id milik akun lain → **404** |
+| GET | `/admin` | owner | Ringkasan admin |
+| GET | `/admin/key?id=` | owner | halaman/dialog Edit Key (fallback non-HTMX) |
+| POST | `/admin/buat` | owner + CSRF | buat key (tanpa Password Key) |
+| POST | `/admin/ubah` | owner + CSRF | ubah nama, status, masa berlaku, slots, daily_tracks, daily_mb, unlimited |
+| POST | `/admin/cabut` | owner + CSRF | set `revoked_at = now` |
+| POST | `/admin/pulihkan` | owner + CSRF | `revoked_at = NULL` |
+| POST | `/admin/hapus` | owner + CSRF | hapus permanen + usage |
+| POST | `/admin/cabut-semua` | owner + CSRF | cabut semua key aktif |
+| GET | `/admin/pengaturan` | owner | form 6 setelan |
+| POST | `/admin/pengaturan` | owner + CSRF | simpan; validasi; gagal → nilai lama dipakai + pesan |
+| GET | `/admin/pengguna` | owner | daftar akun + form buat/ubah |
+| POST | `/admin/pengguna/buat` | owner + CSRF | buat akun (username, display, role, password) |
+| POST | `/admin/pengguna/ubah` | owner + CSRF | nonaktifkan akun atau reset kata sandi |
 | GET | `/api/status?key=` | publik | JSON status/kuota (lihat §6.3) |
 | GET | `/healthz` | publik | JSON `{ok, version, db, day}` |
 
-Semua POST destruktif/kreatif memakai token CSRF per sesi (hidden input `csrf`)
-dan wajib lolos cek `Origin`/`Sec-Fetch-Site` (§9). Portal memakai pola
-Post/Redirect/Get, kecuali `/buat` sukses (kredensial harus tampil sekali tanpa
-redirect).
+Rute portal publik lama (`POST /`, `/buat`, `/cek`, `/hapus`) **tidak terdaftar
+lagi di mux** — bukan sekadar disembunyikan di template, jadi `POST /buat`
+menjawab 404. Semua POST memakai token CSRF (hidden input `csrf`) dan wajib
+lolos cek `Origin`/`Sec-Fetch-Site` (§9); form login anonim memakai token
+double-submit. Pola Post/Redirect/Get dipakai di semua POST, kecuali
+`/saya/key` sukses (kode key harus tampil sekali tanpa redirect).
+
+Otorisasi peran ditegakkan middleware (`ownerOnly`/`ownerPOST` untuk rute
+admin, `userOnly`/`userPOST` untuk rute member): member yang memanggil rute
+owner mendapat 403, dan key milik akun lain dijawab 404 — sama seperti pola
+"key tidak dikenal = 404" di listener addon, supaya keberadaan key tidak bocor.
 
 ### 6.2 Addon — `BANKSAL_ADDON_ADDR`
 

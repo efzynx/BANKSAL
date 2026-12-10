@@ -1,0 +1,367 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/efzynx/banksal/internal/auth"
+)
+
+// Akun operator (docs/ARCHITECTURE.md §5, §6). Satu akun = satu orang; key
+// miliknya ditautkan lewat keys.user_id.
+const (
+	// MaxUsernameLen adalah panjang maksimum username dalam karakter.
+	MaxUsernameLen = 32
+	// MaxDisplayLen adalah panjang maksimum nama tampilan dalam karakter.
+	MaxDisplayLen = 60
+)
+
+// Role adalah peran akun. Owner boleh mengelola user lain; member hanya
+// mengelola key miliknya sendiri.
+type Role string
+
+const (
+	// RoleOwner adalah pemilik instance (satu-satunya yang boleh masuk /admin).
+	RoleOwner Role = "owner"
+	// RoleMember adalah anggota keluarga: punya key sendiri, tanpa akses admin.
+	RoleMember Role = "member"
+)
+
+// Valid melaporkan apakah r adalah peran yang dikenal.
+func (r Role) Valid() bool { return r == RoleOwner || r == RoleMember }
+
+// Error khusus user. Dipisah dari ErrNotFound (yang berarti key tidak ada)
+// supaya handler bisa memetakan 404 vs 409 tanpa menebak dari teks.
+var (
+	// ErrUserNotFound: baris users tidak ada.
+	ErrUserNotFound = errors.New("store: user tidak ditemukan")
+	// ErrUserExists: username sudah dipakai (termasuk beda kapitalisasi).
+	ErrUserExists = errors.New("store: username sudah dipakai")
+)
+
+// User adalah satu baris tabel users. PasswordHash adalah PHC argon2id dari
+// internal/auth; kata sandi mentahnya tidak pernah disimpan.
+type User struct {
+	ID           int64
+	Username     string
+	DisplayName  string
+	PasswordHash string
+	Role         Role
+	CreatedAt    int64
+	DisabledAt   *int64
+	LastLoginAt  *int64
+}
+
+// Active melaporkan apakah akun boleh login (belum dinonaktifkan).
+func (u *User) Active() bool { return u != nil && u.DisabledAt == nil }
+
+// IsOwner melaporkan apakah akun berperan owner.
+func (u *User) IsOwner() bool { return u != nil && u.Role == RoleOwner }
+
+// CreateUserInput adalah input CreateUser. Role kosong berarti member;
+// DisplayName kosong berarti memakai username.
+type CreateUserInput struct {
+	Username    string
+	DisplayName string
+	Password    string
+	Role        Role
+}
+
+// CreateUser menyimpan akun baru dengan kata sandi yang di-hash argon2id.
+// Username disimpan apa adanya (trim), perbandingan & keunikan tidak peka
+// huruf besar/kecil lewat COLLATE NOCASE di skema.
+func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
+	if db == nil {
+		return nil, errors.New("store: CreateUser: db nil")
+	}
+	username, err := normalizeUsername(in.Username)
+	if err != nil {
+		return nil, err
+	}
+	display := strings.TrimSpace(in.DisplayName)
+	if display == "" {
+		display = username
+	}
+	if utf8.RuneCountInString(display) > MaxDisplayLen {
+		return nil, fmt.Errorf("%w: nama tampilan maksimal %d karakter", ErrInvalid, MaxDisplayLen)
+	}
+
+	role := in.Role
+	switch role {
+	case "":
+		role = RoleMember
+	case RoleOwner, RoleMember:
+	default:
+		return nil, fmt.Errorf("%w: role %q", ErrInvalid, role)
+	}
+
+	hash, err := hashNewPassword(in.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().Unix()
+	res, err := db.Exec(
+		`INSERT INTO users (username, display_name, password_hash, role, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		username, display, hash, string(role), now,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: %q", ErrUserExists, username)
+		}
+		return nil, fmt.Errorf("store: simpan user: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("store: id user baru: %w", err)
+	}
+
+	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("user #%d %s (%s)", id, username, role))
+	return &User{
+		ID:           id,
+		Username:     username,
+		DisplayName:  display,
+		PasswordHash: hash,
+		Role:         role,
+		CreatedAt:    now,
+	}, nil
+}
+
+// UserByName mencari akun lewat username, tidak peka huruf besar/kecil
+// (kolomnya COLLATE NOCASE).
+func UserByName(db *sql.DB, username string) (*User, error) {
+	if db == nil {
+		return nil, errors.New("store: UserByName: db nil")
+	}
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return nil, ErrUserNotFound
+	}
+	row := db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, name)
+	u, err := scanUser(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: cari user %q: %w", name, err)
+	}
+	return u, nil
+}
+
+// UserByID mencari akun lewat id.
+func UserByID(db *sql.DB, id int64) (*User, error) {
+	if db == nil {
+		return nil, errors.New("store: UserByID: db nil")
+	}
+	row := db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id)
+	u, err := scanUser(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: cari user #%d: %w", id, err)
+	}
+	return u, nil
+}
+
+// ListUsers mengembalikan semua akun, urut waktu dibuat (owner lebih dulu).
+func ListUsers(db *sql.DB) ([]*User, error) {
+	if db == nil {
+		return nil, errors.New("store: ListUsers: db nil")
+	}
+	rows, err := db.Query(`SELECT ` + userColumns + ` FROM users ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar user: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan user: %w", err)
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterasi user: %w", err)
+	}
+	return out, nil
+}
+
+// SetUserPassword mengganti kata sandi akun (dipakai reset password owner dan,
+// nanti, ganti sandi sendiri). Hash lama tidak dipakai ulang.
+func SetUserPassword(db *sql.DB, id int64, password string) error {
+	if db == nil {
+		return errors.New("store: SetUserPassword: db nil")
+	}
+	hash, err := hashNewPassword(password)
+	if err != nil {
+		return err
+	}
+	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	if err != nil {
+		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+	}
+	if n == 0 {
+		return ErrUserNotFound
+	}
+	LogEventUser(db, "user_password", &id, nil, nil, fmt.Sprintf("user #%d", id))
+	return nil
+}
+
+// DisableUser menonaktifkan akun: login ditolak, key lamanya tetap berlaku
+// sampai dicabut sendiri. Idempoten — akun yang sudah nonaktif tidak berubah.
+func DisableUser(db *sql.DB, id int64) error {
+	if db == nil {
+		return errors.New("store: DisableUser: db nil")
+	}
+	res, err := db.Exec(
+		`UPDATE users SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL`,
+		time.Now().Unix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
+	}
+	if n == 0 {
+		if _, err := UserByID(db, id); err != nil {
+			return err
+		}
+		return nil // sudah nonaktif
+	}
+	LogEventUser(db, "user_disable", &id, nil, nil, fmt.Sprintf("user #%d", id))
+	return nil
+}
+
+// TouchUserLogin mencatat waktu login terakhir. Best-effort: kegagalan di sini
+// tidak boleh menggagalkan login yang sudah lolos verifikasi, jadi pemanggil
+// memutuskan untuk mengabaikan error-nya.
+func TouchUserLogin(db *sql.DB, id int64) error {
+	if db == nil {
+		return errors.New("store: TouchUserLogin: db nil")
+	}
+	if _, err := db.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, time.Now().Unix(), id); err != nil {
+		return fmt.Errorf("store: catat login user #%d: %w", id, err)
+	}
+	return nil
+}
+
+// CountUsers menghitung jumlah akun. Dipakai bootstrap: nol berarti belum ada
+// siapa pun, jadi owner harus dibuat dari BANKSAL_ADMIN_PASSWORD.
+func CountUsers(db *sql.DB) (int, error) {
+	if db == nil {
+		return 0, errors.New("store: CountUsers: db nil")
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: hitung user: %w", err)
+	}
+	return n, nil
+}
+
+// KeysByUser mengembalikan key milik satu akun, terbaru dulu. Key lama tanpa
+// user_id tidak pernah muncul di sini.
+func KeysByUser(db *sql.DB, userID int64) ([]*Key, error) {
+	if db == nil {
+		return nil, errors.New("store: KeysByUser: db nil")
+	}
+	rows, err := db.Query(
+		`SELECT `+keyColumns+` FROM keys WHERE user_id = ? ORDER BY created_at DESC, id DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar key user #%d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var out []*Key
+	for rows.Next() {
+		k, err := scanKey(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan key user #%d: %w", userID, err)
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterasi key user #%d: %w", userID, err)
+	}
+	return out, nil
+}
+
+// userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
+const userColumns = `id, username, display_name, password_hash, role, created_at, disabled_at, last_login_at`
+
+// scanUser memetakan satu baris users ke User.
+func scanUser(s scanner) (*User, error) {
+	var (
+		u        User
+		role     string
+		disabled sql.NullInt64
+		lastSeen sql.NullInt64
+	)
+	if err := s.Scan(
+		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role,
+		&u.CreatedAt, &disabled, &lastSeen,
+	); err != nil {
+		return nil, err
+	}
+	u.Role = Role(role)
+	if disabled.Valid {
+		v := disabled.Int64
+		u.DisabledAt = &v
+	}
+	if lastSeen.Valid {
+		v := lastSeen.Int64
+		u.LastLoginAt = &v
+	}
+	return &u, nil
+}
+
+// normalizeUsername memangkas spasi dan menolak username kosong, kepanjangan,
+// atau yang berisi spasi/kontrol (sulit diketik ulang di form login).
+func normalizeUsername(username string) (string, error) {
+	name := strings.TrimSpace(username)
+	if name == "" {
+		return "", fmt.Errorf("%w: username wajib diisi", ErrInvalid)
+	}
+	if utf8.RuneCountInString(name) > MaxUsernameLen {
+		return "", fmt.Errorf("%w: username maksimal %d karakter", ErrInvalid, MaxUsernameLen)
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: username tidak boleh mengandung spasi atau karakter kontrol", ErrInvalid)
+		}
+	}
+	return name, nil
+}
+
+// hashNewPassword memvalidasi panjang minimal lalu menghasilkan PHC argon2id
+// lewat internal/auth — hashing tidak pernah ditulis ulang di paket ini.
+func hashNewPassword(password string) (string, error) {
+	if utf8.RuneCountInString(password) < MinPasswordLen {
+		return "", fmt.Errorf("%w: kata sandi minimal %d karakter", ErrInvalid, MinPasswordLen)
+	}
+	return auth.HashPassword(password)
+}
+
+// isUniqueViolation mendeteksi pelanggaran UNIQUE dari modernc.org/sqlite.
+// Teks errornya stabil ("constraint failed: UNIQUE constraint failed: ..."),
+// dan menghindari import driver di sini agar paket tetap tidak bergantung pada
+// detail SQLite.
+func isUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}

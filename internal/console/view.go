@@ -48,13 +48,19 @@ type Page struct {
 	Healthy bool   // hasil ping DB saat render (dot pill)
 	Flash   *Flash
 
-	Portal     *PortalVM
 	Ringkasan  *RingkasanVM
 	Keys       *KeysVM
 	Settings   *SettingsVM
 	Login      *LoginVM
 	KeyEdit    *KeyEditVM
+	Member     *MemberVM
+	Users      *UsersVM
 	StatusCode int
+
+	// User adalah akun pemilik sesi (nama tampil + role) dan Owner adalah
+	// hasil pemeriksaan peran. Keduanya kosong pada halaman tanpa sesi.
+	User  *UserVM
+	Owner bool
 
 	// Uptime proses konsol, format ringkas ("3j 12m"). Ditampilkan di footer
 	// sebagai pengganti "Uptime API 99,98%" pada desain: persentase uptime
@@ -73,37 +79,58 @@ type Limits struct {
 	KeysPerHour int
 }
 
-// PortalVM adalah halaman publik "/".
-type PortalVM struct {
-	Limits     Limits
-	CheckValue string
-	Check      *CheckVM
-	Issued     *IssuedVM
-	Dialog     string // "cabut" saat dialog konfirmasi terbuka
-	Cabut      *CabutVM
+// ---- member (/saya) -----------------------------------------------------
+
+// MemberVM adalah halaman "/saya": ringkasan key milik akun yang sedang masuk.
+// Hanya key ber-user_id = sesi yang tampil; key lama tanpa pemilik tidak.
+type MemberVM struct {
+	User UserVM
+	// Keys adalah seluruh key milik akun (terbaru dulu) untuk tabel ringkas.
+	Keys []KeyRow
+	// Issued terisi sekali saat key baru terbit (kredensial tampil sekali).
+	Issued *IssuedVM
+	// TracksToday dan BytesToday adalah pemakaian hari ini milik akun ini.
+	TracksToday int64
+	BytesToday  int64
+	KeyCount    int
+	ActiveCount int
+	Limits      Limits
+	// KPIs adalah kartu ringkas: key aktif, total key, track hari ini.
+	KPIs []KPI
+	// Dialog menandai panel buat key terbuka ("baru") pada halaman /saya/key.
+	Dialog string
 }
 
-// CheckVM adalah hasil satu pengecekan key di portal.
-type CheckVM struct {
-	State       string // valid | invalid | expired | spent
-	Name        string
-	Masked      string
-	ExpiresAt   int64
-	DaysLeft    int
-	MaxDays     int
-	Status      string
-	Tracks      int64
-	TrackCap    int64
-	BudgetUsed  int64
-	BudgetTotal int64
-	Reason      string
-	Retry       string
+// UserVM adalah satu akun yang ditampilkan di panel member/admin.
+type UserVM struct {
+	ID       int64
+	Username string
+	Display  string
+	Role     string
+	RoleText string
+	// Initial dipakai avatar teks (huruf pertama nama tampilan).
+	Initial    string
+	Disabled   bool
+	CreatedAt  int64
+	Created    string
+	LastLogin  string
+	IsSelf     bool
+	KeyCount   int
+	ActiveKeys int
 }
 
-// CabutVM adalah isi dialog "Cabut API Key ini?".
-type CabutVM struct {
-	Name   string
-	Masked string
+// UsersVM adalah halaman "/admin/pengguna".
+type UsersVM struct {
+	Rows    []UserVM
+	Count   int
+	Active  int
+	Owners  int
+	Members int
+	Limits  Limits
+	KPIs    []KPI
+	// SelfID adalah id akun yang sedang masuk (form tidak boleh menonaktifkan
+	// diri sendiri).
+	SelfID int64
 }
 
 // IssuedVM adalah kredensial yang baru terbit (ditampilkan sekali).
@@ -166,6 +193,15 @@ type KPI struct {
 	// HideMobile menyembunyikan kartu di <640 px supaya mobile tetap 2 kartu
 	// seperti desain (Total Key + Budget Hari Ini).
 	HideMobile bool
+}
+
+// RevokeVM adalah isi partial "saya_revoke": satu key milik sesi + token CSRF
+// form pencabutan. Dibangun oleh revokeForm supaya template member tidak perlu
+// menyalin dua nilai dari konteks yang berbeda (baris dan halaman).
+type RevokeVM struct {
+	ID      int64
+	CSRF    string
+	Revoked bool
 }
 
 // BadgeVM adalah isi partial badge.
@@ -264,9 +300,16 @@ type KeyRow struct {
 	// DaysTotal adalah durasi total key sejak created_at. Form Edit memakai
 	// ini (bukan DaysLeft) karena store menafsirkan "hari" sebagai total:
 	// menyimpan ulang sisa hari akan memendekkan masa berlaku (audit §3.2).
-	DaysTotal   int
-	Unlimited   bool
-	Revoked     bool
+	DaysTotal int
+	Unlimited bool
+	Revoked   bool
+	// Created adalah tanggal terbit (WIB) untuk kolom "Dibuat" di panel
+	// member. Ditambahkan di Fase 3c: server hanya mengirim unix time, label
+	// tanggal dibangun di sini supaya template tidak tahu format.
+	Created string
+	// QuotaText meringkas kuota harian key untuk kolom "Kuota": "Tanpa batas",
+	// "Ikut kuota IP", atau "60 track · 1 GB / hari".
+	QuotaText   string
 	DailyTracks *int
 	DailyMB     *int
 	// DailyGB adalah DailyMB sebagai teks GB desimal yang bisa diketik balik
@@ -285,7 +328,10 @@ type SettingsVM struct {
 
 // LoginVM adalah halaman "/masuk".
 type LoginVM struct {
-	Error string
+	// Username adalah nilai yang diketik ulang setelah login gagal, supaya
+	// pengguna tidak perlu mengetik dua kali.
+	Username string
+	Error    string
 }
 
 // KeyEditVM adalah halaman fallback "/admin/key/{id}".
@@ -329,92 +375,136 @@ func limitsOf(s store.Settings) Limits {
 
 func (v *views) day() string { return config.WIBDay(v.now) }
 
-// ---- portal -------------------------------------------------------------
+// ---- member (/saya) -----------------------------------------------------
 
-func (v *views) portal(r *http.Request) *Page {
-	s := v.settings()
-	vm := &PortalVM{Limits: limitsOf(s)}
-	q := r.URL.Query()
-
-	if key := strings.TrimSpace(q.Get("cek")); key != "" {
-		vm.CheckValue = key
-		vm.Check = v.check(r, key, s)
+// saya membangun ringkasan "/saya" untuk satu akun: key miliknya, pemakaian
+// hari ini, dan kredensial yang baru terbit (bila ada).
+func (v *views) saya(r *http.Request, u *store.User) (*Page, error) {
+	keys, err := store.KeysByUser(v.db, u.ID)
+	if err != nil {
+		return nil, err
 	}
-	switch q.Get("dialog") {
-	case "cabut":
-		vm.Dialog = "cabut"
-		if key := strings.TrimSpace(q.Get("key")); key != "" {
-			vm.Cabut = v.cabutInfo(key)
+	bytes, tracks, err := store.UsageTodayForUser(v.db, u.ID, v.day())
+	if err != nil {
+		return nil, err
+	}
+
+	vm := &MemberVM{
+		User:        userRow(u),
+		TracksToday: tracks,
+		BytesToday:  bytes,
+		KeyCount:    len(keys),
+		Limits:      limitsOf(v.settings()),
+	}
+	for _, k := range keys {
+		row := keyRow(k, v.now.Unix())
+		vm.Keys = append(vm.Keys, row)
+		if store.StatusOf(k, v.now.Unix()) == store.Aktif {
+			vm.ActiveCount++
 		}
 	}
-
+	vm.KPIs = []KPI{
+		{Label: "Key aktif", Value: rp(vm.ActiveCount), Icon: "vpn_key", Tone: "success"},
+		{Label: "Total key", Value: rp(vm.KeyCount), Icon: "key", Tone: "neutral"},
+		{Label: "Track hari ini", Value: rp(vm.TracksToday), Icon: "graphic_eq", Tone: "accent"},
+		{Label: "Data hari ini", Value: gb(vm.BytesToday) + " GB", Icon: "bar_chart", Tone: "neutral"},
+	}
 	return &Page{
-		Title:  "Portal API Key Addon",
-		Nav:    "portal",
-		Active: "portal",
+		Title:  "Ringkasan Saya",
+		Nav:    "saya",
+		Active: "saya",
 		Path:   r.URL.Path,
-		Portal: vm,
-	}
+		Member: vm,
+	}, nil
 }
 
-func (v *views) cabutInfo(plain string) *CabutVM {
-	k, err := store.FindByKey(v.db, plain)
-	if err != nil || k == nil {
-		return nil
+// sayaKeys membangun daftar key milik satu akun (halaman "/saya/key").
+func (v *views) sayaKeys(r *http.Request, u *store.User) (*Page, error) {
+	p, err := v.saya(r, u)
+	if err != nil {
+		return nil, err
 	}
-	return &CabutVM{Name: k.Note, Masked: maskKey(k.Hint)}
+	p.Title = "API Key Saya"
+	p.Active = "saya_key"
+	if r.URL.Query().Get("dialog") == "baru" {
+		p.Member.Dialog = "baru"
+	}
+	return p, nil
 }
 
-// check menjawab "apa status key ini hari ini" memakai data nyata: baris keys,
-// pemakaian IP peminta, dan budget global hari ini.
-func (v *views) check(r *http.Request, plain string, s store.Settings) *CheckVM {
-	day := v.day()
-	vm := &CheckVM{
-		TrackCap:    int64(s.KuotaPerIP),
-		BudgetTotal: int64(s.BudgetHarian) * 1 << 30,
-		MaxDays:     s.DurasiMaksimalKey,
+// usersPage membangun daftar akun untuk "/admin/pengguna".
+func (v *views) usersPage(r *http.Request, selfID int64) (*Page, error) {
+	users, err := store.ListUsers(v.db)
+	if err != nil {
+		return nil, err
 	}
-	vm.BudgetUsed = store.GlobalBytes(v.db, day)
-
-	if salt, err := store.IPSalt(v.db); err == nil {
-		if ip := v.clientIP(r); ip != "" {
-			if _, tracks, err := store.UsageIPToday(v.db, day, store.HashIP(salt, ip)); err == nil {
-				vm.Tracks = tracks
+	vm := &UsersVM{SelfID: selfID, Limits: limitsOf(v.settings())}
+	for _, u := range users {
+		row := userRow(u)
+		row.IsSelf = u.ID == selfID
+		if keys, err := store.KeysByUser(v.db, u.ID); err == nil {
+			row.KeyCount = len(keys)
+			for _, k := range keys {
+				if store.StatusOf(k, v.now.Unix()) == store.Aktif {
+					row.ActiveKeys++
+				}
 			}
 		}
-	}
-
-	k, err := store.FindByKey(v.db, plain)
-	if err != nil || k == nil {
-		vm.State = "invalid"
-		return vm
-	}
-
-	vm.Name = k.Note
-	vm.Masked = maskKey(k.Hint)
-	vm.ExpiresAt = k.ExpiresAt
-	vm.DaysLeft = daysLeft(k.ExpiresAt)
-
-	switch store.StatusOf(k, v.now.Unix()) {
-	case store.Kedaluwarsa:
-		vm.State = "expired"
-		vm.Status = statusLabel(store.Kedaluwarsa, false)
-	case store.Dicabut:
-		// Copy States: key yang dicabut tidak bisa dibedakan dari key yang
-		// tidak ada, dan itu memang yang diberitahukan ke publik.
-		vm.State = "invalid"
-	default:
-		if !k.Unlimited && vm.BudgetTotal > 0 && vm.BudgetUsed >= vm.BudgetTotal {
-			vm.State = "spent"
-			vm.Status = "Ditahan"
-			vm.Reason = "daily-budget"
-			vm.Retry = retryText(v.now)
-			return vm
+		vm.Count++
+		if !row.Disabled {
+			vm.Active++
 		}
-		vm.State = "valid"
-		vm.Status = statusLabel(store.Aktif, k.Unlimited)
+		if u.Role == store.RoleOwner {
+			vm.Owners++
+		} else {
+			vm.Members++
+		}
+		vm.Rows = append(vm.Rows, row)
 	}
-	return vm
+	vm.KPIs = []KPI{
+		{Label: "Akun", Value: rp(vm.Count), Icon: "verified_user", Tone: "neutral"},
+		{Label: "Aktif", Value: rp(vm.Active), Icon: "check_circle", Tone: "success"},
+		{Label: "Owner", Value: rp(vm.Owners), Icon: "admin_panel_settings", Tone: "accent"},
+		{Label: "Member", Value: rp(vm.Members), Icon: "vpn_key", Tone: "neutral"},
+	}
+	return &Page{
+		Title:  "Pengguna",
+		Nav:    "admin",
+		Active: "pengguna",
+		Path:   r.URL.Path,
+		Admin:  true,
+		Users:  vm,
+	}, nil
+}
+
+// userRow memetakan satu akun ke view model. Label waktu dibangun di sini
+// supaya template tidak perlu tahu format tanggal.
+func userRow(u *store.User) UserVM {
+	row := UserVM{
+		ID:        u.ID,
+		Username:  u.Username,
+		Display:   u.DisplayName,
+		Role:      string(u.Role),
+		CreatedAt: u.CreatedAt,
+		Created:   dateID(u.CreatedAt),
+		Disabled:  !u.Active(),
+		LastLogin: "Belum pernah",
+	}
+	if u.Role == store.RoleOwner {
+		row.RoleText = "Owner"
+	} else {
+		row.RoleText = "Member"
+	}
+	if row.Display == "" {
+		row.Display = row.Username
+	}
+	if initial := []rune(row.Display); len(initial) > 0 {
+		row.Initial = strings.ToUpper(string(initial[0]))
+	}
+	if u.LastLoginAt != nil {
+		row.LastLogin = dateID(*u.LastLoginAt)
+	}
+	return row
 }
 
 // ---- admin ringkasan ----------------------------------------------------
@@ -731,6 +821,8 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		DaysTotal:    daysTotal(k.CreatedAt, k.ExpiresAt),
 		Unlimited:    k.Unlimited,
 		Revoked:      k.RevokedAt != nil,
+		Created:      dateID(k.CreatedAt),
+		QuotaText:    quotaText(k),
 		DailyTracks:  k.DailyTracks,
 		DailyMB:      k.DailyMB,
 		DailyGB:      gbLabel(k.DailyMB),
@@ -743,6 +835,29 @@ func keyRow(k *store.Key, now int64) KeyRow {
 		row.Name = "Tanpa nama"
 	}
 	return row
+}
+
+// quotaText meringkas kuota harian satu key untuk kolom "Kuota" di panel
+// member. daily_tracks/daily_mb NULL berarti key ikut kuota per alamat IP di
+// setelan panel — bukan tanpa batas, jadi copy-nya harus jujur soal itu.
+func quotaText(k *store.Key) string {
+	if k == nil {
+		return "—"
+	}
+	if k.Unlimited {
+		return "Tanpa batas"
+	}
+	parts := make([]string, 0, 2)
+	if k.DailyTracks != nil && *k.DailyTracks > 0 {
+		parts = append(parts, rp(*k.DailyTracks)+" track")
+	}
+	if label := gbLabel(k.DailyMB); label != "" {
+		parts = append(parts, label+" GB")
+	}
+	if len(parts) == 0 {
+		return "Ikut kuota IP"
+	}
+	return strings.Join(parts, " · ") + " / hari"
 }
 
 func statusOptions(current string) []Option {
@@ -830,19 +945,15 @@ func flashFromQuery(r *http.Request) *Flash {
 
 // ---- login --------------------------------------------------------------
 
+// login membangun form /masuk. Isi field dan pesan galat diisi handler lewat
+// renderLoginError; di sini hanya kerangka kosong.
 func (v *views) login(r *http.Request) *Page {
-	vm := &LoginVM{}
-	// Pratinjau Fase 4: ?salah=1 menampilkan varian 09b. Fase 5 mengisi
-	// Error dari hasil verifikasi kata sandi.
-	if r.URL.Query().Has("salah") {
-		vm.Error = "Kata sandi salah. Sisa 4 percobaan sebelum jeda 15 menit."
-	}
 	return &Page{
-		Title:  "Masuk ke Admin Panel",
-		Nav:    "portal",
+		Title:  "Masuk",
+		Nav:    "masuk",
 		Active: "masuk",
 		Path:   r.URL.Path,
-		Login:  vm,
+		Login:  &LoginVM{},
 	}
 }
 
@@ -1142,6 +1253,9 @@ func funcMap() template.FuncMap {
 		"alertIcon":   alertIcon,
 		"badge":       func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone} },
 		"badgeSmall":  func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone, Small: true} },
+		"revokeForm": func(k KeyRow, csrf string) RevokeVM {
+			return RevokeVM{ID: k.ID, CSRF: csrf, Revoked: k.Revoked}
+		},
 		"meter": func(label, value string, p int, tone string) MeterVM {
 			return MeterVM{Label: label, Value: value, Pct: p, Tone: tone}
 		},

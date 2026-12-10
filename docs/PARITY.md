@@ -37,6 +37,13 @@ karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 > presigned URL. Arsitektur tujuan itu didokumentasikan di
 > `docs/ARCHITECTURE.md`; tabel di bawah tetap mendokumentasikan mode
 > `LIBRARY_MODE=upstream` yang masih didukung.
+>
+> **Portal publik dihapus (Fase 3).** Baris yang menyebut `POST /`, `/buat`,
+> `/cek`, atau `/hapus` di bawah adalah catatan sejarah paritas, bukan perilaku
+> yang masih ada: rute itu sudah tidak terdaftar di mux (`POST /buat` → 404).
+> Alasannya bank privat: key hanya diterbitkan untuk akun yang dibuat owner di
+> `/admin/pengguna`, dan member mengelola key-nya sendiri di `/saya`. Aturan
+> CSRF anonim yang tersisa hanya dipakai form `/masuk`.
 
 ---
 

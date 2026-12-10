@@ -149,8 +149,8 @@ func TestMigrateV2ToV3IsAdditive(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate v2→v3: %v", err)
 	}
-	if got := userVersion(t, db); got != 3 {
-		t.Fatalf("user_version = %d, mau 3", got)
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d (SchemaVersion)", got, SchemaVersion)
 	}
 	var keys int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM keys`).Scan(&keys); err != nil || keys != 1 {
@@ -168,5 +168,229 @@ func TestMigrateV2ToV3IsAdditive(t *testing.T) {
 	}
 	if hits, err := SearchTracks(db, "kelana", 5); err != nil || len(hits) != 1 {
 		t.Fatalf("FTS setelah migrasi: %v %d", err, len(hits))
+	}
+}
+
+// tableExists melaporkan apakah tabel bernama ada di skema.
+func tableExists(t *testing.T, db *sql.DB, name string) bool {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n); err != nil {
+		t.Fatalf("cek tabel %s: %v", name, err)
+	}
+	return n > 0
+}
+
+// columnExists melaporkan apakah tabel punya kolom bernama.
+func columnExists(t *testing.T, db *sql.DB, table, column string) bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		t.Fatalf("pragma_table_info(%s): %v", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan kolom %s: %v", table, err)
+		}
+		if name == column {
+			return true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterasi kolom %s: %v", table, err)
+	}
+	return false
+}
+
+// TestMigrateV3ToV4IsAdditive membuktikan instance v3 yang sudah berisi data
+// (keys, usage, settings, events) naik ke v4 — tabel users + kolom
+// keys.user_id — tanpa kehilangan satu baris pun, dan key lama tetap berfungsi
+// dengan user_id NULL.
+func TestMigrateV3ToV4IsAdditive(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v3.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 3; i++ {
+		if err := apply(db, i+1, migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
+	if got := userVersion(t, db); got != 3 {
+		t.Fatalf("user_version awal = %d, mau 3", got)
+	}
+	if tableExists(t, db, "users") {
+		t.Fatal("tabel users sudah ada di v3, tidak bisa membuktikan migrasi")
+	}
+
+	// Data yang harus selamat: satu key, satu baris usage, satu setelan, satu event.
+	if _, err := db.Exec(`INSERT INTO keys (hash, hint, note, created_at, expires_at)
+		VALUES ('hash-lama', 'bd_live_lama', 'key lama', 1, 9999999999)`); err != nil {
+		t.Fatalf("insert key lama: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO usage (key_id, day, bytes, tracks) VALUES (1, '2026-12-09', 4242, 7)`); err != nil {
+		t.Fatalf("insert usage lama: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO settings (k, v) VALUES ('kuota_per_ip', '120')`); err != nil {
+		t.Fatalf("insert setting lama: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO events (at, kind, key_id, detail) VALUES (5, 'create', 1, 'lama')`); err != nil {
+		t.Fatalf("insert event lama: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v3→v4: %v", err)
+	}
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d", got, SchemaVersion)
+	}
+	if !tableExists(t, db, "users") {
+		t.Fatal("tabel users tidak dibuat oleh migrasi v4")
+	}
+	if !columnExists(t, db, "keys", "user_id") {
+		t.Fatal("kolom keys.user_id tidak dibuat oleh migrasi v4")
+	}
+
+	// Tidak ada baris yang hilang.
+	var notes []string
+	rows, err := db.Query(`SELECT note FROM keys`)
+	if err != nil {
+		t.Fatalf("baca keys: %v", err)
+	}
+	for rows.Next() {
+		var note sql.NullString
+		if err := rows.Scan(&note); err != nil {
+			t.Fatalf("scan note: %v", err)
+		}
+		notes = append(notes, note.String)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterasi keys: %v", err)
+	}
+	if len(notes) != 1 || notes[0] != "key lama" {
+		t.Fatalf("baris keys = %v, mau satu 'key lama'", notes)
+	}
+	var bytes, tracks int64
+	if err := db.QueryRow(`SELECT bytes, tracks FROM usage WHERE day = '2026-12-09'`).Scan(&bytes, &tracks); err != nil {
+		t.Fatalf("baris usage hilang: %v", err)
+	}
+	if bytes != 4242 || tracks != 7 {
+		t.Fatalf("usage = %d/%d, mau 4242/7", bytes, tracks)
+	}
+	var settingValue string
+	if err := db.QueryRow(`SELECT v FROM settings WHERE k = 'kuota_per_ip'`).Scan(&settingValue); err != nil {
+		t.Fatalf("baris settings hilang: %v", err)
+	}
+	if settingValue != "120" {
+		t.Fatalf("setting = %q, mau 120", settingValue)
+	}
+	var events int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("baris events = %d (%v), mau 1", events, err)
+	}
+
+	// Key lama tetap terbaca dan user_id-nya NULL: deploy lama tidak mati.
+	old, err := FindByID(db, 1)
+	if err != nil {
+		t.Fatalf("FindByID key lama: %v", err)
+	}
+	if old.UserID != nil {
+		t.Fatalf("key lama user_id = %v, mau nil", *old.UserID)
+	}
+	if !Live(old, 1) {
+		t.Fatal("key lama tidak lagi aktif setelah migrasi")
+	}
+
+	// Akun baru bisa langsung menaungi key baru.
+	u, err := CreateUser(db, CreateUserInput{Username: "bunda", Password: "sandi-kuat"})
+	if err != nil {
+		t.Fatalf("CreateUser setelah migrasi: %v", err)
+	}
+	cred, err := CreateKey(db, CreateOpts{Note: "key bunda", UserID: &u.ID})
+	if err != nil {
+		t.Fatalf("CreateKey dengan user_id: %v", err)
+	}
+	mine, err := KeysByUser(db, u.ID)
+	if err != nil {
+		t.Fatalf("KeysByUser: %v", err)
+	}
+	if len(mine) != 1 || mine[0].ID != cred.ID {
+		t.Fatalf("KeysByUser = %+v, mau satu key #%d", mine, cred.ID)
+	}
+
+	// Idempoten: migrasi kedua tidak melakukan apa pun.
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate ulang: %v", err)
+	}
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version setelah Migrate ulang = %d, mau %d", got, SchemaVersion)
+	}
+}
+
+// TestMigrateV4ToV5IsAdditive: kolom events.user_id ditambahkan tanpa
+// menyentuh baris lama. Event lama tetap terbaca (user_id NULL), dan event baru
+// bisa mencatat akun pelaku — tanpa itu, audit "siapa mencabut key ini" tidak
+// bisa dijawab setelah portal publik dihapus.
+func TestMigrateV4ToV5IsAdditive(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v4.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 4; i++ {
+		if err := apply(db, i+1, migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
+	if got := userVersion(t, db); got != 4 {
+		t.Fatalf("user_version awal = %d, mau 4", got)
+	}
+	if columnExists(t, db, "events", "user_id") {
+		t.Fatal("kolom events.user_id sudah ada di v4, tidak bisa membuktikan migrasi")
+	}
+
+	if _, err := db.Exec(`INSERT INTO users (username, display_name, password_hash, role, created_at)
+		VALUES ('owner', 'Owner', 'x', 'owner', 1)`); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO events (at, kind, key_id, detail) VALUES (5, 'create', 1, 'lama')`); err != nil {
+		t.Fatalf("insert event lama: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v4→v5: %v", err)
+	}
+	if got := userVersion(t, db); got != 5 {
+		t.Fatalf("user_version = %d, mau 5", got)
+	}
+	if !columnExists(t, db, "events", "user_id") {
+		t.Fatal("kolom events.user_id tidak dibuat oleh migrasi v5")
+	}
+
+	// Event lama: tetap ada, user_id NULL.
+	events, err := RecentEvents(db, 10)
+	if err != nil {
+		t.Fatalf("RecentEvents: %v", err)
+	}
+	if len(events) != 1 || events[0].UserID != nil {
+		t.Fatalf("event lama = %+v, mau satu baris tanpa user_id", events)
+	}
+
+	// Event baru dengan pelaku tercatat.
+	uid := int64(1)
+	LogEventUser(db, "revoke", &uid, nil, nil, "mandiri")
+	events, err = RecentEvents(db, 10)
+	if err != nil {
+		t.Fatalf("RecentEvents kedua: %v", err)
+	}
+	if len(events) != 2 || events[0].UserID == nil || *events[0].UserID != uid {
+		t.Fatalf("event baru = %+v, mau user_id %d", events, uid)
 	}
 }
