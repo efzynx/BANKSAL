@@ -27,10 +27,13 @@ Perintah itu melakukan, berurutan dan idempoten:
    versi yang sama dengan paket (`dev` bila PKGBUILD tidak terbaca).
 2. Memasang `~/.config/systemd/user/banksal.service` dari `packaging/` +
    `systemctl --user daemon-reload`.
-3. Membuat `~/.config/banksal/env` (0600) dari `.env.example` bila belum ada:
-   **`BANKSAL_ADMIN_PASSWORD` diisi acak 24 heksadesimal** (nilainya tidak pernah
-   dicetak skrip), `BANKSAL_PORTAL_ADDR=:8080`, `BANKSAL_ADDON_ADDR=:8081`, dan
-   `BANKSAL_DB_PATH`/`BANKSAL_CACHE_DIR` absolut di `~/.local/share/banksal/`.
+3. **Tidak membuat berkas env.** Sumber tunggal adalah `.env` di root repo
+   (sudah ada isinya: kata sandi, kredensial R2, mode pustaka). Skrip hanya
+   mengecek bahwa berkas itu ada, `BANKSAL_ADMIN_PASSWORD` tidak kosong, dan
+   izinnya 600. Unit systemd membaca berkas yang sama lewat symlink
+   `~/.config/banksal/env -> <repo>/.env`, jadi mengedit `.env` + `./run.sh
+   restart` sudah cukup. Kalau `.env` belum ada, skrip berhenti dan menyuruh
+   `cp .env.example .env`.
 4. `loginctl enable-linger` bila belum aktif, lalu
    `systemctl --user enable --now banksal`.
 5. Menunggu `GET /healthz` menjawab 200 (maks 30 detik), lalu mencetak URL
@@ -47,11 +50,11 @@ Perintah lain:
 ./run.sh uninstall  # stop + disable + hapus unit; data TIDAK dihapus
 ```
 
-Kata sandi admin dibuat acak. Lihat nilainya (dan ganti bila mau) di
-`~/.config/banksal/env`, lalu `./run.sh restart`:
+Kata sandi admin diambil dari `.env` repo (bukan dibuat acak skrip). Lihat
+nilainya, lalu `./run.sh restart`:
 
 ```bash
-grep ^BANKSAL_ADMIN_PASSWORD= "$HOME/.config/banksal/env"
+grep ^BANKSAL_ADMIN_PASSWORD= .env
 ```
 
 Mesin tanpa systemd user: `./run.sh --foreground` (alias `dev`) menjalankan
@@ -67,7 +70,7 @@ biner di latar depan dengan loop auto-restart (jeda 2 detik, PID di
 |---|---|
 | Binary | `~/.local/bin/banksal` (manual) / `/usr/bin/banksal` (paket) |
 | Direktori kerja | `~/.local/share/banksal` |
-| Env systemd | `~/.config/banksal/env` |
+| Env | `<repo>/.env` (sumber tunggal); unit membacanya lewat symlink `~/.config/banksal/env` |
 | Database | `~/.local/share/banksal/data/banksal.db` |
 | Cache media | `~/.local/share/banksal/.cache` (atau `~/.cache/banksal`) |
 | Secret signed URL | `~/.local/share/banksal/.media-secret` (0600) |
@@ -174,12 +177,14 @@ mkdir -p "$HOME/.cache/banksal"
 
 ## 5. Berkas env
 
-Unit membaca **`~/.config/banksal/env`** (bukan `.env`). Formatnya `KEY=VALUE`,
-komentar `#`, tanpa `export`, tanpa ekspansi `$HOME`/`~` — pakai path absolut.
+Unit membaca `EnvironmentFile=%h/.config/banksal/env`, dan `run.sh` membuat path
+itu sebagai **symlink ke `<repo>/.env`** — satu sumber, bukan salinan. Formatnya
+`KEY=VALUE`; komentar `#` hanya boleh di awal baris (systemd EnvironmentFile
+tidak membuang komentar di belakang nilai); tanpa `export`; tanpa ekspansi
+`$HOME`/`~` — pakai path absolut.
 
 ```bash
-# ~/.config/banksal/env
-# chmod 600: berkas ini memuat kata sandi operator.
+# <repo>/.env   — chmod 600: berkas ini memuat kata sandi operator.
 
 # ── Listener ──────────────────────────────────────────────────────────────
 # :8080 = konsol portal/admin. Di belakang Caddy, biarkan 127.0.0.1 saja.
@@ -245,7 +250,7 @@ LOG_LEVEL=info
 ```
 
 ```bash
-chmod 600 "$HOME/.config/banksal/env"
+chmod 600 .env
 ```
 
 Urutan prioritas konfigurasi: **env proses (termasuk `EnvironmentFile`) >
@@ -277,7 +282,7 @@ Unit ada di repo: `packaging/banksal.service`. Isinya ringkas:
 |---|---|---|
 | `ExecStart` | `%h/.local/bin/banksal` | instalasi manual; paket memakai drop-in (§7) |
 | `WorkingDirectory` | `%h/.local/share/banksal` | data tidak di source tree |
-| `EnvironmentFile` | `%h/.config/banksal/env` | rahasia di luar repo |
+| `EnvironmentFile` | `%h/.config/banksal/env` | symlink ke `<repo>/.env` (dibuat `run.sh`) |
 | `Restart` / `RestartSec` | `always` / `2` | crash loop terkendali |
 | `StartLimitIntervalSec` | `0` | tidak pernah menyerah setelah crash berulang |
 | `TimeoutStopSec` | `20` | app drain 15 s (stream aktif diselesaikan) |
@@ -393,7 +398,7 @@ sungguhan ganti dengan `sha256sum` arsip yang diunggah.
 ```bash
 sudo pacman -U banksal-1.0.0-1-x86_64.pkg.tar.zst   # (tidak dijalankan di fase ini)
 mkdir -p "$HOME/.local/share/banksal/data" "$HOME/.config/banksal"
-install -m600 /dev/null "$HOME/.config/banksal/env"   # lalu isi (§5)
+ln -sfn "$PWD/.env" "$HOME/.config/banksal/env"   # sumber tunggal (§5)
 systemctl --user daemon-reload
 systemctl --user enable --now banksal
 ```
@@ -477,7 +482,7 @@ bd.example.com {
 }
 ```
 
-Lalu di `~/.config/banksal/env`:
+Lalu di `.env` repo (dibaca unit lewat symlink):
 
 ```
 BANKSAL_PORTAL_ADDR=127.0.0.1:8080
@@ -644,7 +649,7 @@ already in use`:
 ```bash
 ss -lntp | grep -E ':808[01]'
 systemctl --user status banksal --no-pager | head -5
-# ganti BANKSAL_PORTAL_ADDR/BANKSAL_ADDON_ADDR di ~/.config/banksal/env, lalu restart
+# ganti BANKSAL_PORTAL_ADDR/BANKSAL_ADDON_ADDR di .env repo, lalu restart
 ```
 
 Pastikan tidak ada instance kedua (mis. binary lama yang masih jalan manual
@@ -772,7 +777,7 @@ R2; yang menentukan adalah `R2_*` di berkas env.
 ./bin/banksal import --dir ~/Music
 
 # 2. aktifkan mode lokal di berkas env
-$EDITOR ~/.config/banksal/env
+$EDITOR .env
 #   LIBRARY_MODE=local
 #   BANKSAL_LIBRARY_DIR=/home/<user>/Music
 #   BANKSAL_PRESIGN_TTL=900
