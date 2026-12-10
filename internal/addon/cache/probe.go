@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"time"
+
+	"github.com/efzynx/banksal/internal/audio"
 )
 
 // ProbeInfo adalah metadata yang dibaca dari byte awal track (§6.3, §8.5).
@@ -116,8 +118,8 @@ func (j *Job) computeProbeLocked() *ProbeInfo {
 	}
 	p := &ProbeInfo{Total: j.total, Mime: mime, Codec: codec, Container: container}
 	if container == "flac" {
-		if si, ok := parseStreamInfo(buf); ok {
-			p.SampleRate, p.BitDepth, p.Channels = si.sampleRate, si.bitDepth, si.channels
+		if si, ok := audio.ParseStreamInfo(buf[8:42]); ok {
+			p.SampleRate, p.BitDepth, p.Channels = si.SampleRate, si.BitDepth, si.Channels
 		}
 	}
 	if p.SampleRate > 0 && p.Channels > 0 && p.BitDepth > 0 {
@@ -227,27 +229,5 @@ func sniff(b []byte) (mime, codec, container string) {
 	return "", "", ""
 }
 
-// streamInfo adalah isi FLAC STREAMINFO yang dipakai §6.3.
-type streamInfo struct {
-	sampleRate int
-	channels   int
-	bitDepth   int
-}
-
-// parseStreamInfo membaca byte 8–42 FLAC: sample rate 20 bit, channel 3 bit,
-// bit depth 5 bit, total sample 36 bit (packed di 8 byte pertama blok).
-func parseStreamInfo(b []byte) (streamInfo, bool) {
-	if len(b) < 42 || string(b[0:4]) != "fLaC" {
-		return streamInfo{}, false
-	}
-	si := b[8:42]
-	var packed uint64
-	for i := 0; i < 8; i++ {
-		packed = packed<<8 | uint64(si[10+i])
-	}
-	return streamInfo{
-		sampleRate: int(packed >> 44),
-		channels:   int((packed>>41)&0x7) + 1,
-		bitDepth:   int((packed>>36)&0x1f) + 1,
-	}, true
-}
+// streamInfo/isinya dibaca lewat internal/audio.ParseStreamInfo — satu
+// implementasi untuk probe cache dan importer pustaka.

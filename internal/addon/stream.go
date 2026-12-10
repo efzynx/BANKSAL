@@ -43,6 +43,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Mode local: metadata dari baris tracks, byte dari storage.
+	if s.lib != nil {
+		s.handleStreamLocal(w, r, key, raw, ipHash, id)
+		return
+	}
+
 	// 2. Kuota harian: 403 teks polos, bukan JSON (§6.4).
 	if reason, retry := s.limits.Verdict(ipHash, key, id); reason != "" {
 		writeQuotaDenied(w, reason, retry)

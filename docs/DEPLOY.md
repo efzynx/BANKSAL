@@ -709,3 +709,41 @@ detik (`RestartSec=2` + migrasi DB), lalu `./run.sh status`. Kalau tetap,
 - [ ] `curl /healthz` → `{"ok":true,...}`.
 - [ ] Key diterbitkan, `manifest.json` 200, URL ditempel ke BitChord.
 - [ ] `journalctl --user -u banksal -f` dipantau saat pemakaian pertama.
+---
+
+## 15. Mode pustaka sendiri (`LIBRARY_MODE=local`)
+
+Mode ini menyajikan koleksi FLAC/ALAC milik operator, bukan katalog pihak
+ketiga. Tanpa R2 (fase berikutnya) byte audio dibaca dari disk.
+
+```bash
+# 1. taruh musik di mana saja, lalu impor ke katalog
+./bin/banksal import --dir ~/Music --dry-run   # lihat dulu, tidak menulis
+./bin/banksal import --dir ~/Music
+
+# 2. aktifkan mode lokal di berkas env
+$EDITOR ~/.config/banksal/env
+#   LIBRARY_MODE=local
+#   BANKSAL_LIBRARY_DIR=/home/<user>/Music
+#   BANKSAL_PRESIGN_TTL=900
+
+./run.sh restart
+```
+
+Yang perlu diingat:
+
+- `--dir` menentukan **kunci objek**: path relatif terhadap direktori itulah yang
+  disimpan di DB dan dipakai sebagai kunci storage. Memindahkan akar pustaka
+  setelah impor berarti kuncinya tidak lagi cocok; jalankan `import --prune`
+  dari direktori baru.
+- `--prune` menghapus baris yang berkasnya sudah tidak ada. Tanpa itu, katalog
+  menyimpan track yang byte-nya tidak bisa diambil (`/stream` 404).
+- Impor menghitung `sha256` setiap berkas: 100 GB koleksi butuh waktu sekali
+  jalan, tetapi impor ulang setelah itu hanya membaca ulang berkas yang berubah
+  isinya.
+- Berkas dengan tag rusak dilewati dan dilaporkan di ringkasan; importer tidak
+  berhenti karena satu berkas buruk.
+- `BANKSAL_DB_PATH` harus berkas yang sama dengan yang dipakai layanan, kalau
+  tidak katalog yang diimpor tidak terlihat oleh server.
+- Backup: `data/` (DB) cukup. Berkas audio ada di luar; ikutkan `~/Music` ke
+  skema backup Anda sendiri.

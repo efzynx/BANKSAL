@@ -23,7 +23,9 @@ import (
 
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -272,7 +274,13 @@ func newTestEnv(t testing.TB, tweak ...func(*config.Config)) *testEnv {
 		t.Fatalf("store.CreateKey: %v", err)
 	}
 
-	srv := NewServer(db, cfg)
+	// Mode local memakai katalog SQLite + storage disk; mode upstream membiarkan
+	// Library nil supaya jalur lama yang diuji.
+	deps := Deps{}
+	if cfg.LibraryMode == config.LibraryLocal {
+		deps.Library = library.New(db, storage.NewLocal(cfg.LibraryDir))
+	}
+	srv := NewServerWith(db, cfg, deps)
 	env := &testEnv{srv: srv, db: db, cat: cat, key: cred.Plain, cfg: cfg, dir: dir}
 
 	t.Cleanup(func() {

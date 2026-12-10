@@ -1,0 +1,310 @@
+package library
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// audioExt adalah ekstensi yang diimpor. `.alac` jarang tapi ada operator yang
+// menyimpannya begitu; isinya tetap container MP4.
+var audioExt = map[string]bool{
+	".flac": true,
+	".m4a":  true,
+	".alac": true,
+}
+
+// ImportOptions mengatur satu kali jalan importer.
+type ImportOptions struct {
+	// Dir adalah akar pustaka di disk. Path relatif terhadap dir inilah yang
+	// disimpan sebagai kunci objek (`path` di tabel tracks).
+	Dir string
+	// DryRun hanya membaca dan melaporkan, tidak menulis ke DB.
+	DryRun bool
+	// Prune menghapus baris yang berkasnya sudah tidak ada di Dir.
+	Prune bool
+	// Now mengganti sumber waktu (test).
+	Now func() time.Time
+}
+
+// ImportStats adalah ringkasan satu kali impor.
+type ImportStats struct {
+	Scanned   int
+	Inserted  int
+	Updated   int
+	Unchanged int
+	Duplicate int
+	Failed    int
+	NoTag     int
+	Pruned    int
+	// Ready adalah jumlah berkas yang berhasil dibaca pada --dry-run (yang
+	// akan diimpor bila tidak dry-run).
+	Ready int
+	// Errors berisi kegagalan per berkas, dibatasi maxReportedErrors supaya
+	// folder yang isinya bukan audio tidak membanjiri terminal.
+	Errors []string
+}
+
+// maxReportedErrors membatasi daftar error yang dicetak (sisanya dihitung).
+const maxReportedErrors = 20
+
+// Import menelusuri Dir, membaca tag tiap berkas audio, dan menyimpannya ke
+// tabel tracks. Idempoten: berkas yang isinya tidak berubah tidak menyentuh DB.
+//
+// Importer tidak pernah mengunggah apa pun; unggahan adalah langkah terpisah
+// (fase R2), supaya impor bisa diuji tanpa kredensial.
+func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, error) {
+	var stats ImportStats
+	if db == nil {
+		return stats, errors.New("library: import: db nil")
+	}
+	if strings.TrimSpace(opts.Dir) == "" {
+		return stats, errors.New("library: import: --dir wajib diisi")
+	}
+	root, err := filepath.Abs(opts.Dir)
+	if err != nil {
+		return stats, fmt.Errorf("library: import: dir %s: %w", opts.Dir, err)
+	}
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return stats, fmt.Errorf("library: import: %s bukan direktori", root)
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	seen := make(map[string]struct{}, 1024)
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			stats.Failed++
+			stats.note(fmt.Sprintf("%s: %v", p, walkErr))
+			return nil // lanjut ke berkas berikutnya
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			// Direktori tersembunyi (mis. .cache, .git) dilewati.
+			if p != root && strings.HasPrefix(name, ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if !audioExt[strings.ToLower(filepath.Ext(name))] {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			stats.Failed++
+			stats.note(fmt.Sprintf("%s: %v", p, err))
+			return nil
+		}
+		key := path.Clean(filepath.ToSlash(rel))
+		seen[key] = struct{}{}
+		stats.Scanned++
+
+		track, tagged, err := readOne(p, key)
+		if err != nil {
+			stats.Failed++
+			stats.note(fmt.Sprintf("%s: %v", key, err))
+			return nil
+		}
+		if !tagged {
+			stats.NoTag++
+			if !opts.DryRun {
+				store.LogEvent(db, "import_notag", nil, nil, key)
+			}
+		}
+		if opts.DryRun {
+			// Dry-run tetap membaca dan menghitung hash, tapi tidak menulis.
+			stats.Ready++
+			return nil
+		}
+		track.AddedAt = nowFn().Unix()
+		got, err := store.UpsertTrack(db, track)
+		if err != nil {
+			stats.Failed++
+			stats.note(fmt.Sprintf("%s: %v", key, err))
+			return nil
+		}
+		stats.count(got)
+		return nil
+	})
+	if err != nil {
+		return stats, err
+	}
+
+	if opts.Prune {
+		pruned, err := prune(ctx, db, seen, opts.DryRun)
+		if err != nil {
+			return stats, err
+		}
+		stats.Pruned = pruned
+	}
+
+	if !opts.DryRun {
+		store.LogEvent(db, "import", nil, nil, fmt.Sprintf(
+			"scan=%d baru=%d diperbarui=%d tetap=%d duplikat=%d gagal=%d prune=%d",
+			stats.Scanned, stats.Inserted, stats.Updated, stats.Unchanged,
+			stats.Duplicate, stats.Failed, stats.Pruned))
+	}
+	return stats, nil
+}
+
+// count menambah penghitung sesuai hasil upsert.
+func (s *ImportStats) count(o store.UpsertOutcome) {
+	switch o {
+	case store.TrackInserted:
+		s.Inserted++
+	case store.TrackUpdated:
+		s.Updated++
+	case store.TrackUnchanged:
+		s.Unchanged++
+	case store.TrackDuplicate:
+		s.Duplicate++
+	}
+}
+
+// note menyimpan kegagalan, dibatasi maxReportedErrors.
+func (s *ImportStats) note(msg string) {
+	if len(s.Errors) < maxReportedErrors {
+		s.Errors = append(s.Errors, msg)
+	}
+}
+
+// readOne membaca tag + hash satu berkas dan menyusun baris track. Ukuran dan
+// hash dihitung streaming; berkas tidak pernah dimuat ke RAM.
+func readOne(fullPath, key string) (store.Track, bool, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return store.Track{}, false, err
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return store.Track{}, false, err
+	}
+	tags, err := ReadTags(f, st.Size())
+	if err != nil {
+		return store.Track{}, false, err
+	}
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return store.Track{}, false, fmt.Errorf("hash isi: %w", err)
+	}
+
+	// "Tanpa tag" berarti tag yang benar-benar dibutuhkan katalog tidak ada;
+	// judul dari nama berkas adalah cadangan, bukan metadata.
+	tagged := tags.Title != "" && tags.Artist != ""
+	title := tags.Title
+	if title == "" {
+		title = titleFromName(fullPath)
+	}
+	artist := tags.Artist
+	if artist == "" {
+		artist = artistFromDir(key)
+	}
+
+	bitrate := int64(0)
+	if tags.DurationMS > 0 {
+		bitrate = st.Size() * 8 * 1000 / tags.DurationMS
+	}
+
+	return store.Track{
+		Path:        key,
+		Title:       title,
+		Artist:      artist,
+		Album:       tags.Album,
+		AlbumArtist: tags.AlbumArtist,
+		TrackNo:     tags.TrackNo,
+		DiscNo:      tags.DiscNo,
+		Year:        tags.Year,
+		DurationMS:  tags.DurationMS,
+		Codec:       tags.Codec,
+		SampleRate:  tags.SampleRate,
+		BitDepth:    tags.BitDepth,
+		Channels:    tags.Channels,
+		Bitrate:     bitrate,
+		SizeBytes:   st.Size(),
+		ContentHash: hex.EncodeToString(h.Sum(nil)),
+	}, tagged, nil
+}
+
+// titleFromName memakai nama berkas tanpa ekstensi, membuang nomor track di
+// depan ("02 - Kelana" → "Kelana") supaya hasilnya tidak "02 - Kelana".
+func titleFromName(fullPath string) string {
+	base := strings.TrimSuffix(filepath.Base(fullPath), filepath.Ext(fullPath))
+	base = strings.TrimSpace(base)
+	// Pola umum: "02 - Judul", "02. Judul", "02 Judul".
+	if len(base) > 3 {
+		i := 0
+		for i < len(base) && base[i] >= '0' && base[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < 4 {
+			rest := strings.TrimLeft(base[i:], " -._")
+			if rest != "" {
+				// Hanya dipakai bila setelah nomor ada pemisah, supaya judul
+				// seperti "1984" tidak dipotong.
+				if len(base[i:]) > len(rest) {
+					return rest
+				}
+			}
+		}
+	}
+	return base
+}
+
+// artistFromDir memakai nama folder induk sebagai artis cadangan. Bila berkas
+// langsung di akar pustaka, tidak ada tebakan yang jujur: "Unknown Artist".
+func artistFromDir(key string) string {
+	dir := path.Dir(key)
+	if dir == "." || dir == "" || dir == "/" {
+		return "Unknown Artist"
+	}
+	return path.Base(dir)
+}
+
+// prune menghapus baris yang path-nya tidak lagi terlihat saat penelusuran.
+// Dry-run menghitung saja.
+func prune(ctx context.Context, db *sql.DB, seen map[string]struct{}, dryRun bool) (int, error) {
+	paths, err := store.TrackPaths(db)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		n++
+		if dryRun {
+			continue
+		}
+		if err := store.DeleteTrackByPath(db, p); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}

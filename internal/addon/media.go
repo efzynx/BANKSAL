@@ -25,6 +25,11 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.lib != nil {
+		s.handleMediaLocal(w, r, key, ipHash, id)
+		return
+	}
+
 	release, slotOK := s.limits.AcquireMedia(ipHash, key, id)
 	if !slotOK {
 		writePlain(w, http.StatusTooManyRequests, "rate-limit", mediaSlotRetryAfter)

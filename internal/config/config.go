@@ -48,6 +48,22 @@ const (
 	defaultCacheMaxMB          = 2048
 	defaultCachePruneMS        = 60000
 	defaultLogLevel            = "info"
+	// defaultLibraryMode menjaga deploy lama: tanpa LIBRARY_MODE, server tetap
+	// memakai katalog upstream seperti sebelum rename.
+	defaultLibraryMode = LibraryUpstream
+	// defaultPresignTTLSeconds adalah umur presigned URL R2. Pendek dengan
+	// sengaja: URL yang bocor hanya membuka satu track, sebentar.
+	defaultPresignTTLSeconds = 900
+)
+
+// LIBRARY_MODE: sumber katalog. Nilai lain ditolak saat boot, karena salah
+// ketik di sini menentukan apakah pencarian membaca SQLite atau katalog pihak
+// ketiga — tidak boleh jatuh diam-diam ke salah satunya.
+const (
+	// LibraryUpstream: perilaku lama (Monochrome + cache blok).
+	LibraryUpstream = "upstream"
+	// LibraryLocal: katalog sendiri (SQLite FTS5) + storage.
+	LibraryLocal = "local"
 )
 
 // EnvDotFile adalah nama file .env yang dicari di root kerja (cwd).
@@ -75,6 +91,16 @@ type Config struct {
 
 	BitchordAuthMode string   // BITCHORD_AUTH_MODE — off|log|enforce
 	BitchordHosts    []string // BITCHORD_HOSTS — hostname publik (log/healthz)
+
+	// LibraryMode memilih sumber katalog: "upstream" (Monochrome, perilaku
+	// lama) atau "local" (koleksi sendiri). Dipilih saat boot, bukan per
+	// request — cache pencarian dan tempat byte berbeda total.
+	LibraryMode string // LIBRARY_MODE
+	// LibraryDir adalah akar berkas audio untuk mode local di disk. Wajib
+	// selama belum ada storage jarak jauh (R2).
+	LibraryDir string // BANKSAL_LIBRARY_DIR
+	// PresignTTLSeconds adalah umur presigned URL storage jarak jauh.
+	PresignTTLSeconds int // BANKSAL_PRESIGN_TTL
 
 	CatalogBase       string   // CATALOG_BASE
 	UpstreamFallbacks []string // UPSTREAM_FALLBACKS
@@ -203,6 +229,9 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		TrustedProxies:      l.list("TRUSTED_PROXIES"),
 		BitchordAuthMode:    l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
 		BitchordHosts:       l.list("BITCHORD_HOSTS"),
+		LibraryMode:         l.str("LIBRARY_MODE", defaultLibraryMode),
+		LibraryDir:          l.str("BANKSAL_LIBRARY_DIR", ""),
+		PresignTTLSeconds:   l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
 		CatalogBase:         l.str("CATALOG_BASE", defaultCatalogBase),
 		UpstreamFallbacks:   l.list("UPSTREAM_FALLBACKS"),
 		StreamBase:          l.list("STREAM_BASE"),
@@ -261,6 +290,14 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if !validChoice(cfg.BitchordAuthMode, "off", "log", "enforce") {
 		problems = append(problems, fmt.Sprintf("BITCHORD_AUTH_MODE: %q tidak dikenal (pilih off|log|enforce)", cfg.BitchordAuthMode))
+	}
+	if !validChoice(cfg.LibraryMode, LibraryUpstream, LibraryLocal) {
+		problems = append(problems, fmt.Sprintf("LIBRARY_MODE: %q tidak dikenal (pilih upstream|local)", cfg.LibraryMode))
+	}
+	if cfg.LibraryMode == LibraryLocal && strings.TrimSpace(cfg.LibraryDir) == "" {
+		// Tanpa storage jarak jauh, mode local hanya bisa menyajikan berkas dari
+		// disk; gagal boot lebih jujur daripada menjawab 500 per track.
+		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi saat LIBRARY_MODE=local (akar berkas audio)")
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("config tidak valid:\n  - %s", strings.Join(problems, "\n  - "))

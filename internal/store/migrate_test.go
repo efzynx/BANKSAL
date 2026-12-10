@@ -55,8 +55,8 @@ func TestMigrateV1ToV2UsageDay(t *testing.T) {
 	if got := userVersion(t, db); got != SchemaVersion {
 		t.Fatalf("user_version = %d, mau %d (SchemaVersion)", got, SchemaVersion)
 	}
-	if SchemaVersion != 2 {
-		t.Fatalf("SchemaVersion = %d, mau 2", SchemaVersion)
+	if SchemaVersion < 2 {
+		t.Fatalf("SchemaVersion = %d, mau minimal 2", SchemaVersion)
 	}
 	if !indexExists(t, db, "usage_day") {
 		t.Fatal("usage_day tidak dibuat oleh migrasi v2")
@@ -88,8 +88,8 @@ func TestMigrateV1ToV2UsageDay(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate ulang: %v", err)
 	}
-	if got := userVersion(t, db); got != 2 {
-		t.Fatalf("user_version setelah Migrate ulang = %d, mau 2", got)
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version setelah Migrate ulang = %d, mau %d", got, SchemaVersion)
 	}
 }
 
@@ -119,5 +119,54 @@ func TestPruneEvents(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].At != fresh {
 		t.Fatalf("event tersisa = %+v, mau 1 baris baru", left)
+	}
+}
+
+// TestMigrateV2ToV3IsAdditive membuktikan instance lama (keys, usage, settings
+// sudah berisi) naik ke skema pustaka tanpa kehilangan satu baris pun.
+func TestMigrateV2ToV3IsAdditive(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v2.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	// Terapkan v1 + v2 seperti instance yang berjalan sebelum rename.
+	if err := apply(db, 1, migrations[0]); err != nil {
+		t.Fatalf("apply v1: %v", err)
+	}
+	if err := apply(db, 2, migrations[1]); err != nil {
+		t.Fatalf("apply v2: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO keys (hash, hint, note, created_at, expires_at)
+		VALUES ('abc', 'bd_live_abc', 'lama', 1, 9999999999)`); err != nil {
+		t.Fatalf("insert key lama: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO usage (key_id, day, bytes, tracks) VALUES (1, '2026-12-09', 100, 1)`); err != nil {
+		t.Fatalf("insert usage lama: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v2→v3: %v", err)
+	}
+	if got := userVersion(t, db); got != 3 {
+		t.Fatalf("user_version = %d, mau 3", got)
+	}
+	var keys int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM keys`).Scan(&keys); err != nil || keys != 1 {
+		t.Fatalf("baris keys hilang: %d (%v)", keys, err)
+	}
+	var bytes int64
+	if err := db.QueryRow(`SELECT bytes FROM usage WHERE day = '2026-12-09'`).Scan(&bytes); err != nil || bytes != 100 {
+		t.Fatalf("baris usage hilang: %d (%v)", bytes, err)
+	}
+
+	// Tabel pustaka dan indeksnya harus benar-benar dipakai dari awal.
+	tr := trackFixture("Tulus/Kelana/02. Kelana.flac", "Kelana", "Tulus", "Kelana")
+	if out := mustUpsert(t, db, tr); out != TrackInserted {
+		t.Fatalf("upsert setelah migrasi = %v", out)
+	}
+	if hits, err := SearchTracks(db, "kelana", 5); err != nil || len(hits) != 1 {
+		t.Fatalf("FTS setelah migrasi: %v %d", err, len(hits))
 	}
 }
