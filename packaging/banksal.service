@@ -36,20 +36,17 @@ RestartSec=2
 TimeoutStopSec=20
 KillSignal=SIGTERM
 
-# ── Hardening ────────────────────────────────────────────────────────────────
-# Aman untuk streaming byte-range dan keep-alive: tidak ada fitur server yang
-# butuh privilege, device, atau tulis di luar direktori data.
+# ── Hardening yang aman untuk USER unit ──────────────────────────────────────
+# Semua opsi di bawah ini hanya butuh prctl/seccomp, tidak butuh capability.
+# Opsi berbasis mount/user namespace (PrivateTmp=, ProtectSystem=,
+# ProtectHome=, ReadWritePaths=, ProtectKernel*=, ProtectControlGroups=)
+# SENGAJA tidak dipakai: pada host yang melarang unprivileged user namespace
+# (Ubuntu 24.04+ dengan AppArmor, sebagian image container/WSL) systemd gagal
+# menurunkan capability bounding set sebelum exec dan unit mati dengan
+# "Failed to drop capabilities: Operation not permitted" (status=218).
+# Itu persis yang terjadi di VPS Ubuntu AWS. Kalau host Anda mendukung user
+# namespace, opsi itu bisa ditambahkan lewat drop-in (lihat docs/DEPLOY.md §6).
 NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=read-only
-# Satu-satunya lokasi yang boleh ditulis. Awalan "-" = jangan gagalkan start
-# bila belum ada; DEPLOY.md menyuruh `mkdir -p` bila memakai cache XDG.
-ReadWritePaths=%h/.local/share/banksal
-ReadWritePaths=-%h/.cache/banksal
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
 RestrictSUIDSGID=true
 RestrictRealtime=true
 RestrictNamespaces=true

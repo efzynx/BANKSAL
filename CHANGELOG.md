@@ -147,6 +147,16 @@ Akses sekarang per akun. Tidak ada jalur anonim yang menerbitkan key.
 - Belum ada unggah/hapus dari web: unggah butuh presigned PUT + JS, hapus butuh
   keputusan cascade katalog.
 
+### Perbaikan: unit systemd user unit tidak start di host tanpa user namespace
+
+Unit memakai `ProtectSystem=strict`, `ProtectHome=`, `PrivateTmp=`, dan
+`ProtectKernel*=` yang butuh unprivileged user namespace. Di host yang
+melarangnya (Ubuntu 24.04+ dengan AppArmor, sebagian image container/WSL, VPS
+AWS) systemd mati **sebelum exec** dengan
+`Failed to drop capabilities: Operation not permitted` (status 218). Unit kini
+hanya memakai hardening prctl/seccomp; opsi berbasis namespace bisa ditambahkan
+lewat drop-in `systemctl --user edit banksal` (docs/DEPLOY.md §6).
+
 ### TODO: prefix key `bd_live_`
 
 Prefix key **belum** diganti dan sengaja dipertahankan. Key tersimpan sebagai
