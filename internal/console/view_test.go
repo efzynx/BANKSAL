@@ -77,3 +77,32 @@ func TestKPIVarianMobile(t *testing.T) {
 		t.Fatalf("label mobile terlalu panjang: %q", kpis[0].LabelMobile)
 	}
 }
+
+// TestEventLabelSemuaJenis: setiap jenis event yang kita tulis sendiri harus
+// punya label manusia. Jenis mentah yang bocor ke UI (mis. "user_create")
+// adalah bug tampilan yang sudah pernah terjadi.
+func TestEventLabelSemuaJenis(t *testing.T) {
+	kinds := []string{
+		"create", "revoke", "revoke_portal", "revoke_all", "restore", "delete",
+		"update", "user_create", "user_disable", "user_password", "import", "import_notag",
+	}
+	for _, k := range kinds {
+		label, tone := eventLabel(k)
+		if label == k {
+			t.Errorf("eventLabel(%q) mengembalikan jenis mentah", k)
+		}
+		if label == "" || tone == "" {
+			t.Errorf("eventLabel(%q) = %q/%q, mau label+tone", k, label, tone)
+		}
+	}
+	if label, _ := eventLabel("user_create"); label != "Akun dibuat" {
+		t.Errorf("user_create = %q", label)
+	}
+	if label, _ := eventLabel("user_disable"); label != "Akun dinonaktifkan" {
+		t.Errorf("user_disable = %q", label)
+	}
+	// Jenis tak dikenal tetap tampil apa adanya, bukan disembunyikan.
+	if label, _ := eventLabel("sesuatu_baru"); label != "sesuatu_baru" {
+		t.Errorf("jenis tak dikenal = %q", label)
+	}
+}

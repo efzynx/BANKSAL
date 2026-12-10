@@ -470,3 +470,31 @@ func TestAuditEventMencatatUserID(t *testing.T) {
 		t.Fatalf("event yang tercatat = %v, mau create+revoke", seen)
 	}
 }
+
+// TestAktivitasAdminTerbacaManusia: kartu "Aktivitas terakhir" tidak boleh
+// menampilkan jenis event mentah ("user_create") atau id internal ("user #1").
+// Yang dibaca admin adalah kalimat: "Akun dibuat · bunda (member)".
+func TestAktivitasAdminTerbacaManusia(t *testing.T) {
+	h := newHarness(t)
+	csrf := h.login()
+	if resp, body := h.post("/admin/pengguna/buat", url.Values{
+		"csrf": {csrf}, "username": {"bunda"}, "display": {"Bunda"},
+		"role": {"member"}, "password": {"rahasia-bunda-1"},
+	}, nil); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("buat akun = %d (%s)", resp.StatusCode, firstLine(body))
+	}
+
+	_, body := h.get("/admin")
+	if !strings.Contains(body, "Akun dibuat") {
+		t.Fatal("label 'Akun dibuat' tidak muncul di aktivitas")
+	}
+	if strings.Contains(body, "user_create") {
+		t.Fatal("jenis event mentah 'user_create' bocor ke UI")
+	}
+	if !strings.Contains(body, "bunda (member)") {
+		t.Fatal("detail akun tidak menyebut username + role")
+	}
+	if strings.Contains(body, "user #") {
+		t.Fatal("id internal 'user #N' tampil di UI")
+	}
+}

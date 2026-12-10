@@ -438,11 +438,14 @@ func RevokeByIDAs(db *sql.DB, id int64, userID *int64) error {
 		}
 		return nil // sudah dicabut
 	}
-	actor := "admin"
+	// Detail hanya menyebut pelaku bila pelakunya tidak muncul sebagai
+	// events.user_id (jalur admin tanpa sesi). "mandiri" dulu bocor ke UI
+	// sebagai jargon; sekarang username pelaku yang tampil.
+	detail := "oleh admin"
 	if userID != nil {
-		actor = "mandiri"
+		detail = ""
 	}
-	LogEventUser(db, "revoke", userID, &id, nil, actor)
+	LogEventUser(db, "revoke", userID, &id, nil, detail)
 	bumpKeysVersion()
 	return nil
 }

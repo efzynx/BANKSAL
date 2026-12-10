@@ -64,7 +64,8 @@
       <li class="spread">
         <div class="row gap-12">
           {{template "badge" (badgeSmall .Kind .Tone)}}
-          <span class="t-body-md">{{.Detail}}</span>
+          {{if .Detail}}<span class="t-body-md">{{.Detail}}</span>{{end}}
+          {{if .Actor}}<span class="t-label-sm muted">oleh {{.Actor}}</span>{{end}}
         </div>
         <span class="t-label-sm muted nowrap">{{.At}} WIB</span>
       </li>
