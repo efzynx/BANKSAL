@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // block adalah satu potongan file. `have` adalah prefiks yang sudah ditulis ke

@@ -1,4 +1,4 @@
-module github.com/efzynx/bd-addon
+module github.com/efzynx/banksal
 
 go 1.27
 

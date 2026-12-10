@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/httpx"
-	"github.com/efzynx/bd-addon/internal/limits"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 const (
@@ -237,7 +237,7 @@ func newTestEnv(t testing.TB, tweak ...func(*config.Config)) *testEnv {
 		BitchordAuthMode:     "log",
 		CatalogBase:          cat.srv.URL,
 		StreamBase:           []string{cat.srv.URL},
-		UpstreamUserAgent:    "bd-addon-test",
+		UpstreamUserAgent:    "banksal-test",
 		DailyTracksPerIP:     120,
 		DailyBudgetGB:        20,
 		MediaConcurrency:     3,
@@ -386,8 +386,17 @@ func TestManifestAuthModes(t *testing.T) {
 				t.Fatalf("settings = %v", raw["settings"])
 			}
 			first, _ := settings[0].(map[string]any)
-			if first["key"] != "quality" || first["default"] != "max" || first["type"] != "select" {
+			// Bank pribadi menyajikan byte asli, jadi hanya satu pilihan
+			// kualitas: label yang mengaku beberapa tingkat adalah kebohongan.
+			if first["key"] != "quality" || first["default"] != "original" || first["type"] != "select" {
 				t.Fatalf("setelan quality salah: %v", first)
+			}
+			opts, _ := first["options"].([]any)
+			if len(opts) != 1 {
+				t.Fatalf("opsi quality = %v, mau satu (original)", first["options"])
+			}
+			if opt, _ := opts[0].(map[string]any); opt["value"] != "original" {
+				t.Fatalf("nilai opsi quality = %v, mau original", opts[0])
 			}
 		})
 	}

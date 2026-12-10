@@ -1,4 +1,8 @@
-# bd-addon — BitChord Desktop Addon
+# BANKSAL — bank musik pribadi (BitChord addon)
+
+> **Baru upgrade dari nama lama?** Biner, unit systemd, path data, dan
+> `manifestID` berubah. Langkah pindahnya ada di [`CHANGELOG.md`](CHANGELOG.md);
+> env lama (`BD_*`) masih terbaca selama satu rilis.
 
 Satu binary Go: **konsol web** (portal publik + admin) dan **add-on BitChord** di
 dalam satu proses, dua listener. Tanpa Node, tanpa dependensi sistem — SQLite
@@ -34,20 +38,20 @@ perintah yang sama. Batasan yang masih terbuka ada di
 ### Cara tercepat — satu perintah (24/7, auto-restart)
 
 ```bash
-git clone <repo> ~/Project/bd-addon && cd ~/Project/bd-addon
+git clone <repo> ~/Project/banksal && cd ~/Project/banksal
 ./run.sh start
 # buka http://localhost:8080/  (portal) — admin: http://localhost:8080/masuk
 ```
 
 `./run.sh start` membangun biner, memasang unit `systemd --user` bernama
-`bd-addon`, menyalakan linger, dan menjalankannya sekarang juga: crash
+`banksal`, menyalakan linger, dan menjalankannya sekarang juga: crash
 dihidupkan ulang otomatis (`Restart=always`, jeda 2 detik), reboot pun ikut
 (`WantedBy=default.target` + `loginctl enable-linger`). Perintah lain:
 `./run.sh status`, `./run.sh logs`, `./run.sh restart`, `./run.sh stop`,
 `./run.sh doctor`, `./run.sh uninstall`.
 
-> **Peringatan:** `BD_ADMIN_PASSWORD` **dibuat acak** oleh `run.sh` (24
-> heksadesimal) dan disimpan di `~/.config/bd-addon/env` (0600) — skrip tidak
+> **Peringatan:** `BANKSAL_ADMIN_PASSWORD` **dibuat acak** oleh `run.sh` (24
+> heksadesimal) dan disimpan di `~/.config/banksal/env` (0600) — skrip tidak
 > pernah mencetaknya. Lihat atau ganti nilainya di berkas itu, lalu
 > `./run.sh restart`. Tanpa systemd? `./run.sh --foreground` menjalankan loop
 > auto-restart di latar depan. Detail: `docs/DEPLOY.md` §0.
@@ -55,10 +59,10 @@ dihidupkan ulang otomatis (`Restart=always`, jeda 2 detik), reboot pun ikut
 ### Dev manual
 
 ```bash
-cd ~/Project/bd-addon
+cd ~/Project/banksal
 cp .env.example .env
-$EDITOR .env          # WAJIB: isi BD_ADMIN_PASSWORD
-go run ./cmd/bd-addon
+$EDITOR .env          # WAJIB: isi BANKSAL_ADMIN_PASSWORD
+go run ./cmd/banksal
 ```
 
 Log yang benar terlihat seperti ini:
@@ -74,16 +78,16 @@ Lalu buka:
 | URL | Isi |
 |---|---|
 | <http://localhost:8080/> | portal publik: buat key, cek status, cabut key |
-| <http://localhost:8080/masuk> | login admin (kata sandi = `BD_ADMIN_PASSWORD`) |
+| <http://localhost:8080/masuk> | login admin (kata sandi = `BANKSAL_ADMIN_PASSWORD`) |
 | <http://localhost:8080/admin> | ringkasan: KPI, tren 7 hari, IP paling aktif |
 | <http://localhost:8080/admin/key> | tabel CRUD key |
 | <http://localhost:8080/admin/pengaturan> | durasi key, kuota, budget, batas teknis |
 
-Saat pertama jalan, binary membuat sendiri: `data/bd-addon.db`, `.cache/` (blok
+Saat pertama jalan, binary membuat sendiri: `data/banksal.db`, `.cache/` (blok
 media), dan `.media-secret` (0600, kunci HMAC untuk URL bertanda tangan).
 Ketiganya ada di `.gitignore` — jangan commit.
 
-> Untuk dev lewat HTTP biasa, set `BD_INSECURE=1`, kalau tidak cookie sesi
+> Untuk dev lewat HTTP biasa, set `BANKSAL_INSECURE=1`, kalau tidak cookie sesi
 > bertanda `Secure` dan tidak akan dikirim browser di `http://`.
 
 ## 3. Alur pertama (5 menit)
@@ -113,7 +117,7 @@ Ketiganya ada di `.gitignore` — jangan commit.
 
 ## 4. Endpoint
 
-**Konsol — `PORTAL_ADDR` (default `:8080`)**
+**Konsol — `BANKSAL_PORTAL_ADDR` (default `:8080`)**
 
 | Method | Path | Fungsi |
 |---|---|---|
@@ -129,7 +133,7 @@ Ketiganya ada di `.gitignore` — jangan commit.
 | GET | `/api/status?key=` | JSON meter (dipakai HTMX) |
 | GET | `/healthz` | probe konsol |
 
-**Addon — `ADDON_ADDR` (default `:8081`)** — semua di bawah segmen key; path lain 404.
+**Addon — `BANKSAL_ADDON_ADDR` (default `:8081`)** — semua di bawah segmen key; path lain 404.
 
 | Method | Path | Fungsi |
 |---|---|---|
@@ -148,7 +152,7 @@ Contoh nyata:
 ```bash
 KEY=<api-key-dari-portal>          # contoh: bd_live_xxxxxxxxxxxxxxxxxxxxxxxxxx
 curl -s "http://localhost:8081/$KEY/manifest.json" | head -c 120
-# {"id":"…","name":"BD Addon (Monochrome)","version":"dev","allowDownloads":0,…}
+# {"id":"…","name":"BANKSAL — Bank Musik","version":"dev","allowDownloads":0,…}
 # "version" = console.Version: "dev" pada build lokal, pkgver/git describe pada
 # build rilis (audit §4.3).
 curl -s "http://localhost:8081/$KEY/healthz" | jq '{day: .daily.day, used: .daily.used_bytes}'
@@ -175,18 +179,18 @@ Wajib:
 
 | Variabel | Arti |
 |---|---|
-| `BD_ADMIN_PASSWORD` | kata sandi admin tunggal; kosong = proses menolak start |
+| `BANKSAL_ADMIN_PASSWORD` | kata sandi admin tunggal; kosong = proses menolak start |
 
 Sering diubah:
 
 | Variabel | Default | Arti |
 |---|---|---|
-| `PORTAL_ADDR` | `:8080` | listener konsol |
-| `ADDON_ADDR` | `:8081` | listener addon |
-| `BD_DB_PATH` | `data/bd-addon.db` | direktori dibuat otomatis |
-| `BD_CACHE_DIR` | `.cache` | blok media + bitmap (satu proses per direktori) |
-| `BD_INSECURE` | `0` | `1` = cookie tanpa `Secure` (hanya dev HTTP) |
-| `BD_PUBLIC_BASE_URL` | dari request | dasar URL publik (signed link) **dan** hostname yang wajib cocok dengan `Host` form publik (anti DNS rebinding) |
+| `BANKSAL_PORTAL_ADDR` | `:8080` | listener konsol |
+| `BANKSAL_ADDON_ADDR` | `:8081` | listener addon |
+| `BANKSAL_DB_PATH` | `data/banksal.db` | direktori dibuat otomatis |
+| `BANKSAL_CACHE_DIR` | `.cache` | blok media + bitmap (satu proses per direktori) |
+| `BANKSAL_INSECURE` | `0` | `1` = cookie tanpa `Secure` (hanya dev HTTP) |
+| `BANKSAL_PUBLIC_BASE_URL` | dari request | dasar URL publik (signed link) **dan** hostname yang wajib cocok dengan `Host` form publik (anti DNS rebinding) |
 | `BITCHORD_AUTH_MODE` | `log` | `off` / `log` / `enforce` (attestation) |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 
@@ -217,8 +221,8 @@ angka "GB" di sini adalah **GiB** (`20 × 1024³ = 21474836480` byte).
 # versi ditanamkan lewat -ldflags; tanpa itu healthz/manifest menjawab "dev"
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X github.com/efzynx/bd-addon/internal/console.Version=$VERSION" \
-  -o bin/bd-addon ./cmd/bd-addon
+  -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$VERSION" \
+  -o bin/banksal ./cmd/banksal
 
 go vet ./...
 gofmt -l .                         # harus kosong
@@ -229,21 +233,21 @@ go test -race ./...                # wajib hijau (dipakai CI)
 Build lokal tanpa `-ldflags` tetap sah dan melaporkan versi `dev`; build rilis
 (PKGBUILD, `run.sh`) menyuntik versi yang sama dengan `pkgver`.
 
-Hasil build bisa dicoba langsung: `./bin/bd-addon` (butuh env seperti §2).
+Hasil build bisa dicoba langsung: `./bin/banksal` (butuh env seperti §2).
 
 ## 7. Deploy
 
 Ringkas; langkah lengkap ada di [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ```bash
-install -Dm755 bin/bd-addon ~/.local/bin/bd-addon
-install -d ~/.local/share/bd-addon ~/.config/bd-addon
-install -Dm600 .env ~/.config/bd-addon/env        # berisi BD_ADMIN_PASSWORD
-install -Dm644 packaging/bd-addon.service ~/.config/systemd/user/bd-addon.service
+install -Dm755 bin/banksal ~/.local/bin/banksal
+install -d ~/.local/share/banksal ~/.config/banksal
+install -Dm600 .env ~/.config/banksal/env        # berisi BANKSAL_ADMIN_PASSWORD
+install -Dm644 packaging/banksal.service ~/.config/systemd/user/banksal.service
 systemctl --user daemon-reload
-systemctl --user enable --now bd-addon
+systemctl --user enable --now banksal
 loginctl enable-linger "$USER"                    # tetap hidup tanpa login
-systemctl --user status bd-addon
+systemctl --user status banksal
 curl -fsS localhost:8080/healthz
 ```
 
@@ -252,11 +256,11 @@ Untuk Arch/CachyOS ada `packaging/PKGBUILD` (`makepkg -si`).
 **Akses dari HP di jaringan yang sama:**
 
 ```bash
-# di ~/.config/bd-addon/env
-PORTAL_ADDR=0.0.0.0:8080
-ADDON_ADDR=0.0.0.0:8081
-BD_ADMIN_PASSWORD=<kata sandi>
-# BD_INSECURE jangan diisi kalau sudah pakai HTTPS
+# di ~/.config/banksal/env
+BANKSAL_PORTAL_ADDR=0.0.0.0:8080
+BANKSAL_ADDON_ADDR=0.0.0.0:8081
+BANKSAL_ADMIN_PASSWORD=<kata sandi>
+# BANKSAL_INSECURE jangan diisi kalau sudah pakai HTTPS
 ```
 
 Lalu buka `http://<ip-lan>:8080`. Untuk HTTPS tanpa membuka port: `tailscale serve
@@ -265,7 +269,7 @@ https / http://127.0.0.1:8080` (dan `:8081` untuk addon) — detail di DEPLOY.md
 ## 8. Struktur repo
 
 ```
-cmd/bd-addon/          # main: config → store → dua http.Server → shutdown
+cmd/banksal/          # main: config → store → dua http.Server → shutdown
 internal/config/       # .env + env asli, validasi saat boot
 internal/store/        # SQLite: keys, usage, usage_ip, settings, events; migrasi user_version
 internal/store/        # termasuk NewKey(), hash SHA-256, hint, Password Key (argon2id)
@@ -299,9 +303,9 @@ ditutup; dicatat tetap di sini supaya jejak auditnya tidak hilang):
    dijawab `403` dan tabel `keys` tidak bertambah (sebelumnya key terbit).
    Portal memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte
    acak base64url (`SameSite=Strict`, `Path=/`, `Max-Age=7200`, `Secure` kecuali
-   `BD_INSECURE=1`) yang nilainya dirender server ke `<input name="csrf">`, lalu
+   `BANKSAL_INSECURE=1`) yang nilainya dirender server ke `<input name="csrf">`, lalu
    dibandingkan dengan `subtle.ConstantTimeCompare`. `Origin`/`Sec-Fetch-Site`
-   tetap diperiksa lebih dulu, dan bila `BD_PUBLIC_BASE_URL` diisi, `Host` yang
+   tetap diperiksa lebih dulu, dan bila `BANKSAL_PUBLIC_BASE_URL` diisi, `Host` yang
    tidak cocok ditolak — jadi DNS rebinding tidak lagi lolos. Rate limit
    5 key/jam per IP tetap menjadi pembatas kedua.
 2. **Token CSRF terisi di HTML publik — sudah ditutup.**
@@ -330,13 +334,13 @@ Catatan yang bukan bug, supaya tidak dikejar:
 
 | Gejala | Sebab / solusi |
 |---|---|
-| proses keluar, log `BD_ADMIN_PASSWORD: wajib diisi` | isi kata sandi admin |
-| login berhasil tapi langsung kembali ke `/masuk` | cookie `Secure` di HTTP → `BD_INSECURE=1` (dev saja) |
+| proses keluar, log `BANKSAL_ADMIN_PASSWORD: wajib diisi` | isi kata sandi admin |
+| login berhasil tapi langsung kembali ke `/masuk` | cookie `Secure` di HTTP → `BANKSAL_INSECURE=1` (dev saja) |
 | `403 daily-tracks` / `daily-budget` | kuota hari itu habis; lihat `/<key>/healthz` → `daily`; pulih 00:00 WIB |
 | `429` saat buat key | batas `KEY_CREATE_PER_HOUR` (5/jam per IP) |
-| port dipakai | ubah `PORTAL_ADDR` / `ADDON_ADDR` |
+| port dipakai | ubah `BANKSAL_PORTAL_ADDR` / `BANKSAL_ADDON_ADDR` |
 | cache membengkak | `CACHE_MAX_MB` + `CACHE_PRUNE_MS`; cek dengan `du`, bukan `ls` (file sparse) |
-| dua instance, data kacau | satu proses per `BD_CACHE_DIR`, dan jangan dua proses memakai DB sama |
+| dua instance, data kacau | satu proses per `BANKSAL_CACHE_DIR`, dan jangan dua proses memakai DB sama |
 | `database is locked` | WAL + `busy_timeout` sudah di-set; pastikan tidak ada proses kedua |
 
 ## 11. Dokumen lain
@@ -348,8 +352,8 @@ Catatan yang bukan bug, supaya tidak dikejar:
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | jalur operasional lengkap: systemd, paket, Tailscale, backup |
 | [`design/README.md`](design/README.md) | token desain, daftar layar, aturan responsif, cara memutar prototype |
 
-Desain adalah sumber kebenaran visual: `design/bd-addon-ui.figcraft` (22 layar,
-40 komponen, 18 state) plus `design/preview/bd-addon-prototype.html` untuk
+Desain adalah sumber kebenaran visual: `design/banksal-ui.figcraft` (22 layar,
+40 komponen, 18 state) plus `design/preview/banksal-prototype.html` untuk
 klik-tembus. Copy yang dipakai UI berasal dari halaman **States** di file itu —
 jangan dikarang ulang saat mengubah handler.
 
@@ -361,7 +365,7 @@ mentah.
 
 ## 13. Lisensi
 
-BD Addon dilisensikan di bawah **GNU General Public License versi 3**
+BANKSAL dilisensikan di bawah **GNU General Public License versi 3**
 (`GPL-3.0-only`). Teks lengkap ada di `LICENSE`; pemegang hak cipta
 Ahmad Fauzan Adiman, 2026. Karena tidak ada klausa "or later" pada notice,
 lisensinya versi 3 saja, bukan "3 atau lebih baru".

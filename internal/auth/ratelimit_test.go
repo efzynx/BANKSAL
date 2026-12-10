@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/auth"
+	"github.com/efzynx/banksal/internal/auth"
 )
 
 func TestWindowLimiter(t *testing.T) {

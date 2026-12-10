@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 const testSize = 300 << 10

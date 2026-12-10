@@ -9,9 +9,9 @@ import (
 // Versi datang dari Deps.Version (main mengisinya dari console.Version), jadi
 // hanya ada satu sumber versi aplikasi (audit §4.3).
 const (
-	manifestID   = "st.efzyn.monochrome"
-	manifestName = "BD Addon (Monochrome)"
-	manifestDesc = "BitChord bridge to the Monochrome catalogue. Codec and bit depth are read from the real stream."
+	manifestID   = "st.«redacted:secret-source».banksal"
+	manifestName = "BANKSAL — Bank Musik"
+	manifestDesc = "Bank musik pribadi: FLAC/ALAC byte asli dari storage sendiri."
 	// manifestMaxAge mengikuti §6.4: manifest boleh di-cache 10 menit, tapi
 	// path-nya memuat API key — cache bersama (proxy sekolah/CDN/warnet) tidak
 	// boleh menyimpannya (audit §3.8).
@@ -61,14 +61,17 @@ func buildManifest(authMode, version string) manifestDoc {
 		AllowDownloads:     0,
 		CheckValidLossless: 0,
 		BitchordAuth:       authMode == "enforce",
+		// Hanya satu pilihan: byte asli dari storage. Menawarkan beberapa
+		// tingkat kualitas berarti menampilkan label yang tidak sesuai isi file,
+		// kesalahan yang justru ingin dihindari produk ini.
 		Settings: []manifestSetting{{
 			Key:     "quality",
 			Type:    "select",
 			Label:   "Audio quality",
-			Default: "max",
+			Default: "original",
 			Options: []manifestChoice{{
-				Label: "Best available (as stored upstream)",
-				Value: "max",
+				Label: "Original (no transcode)",
+				Value: "original",
 			}},
 		}},
 	}

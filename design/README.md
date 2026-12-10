@@ -1,6 +1,6 @@
-# BD Addon — UI/UX design (FigCraft)
+# BANKSAL — UI/UX design (FigCraft)
 
-Desain ulang **BitChord Desktop Addon (BD Addon)** dari sumber Stitch
+Desain ulang **BitChord Desktop Addon (BANKSAL)** dari sumber Stitch
 `../stitch_liquid_glass_api_manager/`. Bahasa desain tetap: **Dark Liquid Glass**
 ala Apple Music — obsidian `#050507`, kaca frosted, aksen crimson `#FF2D55`.
 
@@ -21,7 +21,7 @@ Ditiru dari addon lama, bukan per-request:
 
 ## Isi file
 
-`bd-addon-ui.figcraft` — satu file, dua halaman.
+`banksal-ui.figcraft` — satu file, dua halaman.
 
 | Halaman | Frame |
 | --- | --- |
@@ -76,9 +76,9 @@ tombol blok. Varian `b` memakai `Alert/Error` untuk salah sandi.
 Semua layar tersambung: `proto.interaction.add` untuk 45 hotspot, flow start di
 layar 01. Dua cara memutar:
 
-- **Di FigCraft**: buka `bd-addon-ui.figcraft`, pilih layar 01, `Alt+Cmd+Enter`
+- **Di FigCraft**: buka `banksal-ui.figcraft`, pilih layar 01, `Alt+Cmd+Enter`
   (Present). Transisi memakai *dissolve* 160 ms.
-- **Di browser**: `preview/bd-addon-prototype.html` — satu file mandiri, offline,
+- **Di browser**: `preview/banksal-prototype.html` — satu file mandiri, offline,
   20 frame + 45 hotspot. Ekspor ini hanya mendukung navigate/back/link, jadi
   transisi dan overlay tidak ikut (itu batasan `file.exportPrototypeHtml`).
 
@@ -106,8 +106,8 @@ dengan interaksi lalu mengekspor HTML).
 
 ```bash
 flatpak run ai.storyteller.figcraft                       # GUI
-flatpak run --command=figcraft-cli ai.storyteller.figcraft info --json bd-addon-ui.figcraft
-flatpak run --command=figcraft-cli ai.storyteller.figcraft render bd-addon-ui.figcraft \
+flatpak run --command=figcraft-cli ai.storyteller.figcraft info --json banksal-ui.figcraft
+flatpak run --command=figcraft-cli ai.storyteller.figcraft render banksal-ui.figcraft \
   --page "01 Screens" -o preview/screens.png --scale 1
 ```
 
@@ -129,7 +129,7 @@ Mobile 390 px, margin 16.
 
 ## Yang berbeda dari sumber Stitch
 
-- Brand `KeyPulse` → **BD Addon**; prefix key `kp_live_` → `bd_live_`.
+- Brand `KeyPulse` → **BANKSAL**; prefix key `kp_live_` → `bd_live_`.
 - Kuota "request/key/hari" → per-IP + budget server, sesuai addon lama.
 - Dropdown masa berlaku 30/90/Permanen → field terkunci 30 hari.
 - Kredensial satu baris (API key); hapus butuh API key + Password Key.
@@ -139,7 +139,7 @@ Mobile 390 px, margin 16.
 ## Regenerasi
 
 ```bash
-python3 build.py       # tulis ulang bd-addon-ui.figcraft + render preview/
+python3 build.py       # tulis ulang banksal-ui.figcraft + render preview/
 python3 analyze.py     # audit: tinggi frame, overflow, wrap teks
 python3 icon_prep.py   # hanya bila menambah ikon (960-grid → 24-grid)
 ```

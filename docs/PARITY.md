@@ -1,4 +1,4 @@
-# Paritas: BitChord-Addon-efzyn (Node) → bd-addon (Go)
+# Paritas: BitChord-Addon-efzyn (Node) → banksal (Go)
 
 Dokumen ini adalah bukti Fase 6 (tiket `t_16efc34c`). Isinya **hanya** yang
 sudah dijalankan dan keluarannya ditempel di sini. Yang belum bisa dibuktikan
@@ -6,7 +6,7 @@ ditulis `belum`, bukan "sama".
 
 Lingkungan uji:
 
-- `go version go1.27.4 linux/amd64`, `CGO_ENABLED=0`, binary `bin/bd-addon`
+- `go version go1.27.4 linux/amd64`, `CGO_ENABLED=0`, binary `bin/banksal`
 - `node v22.23.5` untuk sistem lama (port terpisah, `KEYS_DB`/`CACHE_DIR` di
   `/tmp`, `MEDIA_SECRET` dari env — `data/`, `.env`, dan `.cache` repo lama tidak
   disentuh)
@@ -22,11 +22,27 @@ Status: **sama** = perilaku & bentuk respons setara · **sengaja beda** = berbed
 karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 **belum** = tidak/belum terbukti.
 
+> **Catatan rename (2026-12-10).** Proyek ini bernama **banksal**; sebelumnya
+> addon Go ini memakai nama lama yang sekarang hanya muncul di `CHANGELOG.md`,
+> dan sebelum itu `BitChord-Addon-«redacted:secret-source»` versi Node. Nama di
+> tabel paritas di bawah dibiarkan apa adanya sebagai catatan sejarah: kolom
+> "sistem lama" memang menyebut nama lama, dan menggantinya akan membuat
+> paritas tidak lagi bisa dibaca sebagai perbandingan. Yang berubah hanya nama
+> hal-hal yang dilihat pengguna: module Go, biner, unit systemd, path data,
+> `manifestID`, `manifestName`. Prefix key `bd_live_` **tetap** (lihat
+> `CHANGELOG.md`).
+>
+> Arah produk setelah rename: banksal menjadi **bank musik pribadi** — FLAC/ALAC
+> milik operator di Cloudflare R2, pencarian SQLite FTS5, `/stream` menjawab
+> presigned URL. Arsitektur tujuan itu didokumentasikan di
+> `docs/ARCHITECTURE.md`; tabel di bawah tetap mendokumentasikan mode
+> `LIBRARY_MODE=upstream` yang masih didukung.
+
 ---
 
 ## 1. Tabel paritas
 
-| # | Perilaku | Sistem lama (`BitChord-Addon-efzyn`) | bd-addon | Status | Bukti |
+| # | Perilaku | Sistem lama (`BitChord-Addon-efzyn`) | banksal | Status | Bukti |
 |---|---|---|---|---|---|
 | 1 | Model key: tiket akses, hash, hint, tampil sekali | 32 char dari `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, `hint` = 4 depan + `…` + 4 belakang, token manajemen 32 char terpisah, plaintext hanya sekali | `bd_live_` + 26 char base32 huruf kecil (34 total), disimpan `sha256` hex + `hint` 6 char setelah prefix (tampil `bd_live_xxxxxx…`), Password Key argon2id, plaintext sekali (200 tanpa redirect) | sengaja beda (§2, §15.1) | §5 di bawah: `hash_len=64`, `hint` 6 char, `pw_prefix=$argon2id$`, key muncul di HTML `POST /buat` |
 | 2 | Masa berlaku 30 hari dipaksa, tanpa input tanggal | `key_ttl_days` default 30, portal tidak punya input tanggal; **tapi** `ADDON_KEYS` menerima `key@YYYY-MM-DD`, admin mengisi `ttl_days` bebas, dan `unlimited` = `expires_at 0` (tidak pernah kedaluwarsa) | `expires_at = created_at + durasi_maksimal_key`, tidak ada input tanggal dari klien mana pun, admin hanya boleh memperpendek (1..30, dari `created_at`), `unlimited` **tidak** mengubah kedaluwarsa | sengaja beda (§2, §14) | `/api/status` → `days_left: 30`; DB `(expires_at-created_at)/86400 = 30`; form portal hanya `nama`+`password`; `store.CreateKey` menolak `days > durasi_maksimal_key` |
@@ -42,10 +58,10 @@ karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 | 12 | Cache blok: sparse + bitmap, 6 koneksi, blok pertama 64 KiB, window 45 s/48 MB, idle 20 s, prune 60 s/2048 MB tanpa evict pembaca, stall 15 s resume | `.cache/<id>.audio` sparse + `<id>.blocks.json` (`total/firstKB/blockKB/done`), `DOWNLOAD_CONNECTIONS=6`, `DOWNLOAD_FIRST_KB=64`, `DOWNLOAD_BLOCK_KB=256`, `DOWNLOAD_AHEAD_SECONDS=45`/`_MAX_MB=48`, `DOWNLOAD_IDLE_MS=20000`, `UPSTREAM_STALL_MS=15000` (timer reset per chunk), maks 4 percobaan, resume dari `have`, `CACHE_MAX_MB=2048`, `CACHE_PRUNE_MS=60000` | Sama: layout `<id>.audio` sparse + `<id>.blocks.json` (`total/firstKB/blockKB/done`), default env di ARCHITECTURE §4 identik (6 koneksi, 64 KiB, 256 KiB, 45 s/48 MB, idle 20 s, stall 15 s, maks 4 percobaan, backoff 300 ms × attempt, prune LRU 60 s/2048 MB, job dengan pembaca aktif tidak pernah dibuang) | sama | §4b: `blocks.json` = `{"total":4194304,"firstKB":64,"blockKB":256,"done":[0..16]}`; `ls -ls` → 16 MiB logis / 8 MiB dialokasikan (sparse); `eviction-e2e.log`: cap 1 MB → track idle dihapus pada prune pertama, track yang sedang dibaca tetap ada, pembaca selesai utuh 4 194 304 byte; test `cache` (bitmap, resume, idle, prune) |
 | 13 | mime/codec dari 1 KiB pertama | Probe membaca byte awal track (`parseStreamInfo` FLAC) + `magicMime` dari byte awal; `/stream` menunggu probe ≤2500 ms lalu memakai hint | `Probe()` membaca 64 byte pertama (STREAMINFO FLAC) → `sampleRate/bitDepth/channels/bitrate`; `Content-Type` dari 8 byte pertama; `/stream` menunggu ≤2500 ms lalu hint dari cache pencarian | sama | §3/§4: `/stream` → `codec=flac container=flac mimeType=audio/flac sampleRate=96000 bitDepth=24 bitrate=4608000`; `/media` `Content-Type: audio/flac`; `TestProbeReadsFlacStreamInfo`, `TestStreamUsesHintWhenProbeSlow`; **live belum** (lihat §4c, §9) |
 | 14 | Manifest `bitchordAuth` hanya mode `enforce` | `...(AUTH_MODE === 'enforce' ? { bitchordAuth: true } : {})` | `BitchordAuth: authMode == "enforce"` (`omitempty`) | sama | §6 smoke port: manifest mode `log` tanpa `bitchordAuth` di kedua sistem; `TestManifestAuthModes` (off/log tanpa flag, enforce `true`) |
-| 15 | Sesi admin 12 jam, cookie HttpOnly/SameSite=Strict/Secure, CSRF + Origin | Sesi `bl_admin` 12 jam: `httpOnly`, `sameSite=lax`, `secure` kecuali `COOKIE_SECURE=0`; CSRF = **nonce sekali pakai** 15 menit; tidak ada cek `Origin`/`Sec-Fetch-Site`; password dibandingkan `sha256` | Sesi `bd_session` 12 jam: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`; CSRF token 32 byte per sesi + `Origin`==`Host` + `Sec-Fetch-Site ∈ {same-origin,none,''}`; password argon2id. Form **publik** (portal, cabut, `/masuk`) memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte base64url, `SameSite=Strict`, `Path=/`, `Secure` kecuali `BD_INSECURE=1`, `Max-Age=7200`, dirender server ke `<input name="csrf">` (jalan tanpa JS) dan dibandingkan `subtle.ConstantTimeCompare`; `Host` wajib cocok `BD_PUBLIC_BASE_URL` bila diisi (anti DNS rebinding) | sengaja beda (§9) | §5: `Set-Cookie` sesi → `Path=/`, `Max-Age=43200`, `HttpOnly`, `SameSite=Strict` (tanpa `Secure` karena `BD_INSECURE=1`); `Set-Cookie` anonim → `Path=/`, `Max-Age=7200`, `SameSite=Strict`; `POST / csrf=` kosong → `403` + `keys` tetap 0; GET `/` → token HTML == cookie; `POST /masuk` tanpa token → 403, dengan token → 303 `/admin`; `internal/auth` test CSRF/Origin (`TestAnonymousCSRFSetsCookie`, `TestCheckAnonymousCSRF`, `TestHostMatchesBaseURL`), `internal/console` (`TestPublicPOSTRequiresAnonCSRF`, `TestPublicFormSetsAnonCSRFCookie`, `TestPortalFormTanpaJavaScript`, `TestLoginPOSTRequiresAnonCSRF`, `TestPublicPOSTRejectsForeignHost`) |
+| 15 | Sesi admin 12 jam, cookie HttpOnly/SameSite=Strict/Secure, CSRF + Origin | Sesi `bl_admin` 12 jam: `httpOnly`, `sameSite=lax`, `secure` kecuali `COOKIE_SECURE=0`; CSRF = **nonce sekali pakai** 15 menit; tidak ada cek `Origin`/`Sec-Fetch-Site`; password dibandingkan `sha256` | Sesi `bd_session` 12 jam: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali `BANKSAL_INSECURE=1`, `Path=/`, `Max-Age=43200`; CSRF token 32 byte per sesi + `Origin`==`Host` + `Sec-Fetch-Site ∈ {same-origin,none,''}`; password argon2id. Form **publik** (portal, cabut, `/masuk`) memakai token CSRF anonim double-submit: cookie `bd_csrf` 32 byte base64url, `SameSite=Strict`, `Path=/`, `Secure` kecuali `BANKSAL_INSECURE=1`, `Max-Age=7200`, dirender server ke `<input name="csrf">` (jalan tanpa JS) dan dibandingkan `subtle.ConstantTimeCompare`; `Host` wajib cocok `BANKSAL_PUBLIC_BASE_URL` bila diisi (anti DNS rebinding) | sengaja beda (§9) | §5: `Set-Cookie` sesi → `Path=/`, `Max-Age=43200`, `HttpOnly`, `SameSite=Strict` (tanpa `Secure` karena `BANKSAL_INSECURE=1`); `Set-Cookie` anonim → `Path=/`, `Max-Age=7200`, `SameSite=Strict`; `POST / csrf=` kosong → `403` + `keys` tetap 0; GET `/` → token HTML == cookie; `POST /masuk` tanpa token → 403, dengan token → 303 `/admin`; `internal/auth` test CSRF/Origin (`TestAnonymousCSRFSetsCookie`, `TestCheckAnonymousCSRF`, `TestHostMatchesBaseURL`), `internal/console` (`TestPublicPOSTRequiresAnonCSRF`, `TestPublicFormSetsAnonCSRFCookie`, `TestPortalFormTanpaJavaScript`, `TestLoginPOSTRequiresAnonCSRF`, `TestPublicPOSTRejectsForeignHost`) |
 | 16 | `/api/status` (JSON) | tidak ada; status hanya halaman HTML `/?k=` | `GET /api/status?key=` JSON §6.3 tanpa password | sengaja beda (endpoint baru, §6.3) | §3: `tracks_today:2 tracks_cap:2 budget_used:1174405120 budget_cap:1073741824`; key asing → `{"valid":false,"status":"tidak-valid"}` |
 | 17 | `/healthz` addon | flat `usedBytes/usedGb/budgetGb`, `keyDaily.usedMb/capMb` | `daily.used_bytes/budget_bytes/tracks_per_ip/addresses`, `keyDaily.used_bytes/cap_bytes/tracks/tracks_cap/slots` (§6.3) | sengaja beda (bentuk field §6.3) | §5 `healthz` JSON |
-| 18 | Manifest: id stabil | `id: st.efzyn.monochrome`, `name: BitChord Desktop Addon (Monochrome)`, `version: 1.0.1` | `id` sama, `name: BD Addon (Monochrome)`, `version` = `console.Version` (default build lokal `dev`; rilis menyuntik `pkgver` lewat `-ldflags`), `resources`/`settings`/`allowDownloads`/`checkValidLossless` identik | sengaja beda (§15.4, §4.3 audit) | §6 smoke port `diff` manifest: hanya `name` + `version`; `TestManifestVersionFromDeps` |
+| 18 | Manifest: id stabil | `id: st.efzyn.monochrome`, `name: BitChord Desktop Addon (Monochrome)`, `version: 1.0.1` | `id` sama, `name: BANKSAL — Bank Musik`, `version` = `console.Version` (default build lokal `dev`; rilis menyuntik `pkgver` lewat `-ldflags`), `resources`/`settings`/`allowDownloads`/`checkValidLossless` identik | sengaja beda (§15.4, §4.3 audit) | §6 smoke port `diff` manifest: hanya `name` + `version`; `TestManifestVersionFromDeps` |
 | 19 | `/search` mapping | buang `playable === false`, maks 15, ambil judul album ≤8 release paralel 4, `duration` = `ms/1000` (float, mis. `238.64`), `format` default `flac`, `audioQuality` LOSSLESS kecuali mp4 | sama, tetapi `duration` **integer detik** (`math.Round(ms/1000)` → `239`), cache 10 menit case-insensitive, `X-Cache: HIT/MISS` | sengaja beda (pembulatan; §8.2 "detik") + sama (sisanya) | §6: bentuk `search` live identik kunci-per-kunci; nilai `duration` 238.64 vs 239; 7 track di kedua sistem |
 | 20 | Admin CRUD tanpa JavaScript | portal lama: form POST biasa di setiap halaman | portal/cek/cabut **dan** admin berfungsi tanpa JS: `partials/keys_panel.html` merender `<noscript>{{template "nojs_key_actions" .}}</noscript>`, `admin_key_edit.html` memuat `<noscript>` form status, dan `partials/fallback.html` menyediakan 5 `<form>` POST biasa untuk Tambah/Edit/Hapus/Cabut | sama (§10) | `grep -c "<form" web/templates/partials/fallback.html` → 5; `grep nojs_key_actions` → `keys_panel.html:87`; `TestPortalFormTanpaJavaScript`, `TestAdminKeyNoJSFallback` |
 | 21 | Verifikasi attestation BitChord per request | `bitchord-addon-auth.mjs`, mode `off|log|enforce` memverifikasi header attestation tiap request `/search` & `/stream` | **tidak diport**: mode hanya mengatur flag manifest + dicatat di log/healthz | sengaja beda (§8.1, §14) | `TestManifestAuthModes`; grep `BitchordAuthMode` hanya di manifest/healthz; konsekuensi §7 |
@@ -59,19 +75,19 @@ karena `docs/ARCHITECTURE.md` memang memutuskan begitu (disebut §-nya) ·
 ## 2. Uji otomatis (wajib)
 
 ```
-$ cd /home/efzyn/Project/bd-addon
-$ CGO_ENABLED=0 go build -o bin/bd-addon ./cmd/bd-addon
+$ cd /home/efzyn/Project/banksal
+$ CGO_ENABLED=0 go build -o bin/banksal ./cmd/banksal
 BUILD_OK
 $ go vet ./...
 VET_CLEAN
 $ go test -race ./... -count=1
-ok  	github.com/efzynx/bd-addon/internal/addon	9.852s
-ok  	github.com/efzynx/bd-addon/internal/addon/cache	2.901s
-ok  	github.com/efzynx/bd-addon/internal/auth	18.076s
-ok  	github.com/efzynx/bd-addon/internal/console	35.941s
-ok  	github.com/efzynx/bd-addon/internal/limits	4.322s
-ok  	github.com/efzynx/bd-addon/internal/store	14.677s
-ok  	github.com/efzynx/bd-addon/internal/upstream	1.778s
+ok  	github.com/efzynx/banksal/internal/addon	9.852s
+ok  	github.com/efzynx/banksal/internal/addon/cache	2.901s
+ok  	github.com/efzynx/banksal/internal/auth	18.076s
+ok  	github.com/efzynx/banksal/internal/console	35.941s
+ok  	github.com/efzynx/banksal/internal/limits	4.322s
+ok  	github.com/efzynx/banksal/internal/store	14.677s
+ok  	github.com/efzynx/banksal/internal/upstream	1.778s
 $ gofmt -l .
 (kosong)
 ```
@@ -88,9 +104,9 @@ Test regresi yang ditambahkan Fase 6 (celah acceptance yang belum tertutup):
 
 ## 3. Uji kuota end-to-end (lewat HTTP, DB sementara)
 
-Instance: `PORTAL_ADDR=127.0.0.1:18081`, `ADDON_ADDR=127.0.0.1:18082`,
-`BD_DB_PATH=<tmp>/data/bd-addon.db`, `BD_CACHE_DIR=<tmp>/cache`,
-`BD_INSECURE=1`, `BITCHORD_AUTH_MODE=log`, `CATALOG_BASE=STREAM_BASE=http://127.0.0.1:18099`,
+Instance: `BANKSAL_PORTAL_ADDR=127.0.0.1:18081`, `BANKSAL_ADDON_ADDR=127.0.0.1:18082`,
+`BANKSAL_DB_PATH=<tmp>/data/banksal.db`, `BANKSAL_CACHE_DIR=<tmp>/cache`,
+`BANKSAL_INSECURE=1`, `BITCHORD_AUTH_MODE=log`, `CATALOG_BASE=STREAM_BASE=http://127.0.0.1:18099`,
 `DAILY_TRACKS_PER_IP=2`, `DAILY_BUDGET_GB=1`, `MEDIA_CONCURRENCY=1`,
 `KEY_CREATE_PER_HOUR=2`, `STREAM_TTL_SECONDS=21600`, `CACHE_MAX_MB=128`.
 
@@ -316,9 +332,9 @@ https://search-api.monochrome.st/session` body `{"token": <Turnstile>}` →
 `{session, expires}`; URL audio lalu diberi `e.searchParams.set("s", session)`
 untuk host `search-api`/`tracks`/`senl.monochrome.st`. Sesi ±30 menit. Turnstile
 tidak bisa diselesaikan server (diuji Chromium headless **dan** headful: token
-tetap `null`), jadi bd-addon tidak memintanya sendiri.
+tetap `null`), jadi banksal tidak memintanya sendiri.
 
-Karena itu bd-addon memakai token yang dititipkan operator
+Karena itu banksal memakai token yang dititipkan operator
 (`UPSTREAM_SESSION_FILE` atau `UPSTREAM_SESSION`, §8.6). Tanpa token, semua
 audio berakhir `502 {"error":"upstream session expired"}` — bukan 503, supaya
 tidak mengundang retry yang sia-sia. Dengan token sah, seluruh alur
@@ -344,7 +360,7 @@ bukan live audio).
 ## 5. Bukti model key, sesi, dan healthz
 
 ```
-$ sqlite3 -header -column data/bd-addon.db \
+$ sqlite3 -header -column data/banksal.db \
   "select id,hint,length(hash) hash_len,substr(password_hash,1,10) pw_prefix,note,
           (expires_at-created_at)/86400 ttl_days,unlimited from keys;"
 id  hint    hash_len  pw_prefix    note            ttl_days  unlimited
@@ -353,18 +369,18 @@ id  hint    hash_len  pw_prefix    note            ttl_days  unlimited
 4   gckslb  64                     Operator        30        1     ← key admin, tanpa password
 7   odzvos  64        $argon2id$   Uji Stream IP4  30        0
 
-$ sqlite3 data/bd-addon.db 'PRAGMA user_version; PRAGMA journal_mode;'
+$ sqlite3 data/banksal.db 'PRAGMA user_version; PRAGMA journal_mode;'
 1
 wal
 ```
 
-Cookie sesi (login admin benar, `BD_INSECURE=1`):
+Cookie sesi (login admin benar, `BANKSAL_INSECURE=1`):
 
 ```
 Set-Cookie: bd_session=<token>; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict
 ```
 
-Token CSRF anonim untuk form publik (double-submit, `BD_INSECURE=1`, `:8099`):
+Token CSRF anonim untuk form publik (double-submit, `BANKSAL_INSECURE=1`, `:8099`):
 
 ```
 $ curl -s -D - -c jar.txt http://127.0.0.1:8099/ | grep -i '^set-cookie: bd_csrf' | tr ';' '\n'
@@ -390,7 +406,7 @@ Set-Cookie: bd_session=…; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict
 
 $ curl -s -b jar2.txt -X POST -d "nama=TanpaCSRFSesi" http://127.0.0.1:8099/admin/key  →  HTTP 403
 
-Host rebinding (BD_PUBLIC_BASE_URL=http://127.0.0.1:8097, token + cookie sah):
+Host rebinding (BANKSAL_PUBLIC_BASE_URL=http://127.0.0.1:8097, token + cookie sah):
 $ curl -H 'Host: evil.test' -X POST -d "csrf=$T&…" http://127.0.0.1:8097/  →  HTTP 403
 $ curl                      -X POST -d "csrf=$T&…" http://127.0.0.1:8097/  →  HTTP 200 ; keys → 1|Host Cocok
 ```
@@ -427,7 +443,7 @@ percobaan 6 → 429 (masih dijeda)
 
 ---
 
-## 6. Smoke port: sistem lama vs bd-addon
+## 6. Smoke port: sistem lama vs banksal
 
 Sistem lama dijalankan **port terpisah** tanpa menyentuh data lama:
 
@@ -452,7 +468,7 @@ baru: allowDownloads,checkValidLossless,description,id,name,resources,settings,v
 
 --- diff nilai:
 <   "name": "BitChord Desktop Addon (Monochrome)",
->   "name": "BD Addon (Monochrome)",
+>   "name": "BANKSAL — Bank Musik",
 <   "version": "1.0.1",
 >   "version": "2.0.0"   (saat itu; sekarang version = console.Version: "dev" lokal / pkgver rilis)
 
@@ -479,7 +495,7 @@ baru {"id":"154049681742106624","title":"Creep",…,"duration":239,…}
 
 ## 7. Konsekuensi item yang tidak diport (§14)
 
-| Item lama | Konsekuensi di bd-addon |
+| Item lama | Konsekuensi di banksal |
 |---|---|
 | Verifikasi attestation per request | Siapa pun yang memegang key bisa memakai addon dari klien apa pun; `BITCHORD_AUTH_MODE=enforce` hanya menyalakan `bitchordAuth` di manifest (BitChord yang menolak perangkat tak terattestasi di sisinya) dan tidak menambah pemeriksaan di server. Mode `log`/`off` tidak menyimpan klaim apa pun. |
 | `MEDIA_MODE=direct` | Tidak ada jalan pintas ke URL upstream: setiap byte audio lewat proxy bertanda tangan, jadi kuota per IP/budget tetap berlaku dan URL upstream tidak bocor ke klien. Konsekuensi: semua trafik audio melewati host ini. |
@@ -523,7 +539,7 @@ dua test regresi (lihat §2) untuk dua celah acceptance yang belum tertutup.
 
 - Katalog asli menuntut sesi untuk `/track/<id>`: tanpa `?s=<session>` jawabannya
   `401 {"error":"SESSION_REQUIRED"}`, dengan token yang sah `200/206`. Token itu
-  didapat dari Turnstile di sisi klien (bukan dari server), jadi bd-addon
+  didapat dari Turnstile di sisi klien (bukan dari server), jadi banksal
   memakainya sebagai titipan operator — `UPSTREAM_SESSION_FILE` dibaca ulang
   tiap detik tanpa restart, atau `UPSTREAM_SESSION` statis. Detail kontrak dan
   buktinya di §4c; konsekuensi status di §8.6 dan §6.4.

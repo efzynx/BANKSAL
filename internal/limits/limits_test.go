@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // fakeClock adalah jam yang bisa dimajukan test (rollover tanpa menunggu

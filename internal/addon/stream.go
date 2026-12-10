@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/efzynx/bd-addon/internal/addon/cache"
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/addon/cache"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // streamDoc adalah badan JSON /stream/<id> (§6.3).

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // statusRatePerMin membatasi probe /api/status per IP per menit (audit §3.9).

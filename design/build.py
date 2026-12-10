@@ -1,4 +1,4 @@
-"""Build the BD Addon FigCraft design file.
+"""Build the BANKSAL FigCraft design file.
 
 Metering mirrors the original addon: a key is a ticket (no per-key quota); the
 limits are per-IP daily tracks (fairness) and a server-wide daily byte budget
@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *  # noqa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FIG = os.environ.get("BD_FIG") or os.path.join(HERE, "bd-addon-ui.figcraft")
+FIG = os.environ.get("BD_FIG") or os.path.join(HERE, "banksal-ui.figcraft")
 CLI = ["flatpak", "run", "--command=figcraft-cli", "ai.storyteller.figcraft"]
 
 KEY = "bd_live_am94f82c10e7b3d5a91284"
@@ -1232,7 +1232,7 @@ def screen_login_desktop(error=False):
         "sizingH": "fixed", "sizingV": "fixed", "fill": BG,
     }, ambient_glows(PAGE_W, 900) + [
         login_card(420, error),
-        T("BD Addon · BitChord Desktop Console", "label_sm", OUTLINE),
+        T("BANKSAL · BitChord Desktop Console", "label_sm", OUTLINE),
     ])
 
 
@@ -1623,7 +1623,7 @@ def components_page():
         "sizingH": "fixed", "sizingV": "hug", "fill": BG,
     }, [
         V("Intro", {"gap": 8, "width": 760}, [
-            T("BD Addon — Component Library", "display_lg"),
+            T("BANKSAL — Component Library", "display_lg"),
             T("Liquid Glass dark. Kuota: per IP (track/hari) + budget server (GB/hari), "
               "reset 00:00 WIB. Key hanya tiket akses, bukan pemegang kuota.",
               "body_lg", INK_SOFT, width=760),
@@ -1853,7 +1853,7 @@ def states_page():
         "sizingH": "fixed", "sizingV": "hug", "fill": BG,
     }, [
         V("Intro", {"gap": 8, "width": 760}, [
-            T("BD Addon — States", "display_lg"),
+            T("BANKSAL — States", "display_lg"),
             T("Cabang yang tidak muncul di layar utama: hasil gagal, kosong, kuota "
               "habis, dan feedback. Copy di sini yang dipakai SSR — jangan dikarang "
               "ulang saat implementasi.", "body_lg", INK_SOFT, width=760),

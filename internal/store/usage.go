@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/config"
+	"github.com/efzynx/banksal/internal/config"
 )
 
 // DayUsage adalah satu titik pada grafik 7 hari: total distinct track yang

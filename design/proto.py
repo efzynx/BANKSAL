@@ -7,8 +7,8 @@ exports the prototype as one self-contained HTML file.
 import json, os, subprocess, sys, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FIG = os.path.join(HERE, "bd-addon-ui.figcraft")
-HTML = os.path.join(HERE, "preview", "bd-addon-prototype.html")
+FIG = os.path.join(HERE, "banksal-ui.figcraft")
+HTML = os.path.join(HERE, "preview", "banksal-prototype.html")
 CLI = ["flatpak", "run", "--command=figcraft-cli", "ai.storyteller.figcraft"]
 
 CLICKABLE = ("Button", "Nav Item", "Subnav Item", "Icon Button", "Page Pill",

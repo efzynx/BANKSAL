@@ -1,4 +1,4 @@
-// Package addon adalah mux listener addon (ADDON_ADDR): manifest, healthz,
+// Package addon adalah mux listener addon (BANKSAL_ADDON_ADDR): manifest, healthz,
 // proxy pencarian, metadata track + signed URL, dan range proxy media
 // (docs/ARCHITECTURE.md §6.2, §8).
 //
@@ -22,12 +22,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/addon/cache"
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/httpx"
-	"github.com/efzynx/bd-addon/internal/limits"
-	"github.com/efzynx/bd-addon/internal/store"
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/addon/cache"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/store"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 const (

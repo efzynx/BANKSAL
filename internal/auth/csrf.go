@@ -97,7 +97,7 @@ func validCSRFToken(v string) bool {
 	return true
 }
 
-// HostMatchesBaseURL memeriksa Host request terhadap host BD_PUBLIC_BASE_URL.
+// HostMatchesBaseURL memeriksa Host request terhadap host BANKSAL_PUBLIC_BASE_URL.
 // Tujuannya menutup DNS rebinding: setelah rebinding, Origin == Host tetap
 // lolos SameOrigin, tapi Host-nya bukan hostname publik kita.
 //

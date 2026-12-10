@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/efzynx/bd-addon/internal/auth"
+	"github.com/efzynx/banksal/internal/auth"
 )
 
 // Prefix dan panjang key (docs/ARCHITECTURE.md §2): `bd_live_` + 26 karakter

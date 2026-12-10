@@ -1,9 +1,9 @@
-# BD Addon — Arsitektur
+# BANKSAL — Arsitektur
 
 Rewrite **BitChord Desktop Addon** dari Node/Fastify (`BitChord-Addon-efzyn`) menjadi
 satu binary Go. Dokumen ini adalah acuan tunggal untuk semua fase: skema, endpoint,
 semantik limit, layout paket, dan batas kepemilikan file per tiket Kanban.
-Desain UI tidak diubah; sumber visual tetap `design/bd-addon-ui.figcraft` +
+Desain UI tidak diubah; sumber visual tetap `design/banksal-ui.figcraft` +
 `design/preview/*.png`, aturan token di `design/README.md`.
 
 Status: disetujui untuk implementasi (Fase 0–7 di §11).
@@ -12,7 +12,7 @@ Status: disetujui untuk implementasi (Fase 0–7 di §11).
 
 ## 1. Batasan yang mengikat
 
-- Go 1.27, satu module `github.com/efzynx/bd-addon`.
+- Go 1.27, satu module `github.com/efzynx/banksal`.
 - HTTP: `net/http` + `ServeMux` pattern (Go 1.22+). Tanpa framework/router eksternal.
 - DB: SQLite `modernc.org/sqlite` (pure Go, `CGO_ENABLED=0`), `database/sql`.
   `journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, migrasi
@@ -21,8 +21,8 @@ Status: disetujui untuk implementasi (Fase 0–7 di §11).
   dependency non-stdlib selain driver SQLite.
 - UI: `html/template` SSR + HTMX (satu file, di-embed). CSS ditulis tangan dari
   token desain. Tanpa Tailwind, tanpa Node/npm/bundler, tanpa CDN saat runtime.
-- Satu binary, dua listener: konsol `PORTAL_ADDR` (default `:8080`) dan addon
-  `ADDON_ADDR` (default `:8081`). Semua aset lewat `go:embed`.
+- Satu binary, dua listener: konsol `BANKSAL_PORTAL_ADDR` (default `:8080`) dan addon
+  `BANKSAL_ADDON_ADDR` (default `:8081`). Semua aset lewat `go:embed`.
 - Log: `log/slog` JSON ke stdout. Config: `.env` (parser minimal buatan sendiri)
   lalu env asli menang; satu struct tervalidasi saat boot.
 - `design/` hanya dibaca. Tidak ada file di sana yang boleh berubah.
@@ -61,7 +61,7 @@ Status: disetujui untuk implementasi (Fase 0–7 di §11).
 ## 3. Struktur repo & kepemilikan
 
 ```
-cmd/bd-addon/main.go              config → store → dua listener → graceful shutdown
+cmd/banksal/main.go              config → store → dua listener → graceful shutdown
 internal/config/config.go         .env + env, validasi, default
 internal/store/store.go           Open, PRAGMA, migrasi user_version
 internal/store/keys.go            CRUD key, status, password argon2id
@@ -90,7 +90,7 @@ web/static/icons/*.svg            ikon Material Symbols (inline via template)
 docs/ARCHITECTURE.md              dokumen ini
 docs/PARITY.md                    (Fase 6) tabel paritas vs sistem lama
 docs/DEPLOY.md                    (Fase 7) systemd, PKGBUILD, akses HP
-packaging/bd-addon.service        (Fase 7) systemd user unit
+packaging/banksal.service        (Fase 7) systemd user unit
 packaging/PKGBUILD                (Fase 7)
 ```
 
@@ -104,16 +104,23 @@ disebut pemilik file tidak boleh mengeditnya.
 `.env` di root repo (tidak di-commit) dibaca lebih dulu, lalu env asli menimpa.
 Semua nilai divalidasi saat boot; gagal validasi = keluar dengan pesan jelas.
 
+Semua variabel bootstrap memakai prefix `BANKSAL_`. Selama satu rilis nama lama
+masih dibaca sebagai alias — `PORTAL_ADDR`, `ADDON_ADDR`, `BD_DB_PATH`,
+`BD_CACHE_DIR`, `BD_ADMIN_PASSWORD`, `BD_MEDIA_SECRET`, `BD_INSECURE`,
+`BD_PUBLIC_BASE_URL` — dan nama `BANKSAL_*` menang bila keduanya diisi
+(`TestEnvAliases`). Alias ini jalur migrasi, bukan fitur: hapus setelah operator
+memindahkan berkas env-nya.
+
 | Env | Default | Catatan |
 |---|---|---|
-| `PORTAL_ADDR` | `:8080` | listener konsol |
-| `ADDON_ADDR` | `:8081` | listener addon |
-| `BD_DB_PATH` | `data/bd-addon.db` | direktori dibuat otomatis |
-| `BD_CACHE_DIR` | `.cache` | blok media + bitmap |
-| `BD_ADMIN_PASSWORD` | — | **wajib**; kata sandi operator tunggal |
-| `BD_INSECURE` | `0` | `1` = cookie tanpa `Secure` (hanya dev/http) |
-| `BD_MEDIA_SECRET` | — | kosong → dibaca/dibuat di `.media-secret` (0600) |
-| `BD_PUBLIC_BASE_URL` | — | kosong → skema+Host dari request |
+| `BANKSAL_PORTAL_ADDR` | `:8080` | listener konsol |
+| `BANKSAL_ADDON_ADDR` | `:8081` | listener addon |
+| `BANKSAL_DB_PATH` | `data/banksal.db` | direktori dibuat otomatis |
+| `BANKSAL_CACHE_DIR` | `.cache` | blok media + bitmap |
+| `BANKSAL_ADMIN_PASSWORD` | — | **wajib**; kata sandi operator tunggal |
+| `BANKSAL_INSECURE` | `0` | `1` = cookie tanpa `Secure` (hanya dev/http) |
+| `BANKSAL_MEDIA_SECRET` | — | kosong → dibaca/dibuat di `.media-secret` (0600) |
+| `BANKSAL_PUBLIC_BASE_URL` | — | kosong → skema+Host dari request |
 | `BITCHORD_AUTH_MODE` | `log` | `off` \| `log` \| `enforce` (lihat §8.1) |
 | `BITCHORD_HOSTS` | — | hostname publik, dipakai log/healthz saja |
 | `CATALOG_BASE` | `https://tracks.monochrome.st` | katalog |
@@ -215,7 +222,7 @@ disimpan di `settings` (`ip_salt`) dan dibuat saat pertama dipakai.
 
 ## 6. Permukaan HTTP
 
-### 6.1 Konsol — `PORTAL_ADDR`
+### 6.1 Konsol — `BANKSAL_PORTAL_ADDR`
 
 | Method | Path | Auth | Hasil |
 |---|---|---|---|
@@ -244,7 +251,7 @@ dan wajib lolos cek `Origin`/`Sec-Fetch-Site` (§9). Portal memakai pola
 Post/Redirect/Get, kecuali `/buat` sukses (kredensial harus tampil sekali tanpa
 redirect).
 
-### 6.2 Addon — `ADDON_ADDR`
+### 6.2 Addon — `BANKSAL_ADDON_ADDR`
 
 Semua route di bawah prefix `/<key>/`; key dicocokkan lewat `sha256` dan harus
 **Aktif** (tidak dicabut, belum kedaluwarsa, dan cocok `ip_hash` bila di-set).
@@ -371,7 +378,7 @@ per hari; jangan menambahkannya tanpa keputusan produk baru.
 
 ```json
 { "id": "st.efzyn.monochrome",
-  "name": "BD Addon (Monochrome)",
+  "name": "BANKSAL — Bank Musik",
   "version": "2.0.0",
   "description": "BitChord bridge to the Monochrome catalogue. Codec and bit depth are read from the real stream.",
   "resources": ["search", "stream"],
@@ -417,7 +424,7 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
   `path` = `EscapedPath()` request (`/<key>/media/<id>`).
 - Verifikasi: `exp` numerik & belum lewat, lalu bandingkan HMAC dengan
   `hmac.Equal`.
-- Secret dari `BD_MEDIA_SECRET`; bila kosong baca `.media-secret`, bila tidak
+- Secret dari `BANKSAL_MEDIA_SECRET`; bila kosong baca `.media-secret`, bila tidak
   ada/`<32` char buat baru 32 byte hex mode 0600.
 
 ### 8.5 Media (range proxy)
@@ -453,7 +460,7 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
 - Judul album: `GET <CATALOG_BASE>/release/<id>` (baca field judul; cache 10 mnt).
 - Audio: `GET <STREAM_BASE atau CATALOG_BASE>/track/<id>` dengan `Range`.
 - Sesi audio: katalog menolak `/track/` tanpa `?s=<session>` (`401
-  SESSION_REQUIRED`). bd-addon menempelkan token dari `UPSTREAM_SESSION_FILE`
+  SESSION_REQUIRED`). banksal menempelkan token dari `UPSTREAM_SESSION_FILE`
   (dibaca ulang tiap detik; menang atas env) atau `UPSTREAM_SESSION` (statis).
   File menerima token mentah atau JSON `{"session":"…","expires":…}` — bentuk
   isi localStorage `playback-session` klien resmi. Tanpa token, URL dikirim apa
@@ -467,13 +474,13 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
 
 ## 9. Auth admin, sesi, CSRF
 
-- Kata sandi operator: `BD_ADMIN_PASSWORD`, di-hash argon2id (m=64 MiB, t=3,
+- Kata sandi operator: `BANKSAL_ADMIN_PASSWORD`, di-hash argon2id (m=64 MiB, t=3,
   p=2, salt 16 B) saat boot, disimpan di memori sebagai string PHC. Login
   memverifikasi dengan `argon2.IDKey` + `subtle.ConstantTimeCompare`.
 - Sesi: token 32 byte acak (base64url) → `map[token]{expires, csrf}` di memori.
   TTL 12 jam. Restart = semua sesi keluar (satu operator, dapat diterima).
 - Cookie `bd_session`: `HttpOnly`, `SameSite=Strict`, `Secure` kecuali
-  `BD_INSECURE=1`, `Path=/`, `Max-Age=43200`.
+  `BANKSAL_INSECURE=1`, `Path=/`, `Max-Age=43200`.
 - CSRF: token 32 byte per sesi, dikirim sebagai hidden `csrf`; semua POST wajib
   cocok (`subtle.ConstantTimeCompare`). Selain itu: bila `Origin` ada, host-nya
   harus sama dengan `Host` request; bila `Sec-Fetch-Site` ada, nilainya harus
@@ -487,7 +494,7 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
 ## 10. UI (SSR + HTMX)
 
 - Sumber copy: halaman **01 Screens** + **03 States** di
-  `design/bd-addon-ui.figcraft`. Copy di States **final**; jangan dikarang.
+  `design/banksal-ui.figcraft`. Copy di States **final**; jangan dikarang.
   Ekstraksi teks dari file desain boleh memakai skrip baca-saja; hasilnya tidak
   di-commit sebagai sumber baru.
 - Token (dari `design/README.md`): canvas `#050507`, surface `#08090D`, kaca
@@ -520,7 +527,7 @@ hanya mengatur flag manifest dan dicatat di log/healthz. `resources` selalu
 
 ## 11. Fase & tiket Kanban
 
-Board `bd-addon`, workspace `dir:/home/efzyn/Project/bd-addon`, urutan ketat.
+Board `banksal`, workspace `dir:/home/efzyn/Project/banksal`, urutan ketat.
 Fase 3 dan 4 boleh paralel setelah Fase 2; Fase 5 menunggu keduanya.
 
 | Fase | Owner | Isi | File yang dimiliki | Depends |
@@ -530,7 +537,7 @@ Fase 3 dan 4 boleh paralel setelah Fase 2; Fase 5 menunggu keduanya.
 | 2 | forge | limits: counter per-IP/budget/per-key, WIB, snapshot 5 s, slot, lock, `-race` | `internal/limits/`, `internal/store/usage.go` | 1 |
 | 3 | forge | data plane: upstream client, manifest, search, stream, media, cache blok, signed URL | `internal/upstream/`, `internal/addon/**` | 2 |
 | 4 | pixel | konsol SSR: semua layar + state, HTMX, responsif, CSS token | `web/**`, `internal/console/server.go`, `internal/console/*_view.go` | 2 |
-| 5 | forge | wiring: sesi+CSRF, CRUD admin, pengaturan, `/api/status`, form portal | `internal/auth/session.go`, `internal/console/handlers_*.go`, `cmd/bd-addon/main.go` | 3, 4 |
+| 5 | forge | wiring: sesi+CSRF, CRUD admin, pengaturan, `/api/status`, form portal | `internal/auth/session.go`, `internal/console/handlers_*.go`, `cmd/banksal/main.go` | 3, 4 |
 | 6 | sentry | verifikasi: `docs/PARITY.md`, smoke test port, uji kuota e2e, uji stream (range, seek, 2 pembaca, eviction) | `docs/PARITY.md`, `*_test.go`, perbaikan bug minimal | 5 |
 | 7 | helm | packaging: systemd user unit, PKGBUILD, `docs/DEPLOY.md`, akses HP | `packaging/`, `docs/DEPLOY.md` | 6 |
 
@@ -554,10 +561,10 @@ Semua fase: `CGO_ENABLED=0 go build ./...` dan `go vet ./...` bersih; `go test
 
 Fase 0:
 ```bash
-CGO_ENABLED=0 go build -o bin/bd-addon ./cmd/bd-addon && ./bin/bd-addon &   # gagal tanpa BD_ADMIN_PASSWORD
+CGO_ENABLED=0 go build -o bin/banksal ./cmd/banksal && ./bin/banksal &   # gagal tanpa BANKSAL_ADMIN_PASSWORD
 curl -s localhost:8080/healthz          # {"ok":true,...}
 kill %1
-sqlite3 data/bd-addon.db 'PRAGMA user_version; PRAGMA journal_mode;'   # 1|wal
+sqlite3 data/banksal.db 'PRAGMA user_version; PRAGMA journal_mode;'   # 1|wal
 ```
 
 Fase 1: unit test status key (aktif/dicabut/kedaluwarsa), expiry dipaksa 30
@@ -586,7 +593,7 @@ tidak dibawa), port smoke test Node lama vs Go pada input sama, uji kuota
 end-to-end, uji stream (range, seek, 2 pembaca, eviction).
 
 Fase 7: `systemctl --user` unit terpasang & hidup, build PKGBUILD sukses,
-`docs/DEPLOY.md` memuat peringatan `BD_ADMIN_PASSWORD` wajib saat bind
+`docs/DEPLOY.md` memuat peringatan `BANKSAL_ADMIN_PASSWORD` wajib saat bind
 `0.0.0.0` + Tailscale/Caddy.
 
 ---
@@ -594,10 +601,10 @@ Fase 7: `systemctl --user` unit terpasang & hidup, build PKGBUILD sukses,
 ## 13. Operasional (ringkas)
 
 - Binary tunggal, dijalankan systemd user unit; `Restart=always`,
-  `RestartSec=3`; `EnvironmentFile=%h/.config/bd-addon/env`.
+  `RestartSec=3`; `EnvironmentFile=%h/.config/banksal/env`.
 - Data persisten: `data/`, `.cache/`, `.media-secret`. Backup `data/`.
-- Bind `0.0.0.0` hanya bila `BD_ADMIN_PASSWORD` diisi dan akses dibatasi
-  Tailscale/Caddy; `BD_INSECURE=1` hanya untuk http lokal.
+- Bind `0.0.0.0` hanya bila `BANKSAL_ADMIN_PASSWORD` diisi dan akses dibatasi
+  Tailscale/Caddy; `BANKSAL_INSECURE=1` hanya untuk http lokal.
 - Log JSON; jangan pernah mencetak key/password/sig mentah.
 
 ---
@@ -624,8 +631,8 @@ Fase 7: `systemctl --user` unit terpasang & hidup, build PKGBUILD sukses,
 3. Body 403/429 teks polos (`daily-tracks`, `daily-budget`, `rate-limit`),
    bukan JSON — sesuai §3 "403 body".
 4. Manifest `id` tetap `st.efzyn.monochrome` agar identitas addon stabil;
-   `name`/`version` baru (`BD Addon (Monochrome)`, `2.0.0`).
-5. DB default `data/bd-addon.db`; cache `.cache`.
+   `name`/`version` baru (`BANKSAL — Bank Musik`, `2.0.0`).
+5. DB default `data/banksal.db`; cache `.cache`.
 6. Sesi disimpan di memori (restart = logout), CSRF per sesi.
 7. Body request dibatasi 64 KiB; form hanya `application/x-www-form-urlencoded`.
 8. `/api/status` tidak butuh password (key itu sendiri rahasianya), tanpa rate

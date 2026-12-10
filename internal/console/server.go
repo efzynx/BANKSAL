@@ -1,4 +1,4 @@
-// Package console berisi mux listener konsol (PORTAL_ADDR): halaman SSR,
+// Package console berisi mux listener konsol (BANKSAL_PORTAL_ADDR): halaman SSR,
 // aset embed, form portal publik, CRUD admin, dan /api/status.
 package console
 
@@ -16,17 +16,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/auth"
-	"github.com/efzynx/bd-addon/internal/config"
-	"github.com/efzynx/bd-addon/internal/limits"
-	"github.com/efzynx/bd-addon/internal/store"
-	"github.com/efzynx/bd-addon/web"
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/store"
+	"github.com/efzynx/banksal/web"
 )
 
 // Version adalah versi build yang dilaporkan /healthz, pill header, dan
 // manifest addon. Nilai default "dev" untuk build lokal tanpa ldflags; build
 // rilis meng-override lewat
-// -ldflags "-X github.com/efzynx/bd-addon/internal/console.Version=$(git describe --tags --always)".
+// -ldflags "-X github.com/efzynx/banksal/internal/console.Version=$(git describe --tags --always)".
 // Satu-satunya sumber versi aplikasi (audit §4.3).
 var Version = "dev"
 
@@ -214,7 +214,7 @@ func (s *server) adminPOST(h http.HandlerFunc) http.Handler {
 }
 
 // publicPOST menjaga form publik (tanpa sesi): Origin/Sec-Fetch-Site diperiksa
-// bila header-nya dikirim, Host harus cocok dengan BD_PUBLIC_BASE_URL bila
+// bila header-nya dikirim, Host harus cocok dengan BANKSAL_PUBLIC_BASE_URL bila
 // variabel itu diisi (menutup DNS rebinding), dan field csrf wajib sama dengan
 // cookie bd_csrf (double-submit, dibaca constant time). Badan form dibatasi
 // 64 KiB. Rate limit per IP (§7.5) tetap menjadi pembatas kedua.

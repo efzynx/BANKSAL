@@ -1,6 +1,6 @@
 """Numeric inspection of the built .figcraft: frame sizes, overflows, text wraps."""
 import json, sys, zipfile
-sys.path.insert(0, "/home/efzyn/Project/bd-addon/design")
+sys.path.insert(0, "/home/efzyn/Project/banksal/design")
 from build import read_tree, FIG
 
 

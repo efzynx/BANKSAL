@@ -1,4 +1,4 @@
-/* BD Addon console — progressive enhancement only.
+/* BANKSAL console — progressive enhancement only.
    Every flow works without this file: forms POST/GET and pages render fully
    server-side. This adds dialogs, toasts, copy, reveal, and dirty state. */
 (function () {

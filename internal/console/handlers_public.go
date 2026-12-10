@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/efzynx/bd-addon/internal/auth"
-	"github.com/efzynx/bd-addon/internal/store"
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/store"
 )
 
 // handlePortal merender portal publik. Data yang tampil: enam angka settings,

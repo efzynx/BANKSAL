@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // fetchBlock mengisi satu blok dari upstream.

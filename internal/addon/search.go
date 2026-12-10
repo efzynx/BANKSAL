@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/efzynx/bd-addon/internal/upstream"
+	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // searchTrack adalah satu baris hasil pencarian, bentuknya persis §8.2.

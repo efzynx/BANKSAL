@@ -1,4 +1,4 @@
-# Font konsol BD Addon
+# Font konsol BANKSAL
 
 Tiga berkas TTF disalin apa adanya dari direktori font FigCraft
 (`~/.var/app/ai.storyteller.figcraft/data/fonts/`) supaya konsol bisa memakai
