@@ -80,6 +80,12 @@ type Config struct {
 	UpstreamFallbacks []string // UPSTREAM_FALLBACKS
 	StreamBase        []string // STREAM_BASE — kosong = ikut katalog
 	UpstreamUserAgent string   // UPSTREAM_USER_AGENT
+	// UpstreamSession adalah token `s` statis untuk endpoint audio
+	// (UPSTREAM_SESSION). Kosong = tidak ditempelkan.
+	UpstreamSession string
+	// UpstreamSessionFile adalah path file token `s` yang dibaca ulang tanpa
+	// restart (UPSTREAM_SESSION_FILE). Menang atas UpstreamSession bila ada.
+	UpstreamSessionFile string
 
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
@@ -186,21 +192,23 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	l := &loader{lookup: lookup}
 
 	cfg := &Config{
-		PortalAddr:        l.str("PORTAL_ADDR", defaultPortalAddr),
-		AddonAddr:         l.str("ADDON_ADDR", defaultAddonAddr),
-		DBPath:            l.str("BD_DB_PATH", defaultDBPath),
-		CacheDir:          l.str("BD_CACHE_DIR", defaultCacheDir),
-		AdminPassword:     l.raw("BD_ADMIN_PASSWORD", ""),
-		Insecure:          l.boolean("BD_INSECURE", false),
-		MediaSecret:       l.raw("BD_MEDIA_SECRET", ""),
-		PublicBaseURL:     l.str("BD_PUBLIC_BASE_URL", ""),
-		TrustedProxies:    l.list("TRUSTED_PROXIES"),
-		BitchordAuthMode:  l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
-		BitchordHosts:     l.list("BITCHORD_HOSTS"),
-		CatalogBase:       l.str("CATALOG_BASE", defaultCatalogBase),
-		UpstreamFallbacks: l.list("UPSTREAM_FALLBACKS"),
-		StreamBase:        l.list("STREAM_BASE"),
-		UpstreamUserAgent: l.str("UPSTREAM_USER_AGENT", defaultUserAgent),
+		PortalAddr:          l.str("PORTAL_ADDR", defaultPortalAddr),
+		AddonAddr:           l.str("ADDON_ADDR", defaultAddonAddr),
+		DBPath:              l.str("BD_DB_PATH", defaultDBPath),
+		CacheDir:            l.str("BD_CACHE_DIR", defaultCacheDir),
+		AdminPassword:       l.raw("BD_ADMIN_PASSWORD", ""),
+		Insecure:            l.boolean("BD_INSECURE", false),
+		MediaSecret:         l.raw("BD_MEDIA_SECRET", ""),
+		PublicBaseURL:       l.str("BD_PUBLIC_BASE_URL", ""),
+		TrustedProxies:      l.list("TRUSTED_PROXIES"),
+		BitchordAuthMode:    l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
+		BitchordHosts:       l.list("BITCHORD_HOSTS"),
+		CatalogBase:         l.str("CATALOG_BASE", defaultCatalogBase),
+		UpstreamFallbacks:   l.list("UPSTREAM_FALLBACKS"),
+		StreamBase:          l.list("STREAM_BASE"),
+		UpstreamUserAgent:   l.str("UPSTREAM_USER_AGENT", defaultUserAgent),
+		UpstreamSession:     l.raw("UPSTREAM_SESSION", ""),
+		UpstreamSessionFile: l.raw("UPSTREAM_SESSION_FILE", ""),
 
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),

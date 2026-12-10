@@ -288,7 +288,8 @@ $ cat cache/tr-05.blocks.json
 
 ### 4c. Upstream asli (jaringan) — `belum` untuk audio
 
-`/search` asli berhasil (lihat §6). `/media` asli **tidak bisa** diuji:
+`/search` asli berhasil (lihat §6). `/media` asli **tidak bisa** diuji tanpa
+sesi pengguna:
 
 ```
 $ curl -s -D- -H 'Range: bytes=0-0' https://tracks.monochrome.st/track/154049681742106624
@@ -297,18 +298,46 @@ content-type: application/json
 {"error":"SESSION_REQUIRED"}
 ```
 
-Katalog sekarang meminta sesi untuk `/track/`, jadi tidak ada byte audio yang
-bisa diambil tanpa kredensial. bd-addon memetakannya dengan benar sesuai §6.4
-(bukan 404, bukan 200):
+Gerbangnya bukan gangguan dan bukan host yang mati: katalog menjawab `200` untuk
+`/`, `/search`, `/health`, dan `/proxy/mi/*`; hanya `/track/` yang menuntut sesi.
+Sesi itu didapat klien resmi lewat Turnstile lalu dipakai sebagai query `?s=`:
 
 ```
-$ curl -s http://127.0.0.1:18086/<key>/stream/154049681742106624
-HTTP/1.1 503 Service Unavailable
-{"error":"upstream unavailable"}          Retry-After: 3
+$ curl -s -o /dev/null -w '%{http_code}\n' \
+  https://tracks.monochrome.st/track/158706561220710400?s=bogus
+401
+$ curl -s -X POST https://search-api.monochrome.st/session \
+  -H 'Content-Type: application/json' -d '{"token":"x"}'
+{"error":"CHALLENGE_FAILED"}
 ```
 
-Karena itu semua bukti byte-level di §4a/§4b memakai katalog palsu
-deterministik (dicatat sebagai "online + upstream palsu", bukan live audio).
+Bentuk kontraknya (dibaca dari bundle `monochrome.st`): `POST
+https://search-api.monochrome.st/session` body `{"token": <Turnstile>}` →
+`{session, expires}`; URL audio lalu diberi `e.searchParams.set("s", session)`
+untuk host `search-api`/`tracks`/`senl.monochrome.st`. Sesi ±30 menit. Turnstile
+tidak bisa diselesaikan server (diuji Chromium headless **dan** headful: token
+tetap `null`), jadi bd-addon tidak memintanya sendiri.
+
+Karena itu bd-addon memakai token yang dititipkan operator
+(`UPSTREAM_SESSION_FILE` atau `UPSTREAM_SESSION`, §8.6). Tanpa token, semua
+audio berakhir `502 {"error":"upstream session expired"}` — bukan 503, supaya
+tidak mengundang retry yang sia-sia. Dengan token sah, seluruh alur
+`stream → media → byte` terbukti terhadap upstream palsu ber-gerbang (401 tanpa
+`s`, 206 dengan `s`):
+
+```
+$ curl -s http://127.0.0.1:18081/<k>/stream/158706561220710400
+{"url":"http://127.0.0.1:18081/<k>/media/158706561220710400?exp=…&sig=…",
+ "format":"flac","codec":"flac","container":"flac","mimeType":"audio/flac",
+ "sampleRate":96000,"bitDepth":24,"bitrate":4608000,"channels":2}
+$ curl -s -o /dev/null -w '%{http_code} %{size_download}\n' '<url>' -H 'Range: bytes=200000-200255'
+206 256
+```
+
+Byte audio dari katalog **asli** tetap `belum`: butuh sesi pengguna yang sah,
+bukan sesuatu yang bisa dibuat server. Semua bukti byte-level di §4a/§4b
+memakai katalog palsu deterministik (dicatat sebagai "online + upstream palsu",
+bukan live audio).
 
 ---
 
@@ -492,9 +521,14 @@ dua test regresi (lihat §2) untuk dua celah acceptance yang belum tertutup.
 
 ### 8.3 Catatan lingkungan (bukan deviasi kode)
 
-- Katalog asli sekarang menjawab `401 {"error":"SESSION_REQUIRED"}` untuk
-  `/track/<id>`. Uji byte-level karena itu memakai katalog palsu deterministik;
-  pemetaan 503 + `Retry-After: 3` untuk kegagalan upstream tetap terbukti.
+- Katalog asli menuntut sesi untuk `/track/<id>`: tanpa `?s=<session>` jawabannya
+  `401 {"error":"SESSION_REQUIRED"}`, dengan token yang sah `200/206`. Token itu
+  didapat dari Turnstile di sisi klien (bukan dari server), jadi bd-addon
+  memakainya sebagai titipan operator — `UPSTREAM_SESSION_FILE` dibaca ulang
+  tiap detik tanpa restart, atau `UPSTREAM_SESSION` statis. Detail kontrak dan
+  buktinya di §4c; konsekuensi status di §8.6 dan §6.4.
+- `/api/status` addon melaporkan `upstream_session: false` bila belum ada token,
+  supaya operator tidak menebak apakah gerbang upstream atau katalog yang salah.
 - `clientIP` sekarang **satu definisi untuk kedua listener**
   (`internal/httpx/clientIP.go`, audit §3.3/§3.6/§5.1). Urutannya: `RemoteAddr`
   di luar `TRUSTED_PROXIES` → pakai `RemoteAddr` dan **abaikan** `CF-Connecting-IP`
@@ -536,8 +570,10 @@ butuh presisi sub-detik, ini titik yang harus diubah (satu baris di
 ## 9. Yang belum dibuktikan
 
 - **Audio dari katalog asli** (range/seek/2 pembaca ke `tracks.monochrome.st`) —
-  diblokir `401 SESSION_REQUIRED` di upstream, lihat §4c. Semua perilaku itu
-  terbukti terhadap katalog palsu + `httptest` Fase 3.
+  butuh sesi `?s=` milik pengguna sungguhan (Turnstile tidak bisa diselesaikan
+  server), lihat §4c. Dengan token sah, seluruh alur `stream → media → byte`
+  terbukti terhadap upstream palsu ber-gerbang: 206 range/seek, HEAD, dua
+  pembaca bersamaan, 416, signed URL.
 - **Attestation BitChord** — tidak diport (§14), jadi tidak ada yang bisa diuji.
 - **Turnstile, `max_active_keys`, `ADDON_KEYS`, `MEDIA_MODE=direct`,
   `RATE_LIMIT_PER_MIN`** — fitur lama yang memang tidak dibawa (§14); hanya

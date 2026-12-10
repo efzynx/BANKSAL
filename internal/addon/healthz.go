@@ -8,15 +8,18 @@ import (
 
 // healthDoc adalah bentuk /<key>/healthz (§6.3).
 type healthDoc struct {
-	OK        bool           `json:"ok"`
-	Auth      string         `json:"auth"`
-	Hosts     []string       `json:"hosts"`
-	Catalogue string         `json:"catalogue"`
-	Cached    int            `json:"cached"`
-	Key       string         `json:"key"`
-	Unlimited bool           `json:"unlimited"`
-	Daily     healthDaily    `json:"daily"`
-	KeyDaily  healthKeyDaily `json:"keyDaily"`
+	OK        bool     `json:"ok"`
+	Auth      string   `json:"auth"`
+	Hosts     []string `json:"hosts"`
+	Catalogue string   `json:"catalogue"`
+	Cached    int      `json:"cached"`
+	Key       string   `json:"key"`
+	Unlimited bool     `json:"unlimited"`
+	// UpstreamSession melaporkan apakah token `s` untuk endpoint audio sudah
+	// dititipkan operator. false = semua audio akan 502 session expired.
+	UpstreamSession bool           `json:"upstream_session"`
+	Daily           healthDaily    `json:"daily"`
+	KeyDaily        healthKeyDaily `json:"keyDaily"`
 }
 
 // healthDaily adalah bagian harian global.
@@ -88,6 +91,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		Cached:    s.cachedTracks(),
 		Key:       key.Hint,
 		Unlimited: key.Unlimited,
+
+		UpstreamSession: s.up != nil && s.up.SessionConfigured(),
 		Daily: healthDaily{
 			Day:         snap.Day,
 			UsedBytes:   snap.GlobalBytes,
