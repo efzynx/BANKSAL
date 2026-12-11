@@ -258,6 +258,49 @@ func TestListUsesPrefixAndPagination(t *testing.T) {
 	}
 }
 
+func TestCopyObjectSignsCopySource(t *testing.T) {
+	var (
+		gotMethod     string
+		gotRawPath    string
+		gotCopySource string
+		gotAuth       string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotRawPath = r.URL.EscapedPath()
+		gotCopySource = r.Header.Get("x-amz-copy-source")
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `<CopyObjectResult><ETag>"abc"</ETag></CopyObjectResult>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank-music-flac", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := c.Copy(context.Background(), "Ariana Grande - bye.flac", "Ariana Grande/eternal sunshine/bye.flac"); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if gotMethod != http.MethodPut {
+		t.Fatalf("method = %q, mau PUT", gotMethod)
+	}
+	if gotRawPath != "/bank-music-flac/Ariana%20Grande/eternal%20sunshine/bye.flac" {
+		t.Fatalf("dst path = %q", gotRawPath)
+	}
+	if gotCopySource != "/bank-music-flac/Ariana%20Grande%20-%20bye.flac" {
+		t.Fatalf("x-amz-copy-source = %q", gotCopySource)
+	}
+	if !strings.Contains(gotAuth, "x-amz-copy-source") {
+		t.Fatalf("SignedHeaders tidak memuat x-amz-copy-source: %q", gotAuth)
+	}
+}
+
 // TestListRejectsDotDot: prefix dari UI tidak boleh bisa keluar dari R2_PREFIX.
 func TestListRejectsDotDot(t *testing.T) {
 	_, c := fakeR2(t)

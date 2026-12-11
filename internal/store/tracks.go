@@ -324,6 +324,59 @@ func DeleteTrackByPath(db *sql.DB, path string) error {
 	return nil
 }
 
+// ListAllTracks mengembalikan seluruh track terindeks urut berdasarkan path.
+// Dipakai auto-sync folder untuk merencanakan pemindahan key lama ke Artis/Album.
+func ListAllTracks(db *sql.DB) ([]Track, error) {
+	if db == nil {
+		return nil, errors.New("store: ListAllTracks: db nil")
+	}
+	rows, err := db.Query(`SELECT ` + trackColumns + ` FROM tracks ORDER BY path ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar semua track: %w", err)
+	}
+	defer rows.Close()
+	var out []Track
+	for rows.Next() {
+		t, err := scanTrack(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan semua track: %w", err)
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+// RenameTrackPath memperbarui kolom path satu track tanpa mengubah id-nya
+// (playlist & riwayat klien tetap sah). Menolak bila path baru sudah dipakai
+// track lain.
+func RenameTrackPath(db *sql.DB, id, newPath string) error {
+	if db == nil {
+		return errors.New("store: RenameTrackPath: db nil")
+	}
+	newPath = strings.TrimPrefix(strings.TrimSpace(newPath), "/")
+	if strings.TrimSpace(id) == "" || newPath == "" {
+		return fmt.Errorf("%w: id atau path baru kosong", ErrInvalid)
+	}
+	var otherID string
+	err := db.QueryRow(`SELECT id FROM tracks WHERE path = ?`, newPath).Scan(&otherID)
+	switch {
+	case err == nil && otherID != id:
+		return fmt.Errorf("%w: path tujuan %q sudah dipakai track lain", ErrInvalid, newPath)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("store: cek path tujuan %s: %w", newPath, err)
+	}
+	res, err := db.Exec(`UPDATE tracks SET path = ?, updated_at = ? WHERE id = ?`,
+		newPath, time.Now().Unix(), id)
+	if err != nil {
+		return fmt.Errorf("store: ubah path track %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrTrackNotFound
+	}
+	bumpTracksVersion()
+	return nil
+}
+
 // ftsQuery mengubah input pengguna menjadi ekspresi FTS5 yang aman. Hanya huruf
 // dan angka yang lolos, jadi tanda kutip, kurung, atau operator FTS ("NEAR",
 // "OR", "*") tidak bisa diselipkan dari URL.

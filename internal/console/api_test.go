@@ -855,6 +855,21 @@ func (f *apiFakeBucket) Delete(_ context.Context, key string) error {
 	f.mu.Unlock()
 	return nil
 }
+func (f *apiFakeBucket) Copy(_ context.Context, srcKey, dstKey string) error {
+	if !f.writable {
+		return storage.ErrReadOnly
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.objects[srcKey]
+	if !ok {
+		return storage.ErrNotExist
+	}
+	cp := make([]byte, len(b))
+	copy(cp, b)
+	f.objects[dstKey] = cp
+	return nil
+}
 func (f *apiFakeBucket) List(context.Context, string, string, string, int) (storage.ListPage, error) {
 	return f.page, nil
 }
@@ -1808,5 +1823,149 @@ func TestAPIStorageDeleteSingleAndBulk(t *testing.T) {
 	}
 	if hits, _ := store.SearchTracks(h.db, "ariana", 10); len(hits) != 0 {
 		t.Fatalf("katalog seharusnya kosong, dapat %d", len(hits))
+	}
+}
+
+// TestAPIStorageAutoSyncOrganizeFolders menguji preview dan eksekusi auto-sync
+// folder: file yang sebelumnya terindeks di akar bucket dipindahkan ke
+// <Artis>/<Album>/<nama> via CopyObject+Delete, ID track & sampul tetap sama,
+// dan preview berikutnya menunjukkan 0 pending.
+func TestAPIStorageAutoSyncOrganizeFolders(t *testing.T) {
+	f1 := makeRichFLAC(t, "bye", "Ariana Grande", "eternal sunshine", "USUM72401001", "sync-satu")
+	f2 := makeRichFLAC(t, "dandelion", "Ariana Grande", "eternal sunshine", "USUM72401002", "sync-dua")
+	const (
+		flat1 = "Ariana Grande - bye.flac"
+		flat2 = "Ariana Grande - dandelion.flac"
+		want1 = "Ariana Grande/eternal sunshine/Ariana Grande - bye.flac"
+		want2 = "Ariana Grande/eternal sunshine/Ariana Grande - dandelion.flac"
+	)
+	bucket := &apiFakeBucket{
+		writable: true,
+		objects: map[string][]byte{
+			flat1: f1,
+			flat2: f2,
+		},
+	}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Indeks kedua berkas di akar bucket (kondisi sebelum fitur foldering ada).
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{flat1, flat2},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("index = %d %s", resp.StatusCode, body)
+	}
+	var idxStart struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &idxStart)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jb := owner.do(http.MethodGet, "/api/v1/storage/jobs/"+idxStart.JobID, nil, nil)
+		if strings.Contains(jb, `"status":"done"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	beforeMeta, err := store.TracksMetaByPath(h.db, []string{flat1, flat2})
+	if err != nil || len(beforeMeta) != 2 {
+		t.Fatalf("beforeMeta = %d err=%v", len(beforeMeta), err)
+	}
+	origID1 := beforeMeta[flat1].ID
+	origCover1 := beforeMeta[flat1].CoverHash
+
+	// Preview GET /api/v1/storage/organize → 2 berkas pending.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage/organize", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("preview = %d %s", resp.StatusCode, body)
+	}
+	var prev struct {
+		TotalTracks      int `json:"total_tracks"`
+		AlreadyOrganized int `json:"already_organized"`
+		PendingCount     int `json:"pending_count"`
+		Pending          []struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		} `json:"pending"`
+	}
+	_ = json.Unmarshal([]byte(body), &prev)
+	if prev.TotalTracks != 2 || prev.AlreadyOrganized != 0 || prev.PendingCount != 2 {
+		t.Fatalf("preview = %+v, mau total=2 already=0 pending=2", prev)
+	}
+	if prev.Pending[0].From != flat1 || prev.Pending[0].To != want1 {
+		t.Fatalf("pending[0] = %+v, mau %q -> %q", prev.Pending[0], flat1, want1)
+	}
+
+	// Mulai tanpa CSRF → 403.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/storage/organize", map[string]any{}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("organize tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+
+	// Mulai auto-sync → 202 job kind=organize.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/organize", map[string]any{}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("organize start = %d %s", resp.StatusCode, body)
+	}
+	var orgStart struct {
+		JobID string `json:"job_id"`
+		Job   struct {
+			Kind string `json:"kind"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal([]byte(body), &orgStart)
+	if orgStart.Job.Kind != "organize" {
+		t.Fatalf("job kind = %q, mau organize", orgStart.Job.Kind)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	doneBody := ""
+	for time.Now().Before(deadline) {
+		_, jb := owner.do(http.MethodGet, "/api/v1/storage/jobs/"+orgStart.JobID, nil, nil)
+		if strings.Contains(jb, `"status":"done"`) {
+			doneBody = jb
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if doneBody == "" {
+		t.Fatal("job auto-sync tidak selesai tepat waktu")
+	}
+
+	// File lama hilang di R2, file baru ada di folder Artis/Album.
+	if _, oldExists := bucket.objects[flat1]; oldExists {
+		t.Fatalf("key lama %q masih ada di R2", flat1)
+	}
+	if !bytes.Equal(bucket.objects[want1], f1) || !bytes.Equal(bucket.objects[want2], f2) {
+		t.Fatalf("isi objek R2 setelah auto-sync tidak cocok")
+	}
+
+	// ID track & cover_hash di SQLite tetap utuh, path berubah ke folder baru.
+	afterMeta, err := store.TracksMetaByPath(h.db, []string{want1, want2})
+	if err != nil || len(afterMeta) != 2 {
+		t.Fatalf("afterMeta = %d err=%v", len(afterMeta), err)
+	}
+	if afterMeta[want1].ID != origID1 || afterMeta[want1].CoverHash != origCover1 {
+		t.Fatalf("ID atau cover berubah: got id=%q cover=%q, mau id=%q cover=%q",
+			afterMeta[want1].ID, afterMeta[want1].CoverHash, origID1, origCover1)
+	}
+
+	// Preview ulang → 0 pending, 2 already_organized.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage/organize", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("preview kedua = %d %s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal([]byte(body), &prev)
+	if prev.PendingCount != 0 || prev.AlreadyOrganized != 2 {
+		t.Fatalf("preview kedua = %+v, mau pending=0 already=2", prev)
 	}
 }

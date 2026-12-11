@@ -283,6 +283,7 @@ export interface ApiStorageResponse {
 
 export interface ApiIndexJobItem {
   key: string;
+  target_key?: string;
   status: 'queued' | 'running' | 'ok' | 'failed' | 'canceled';
   percent?: number;
   bytes_done?: number;
@@ -294,6 +295,7 @@ export interface ApiIndexJobItem {
 
 export interface ApiIndexJob {
   id: string;
+  kind?: 'index' | 'organize';
   status: 'running' | 'done' | 'partial' | 'failed' | 'canceled';
   percent?: number;
   total: number;
@@ -304,6 +306,29 @@ export interface ApiIndexJob {
   created_at: number;
   finished_at?: number;
   items: ApiIndexJobItem[];
+}
+
+export interface ApiOrganizeItem {
+  track_id: string;
+  title: string;
+  artist: string;
+  album: string;
+  from: string;
+  to: string;
+}
+
+export interface ApiOrganizePreviewResponse {
+  total_tracks: number;
+  already_organized: number;
+  pending_count: number;
+  pending: ApiOrganizeItem[];
+}
+
+export interface ApiOrganizeStartResponse {
+  job_id: string;
+  job?: ApiIndexJob;
+  already_organized?: boolean;
+  message?: string;
 }
 
 export class ApiError extends Error {
@@ -649,4 +674,14 @@ export const api = {
 
   deleteStorageObjects: (input: { keys: string[]; delete_file?: boolean }) =>
     request<ApiStorageDeleteResponse>('POST', '/api/v1/storage/delete', input),
+
+  previewStorageOrganize: (prefix?: string) => {
+    const qs = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+    return request<ApiOrganizePreviewResponse>('GET', `/api/v1/storage/organize${qs}`);
+  },
+
+  startStorageOrganize: (prefix?: string) =>
+    request<ApiOrganizeStartResponse>('POST', '/api/v1/storage/organize', {
+      prefix: prefix || '',
+    }),
 };

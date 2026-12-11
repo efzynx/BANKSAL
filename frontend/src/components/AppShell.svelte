@@ -90,11 +90,13 @@
         <a
           class="pill pill--job"
           href="/admin/storage"
-          title="Indeks katalog berjalan di latar belakang — klik untuk melihat progres"
+          title="Job penyimpanan berjalan di latar belakang — klik untuk melihat progres"
           onclick={(e) => linkClick(e, '/admin/storage')}
         >
           <span class="pill__dot"></span>
-          <span>Indeks {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})</span>
+          <span>
+            {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
+          </span>
         </a>
       {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
@@ -139,11 +141,13 @@
         <a
           class="pill pill--job"
           href="/admin/storage"
-          title="Indeks katalog berjalan di latar belakang — klik untuk melihat progres"
+          title="Job penyimpanan berjalan di latar belakang — klik untuk melihat progres"
           onclick={(e) => linkClick(e, '/admin/storage')}
         >
           <span class="pill__dot"></span>
-          <span>Indeks {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})</span>
+          <span>
+            {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
+          </span>
         </a>
       {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>

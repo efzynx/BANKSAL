@@ -523,6 +523,129 @@ func sanitizePathSegment(s string) string {
 	return out
 }
 
+// OrganizeMove adalah satu rencana pemindahan objek R2 agar rapi ke struktur
+// folder <Artis>/<Album>/<berkas>.
+type OrganizeMove struct {
+	TrackID string
+	Title   string
+	Artist  string
+	Album   string
+	From    string
+	To      string
+	Size    int64
+}
+
+// OrganizePlan memeriksa semua track terindeks (opsional dibatasi prefix) dan
+// mengembalikan daftar track yang key R2-nya belum mengikuti struktur
+// <prefix/><Artis>/<Album>/<nama>. Bentrokan nama tujuan otomatis dilewati
+// supaya tidak ada berkas yang tertimpa.
+func OrganizePlan(db *sql.DB, prefix string) (moves []OrganizeMove, total int, alreadyOK int, err error) {
+	tracks, err := store.ListAllTracks(db)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	cleanPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
+	if cleanPrefix != "" && !strings.HasSuffix(cleanPrefix, "/") {
+		cleanPrefix += "/"
+	}
+
+	reserved := make(map[string]string, len(tracks))
+	for _, t := range tracks {
+		reserved[t.Path] = t.ID
+	}
+
+	for _, t := range tracks {
+		if cleanPrefix != "" && !strings.HasPrefix(t.Path, cleanPrefix) {
+			continue
+		}
+		total++
+		base := sanitizePathSegment(path.Base(t.Path))
+		if base == "" {
+			alreadyOK++
+			continue
+		}
+		artist := sanitizePathSegment(t.AlbumArtist)
+		if artist == "" {
+			artist = sanitizePathSegment(t.Artist)
+		}
+		if artist == "" || strings.EqualFold(artist, "Unknown Artist") {
+			alreadyOK++
+			continue
+		}
+		target := buildUploadKey(cleanPrefix, base, Tags{
+			Artist:      t.Artist,
+			AlbumArtist: t.AlbumArtist,
+			Album:       t.Album,
+		}, true)
+		if target == "" || target == t.Path {
+			alreadyOK++
+			continue
+		}
+		if owner, taken := reserved[target]; taken && owner != t.ID {
+			continue
+		}
+		reserved[target] = t.ID
+		moves = append(moves, OrganizeMove{
+			TrackID: t.ID,
+			Title:   t.Title,
+			Artist:  t.Artist,
+			Album:   t.Album,
+			From:    t.Path,
+			To:      target,
+			Size:    t.SizeBytes,
+		})
+	}
+	return moves, total, alreadyOK, nil
+}
+
+// MoveTrackObject memindahkan satu objek R2 sisi server (CopyObject → update
+// tracks.path di SQLite → hapus objek lama di R2). Tidak ada byte audio yang
+// diunduh lewat VPS dan ID track tetap sama.
+func MoveTrackObject(ctx context.Context, db *sql.DB, st storage.Store, m OrganizeMove) error {
+	if db == nil || st == nil {
+		return errors.New("library: auto-sync: db atau storage nil")
+	}
+	if m.From == "" || m.To == "" || m.From == m.To {
+		return nil
+	}
+	copier, ok := st.(storage.Copier)
+	if !ok {
+		return errors.New("library: auto-sync: storage tidak mendukung salin objek sisi server")
+	}
+	deleter, ok := st.(storage.Deleter)
+	if !ok {
+		return errors.New("library: auto-sync: storage tidak mendukung hapus objek")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	copiedHere := false
+	if existingSize, err := st.Head(ctx, m.To); err == nil {
+		if m.Size > 0 && existingSize != m.Size {
+			return fmt.Errorf("tujuan %s sudah ada dengan ukuran berbeda (%d vs %d)", m.To, existingSize, m.Size)
+		}
+	} else if errors.Is(err, storage.ErrNotExist) {
+		if err := copier.Copy(ctx, m.From, m.To); err != nil {
+			return fmt.Errorf("salin R2 %s -> %s: %w", m.From, m.To, err)
+		}
+		copiedHere = true
+	} else {
+		return fmt.Errorf("periksa tujuan R2 %s: %w", m.To, err)
+	}
+
+	if err := store.RenameTrackPath(db, m.TrackID, m.To); err != nil {
+		if copiedHere {
+			_ = deleter.Delete(context.Background(), m.To)
+		}
+		return err
+	}
+	if err := deleter.Delete(ctx, m.From); err != nil {
+		return fmt.Errorf("hapus asal R2 %s (katalog sudah menunjuk tujuan): %w", m.From, err)
+	}
+	return nil
+}
+
 // ctxReader memeriksa pembatalan konteks sebelum tiap Read agar io.Copy
 // langsung berhenti saat job dibatalkan pengguna.
 type ctxReader struct {

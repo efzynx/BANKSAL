@@ -78,14 +78,33 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
 
     saveJobId(null);
     if (!opts?.silent) {
+      const isOrg = snap.kind === 'organize';
       if (snap.status === 'done') {
-        showToast(`${snap.ok} objek selesai diindeks.`, 'success');
+        showToast(
+          isOrg
+            ? `${snap.ok} berkas selesai dirapikan ke folder Artis / Album.`
+            : `${snap.ok} objek selesai diindeks.`,
+          'success',
+        );
       } else if (snap.status === 'partial') {
-        showToast(`${snap.ok} objek diindeks, ${snap.failed} gagal.`, 'warning');
+        showToast(
+          isOrg
+            ? `${snap.ok} berkas dirapikan, ${snap.failed} gagal.`
+            : `${snap.ok} objek diindeks, ${snap.failed} gagal.`,
+          'warning',
+        );
       } else if (snap.status === 'canceled') {
-        showToast(`Indeks dibatalkan (${snap.ok} objek sudah tersimpan).`, 'info');
+        showToast(
+          isOrg
+            ? `Auto-sync dibatalkan (${snap.ok} berkas sudah dipindahkan).`
+            : `Indeks dibatalkan (${snap.ok} objek sudah tersimpan).`,
+          'info',
+        );
       } else {
-        showToast(`Indeks gagal (${snap.failed} objek).`, 'error');
+        showToast(
+          isOrg ? `Auto-sync gagal (${snap.failed} berkas).` : `Indeks gagal (${snap.failed} objek).`,
+          'error',
+        );
       }
     }
     notifyFinished();
@@ -134,6 +153,40 @@ export async function startStorageJob(input: {
   }
 }
 
+export async function startStorageOrganizeJob(prefix?: string): Promise<boolean> {
+  if (storageJob.starting || storageJob.active?.status === 'running') return false;
+  storageJob.starting = true;
+  storageJob.error = '';
+  try {
+    const res = await api.startStorageOrganize(prefix);
+    if (res.already_organized || !res.job) {
+      showToast(res.message || 'Semua lagu terindeks sudah rapi di folder Artis / Album.', 'info');
+      return false;
+    }
+    storageJob.active = res.job;
+    if (res.job.status === 'running') {
+      saveJobId(res.job_id);
+      schedulePoll(res.job_id, POLL_INTERVAL_MS);
+    } else {
+      saveJobId(null);
+      notifyFinished();
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409 && err.jobId) {
+      showToast('Melanjutkan pemantauan job penyimpanan yang masih berjalan.', 'info');
+      saveJobId(err.jobId);
+      void pollStorageJob(err.jobId);
+    } else {
+      storageJob.error =
+        err instanceof ApiError ? err.detail || err.message : 'Gagal memulai auto-sync folder.';
+    }
+    return false;
+  } finally {
+    storageJob.starting = false;
+  }
+}
+
 export async function cancelStorageJob() {
   const current = storageJob.active;
   if (!current || current.status !== 'running' || storageJob.canceling) return;
@@ -144,10 +197,15 @@ export async function cancelStorageJob() {
     const snap = await api.cancelStorageJob(current.id);
     storageJob.active = snap;
     saveJobId(null);
+    const isOrg = snap.kind === 'organize';
     showToast(
       snap.ok > 0
-        ? `Indeks dibatalkan (${snap.ok} berkas yang selesai tetap tersimpan).`
-        : 'Indeks dibatalkan.',
+        ? isOrg
+          ? `Auto-sync dibatalkan (${snap.ok} berkas yang sudah pindah tetap rapi).`
+          : `Indeks dibatalkan (${snap.ok} berkas yang selesai tetap tersimpan).`
+        : isOrg
+          ? 'Auto-sync dibatalkan.'
+          : 'Indeks dibatalkan.',
       'info',
     );
     notifyFinished();
