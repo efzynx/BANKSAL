@@ -458,6 +458,9 @@ export const api = {
   startStorageIndex: (input: { keys?: string[]; mode?: 'belum'; prefix?: string }) =>
     request<{ job_id: string; job: ApiIndexJob }>('POST', '/api/v1/storage/index', input),
 
+  getCurrentStorageJob: () =>
+    request<{ job: ApiIndexJob | null }>('GET', '/api/v1/storage/jobs'),
+
   getStorageJob: (id: string) =>
     request<ApiIndexJob>('GET', `/api/v1/storage/jobs/${encodeURIComponent(id)}`),
 };

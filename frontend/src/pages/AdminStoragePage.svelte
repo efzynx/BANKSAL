@@ -12,7 +12,13 @@
     type ApiIndexJobItem,
     type ApiStorageResponse,
   } from '../lib/api';
-  import { showToast } from '../lib/toast.svelte';
+  import {
+    storageJob,
+    startStorageJob,
+    resumeStorageJob,
+    dismissStorageJob,
+    onStorageJobFinished,
+  } from '../lib/storageJob.svelte';
   import { pct } from '../lib/format';
 
   let loading = $state(true);
@@ -23,15 +29,14 @@
   let data = $state<ApiStorageResponse | null>(null);
 
   let selected = $state<string[]>([]);
-  let startingJob = $state(false);
-  let activeJob = $state<ApiIndexJob | null>(null);
-  let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
   let allObjectKeys = $derived((data?.objects ?? []).map((o) => o.key));
   let allChecked = $derived(
     allObjectKeys.length > 0 && allObjectKeys.every((k) => selected.includes(k)),
   );
-  let jobRunning = $derived(activeJob?.status === 'running');
+  let activeJob = $derived(storageJob.active);
+  let jobRunning = $derived(storageJob.active?.status === 'running');
+  let startingJob = $derived(storageJob.starting);
   let jobPct = $derived(activeJob ? pct(activeJob.done, activeJob.total) : 0);
 
   async function load(nextPrefix = prefix, nextStatus = statusFilter, nextAfter = afterToken) {
@@ -57,9 +62,10 @@
 
   $effect(() => {
     void load('', '', '');
-    return () => {
-      clearTimeout(pollTimer);
-    };
+    void resumeStorageJob();
+    return onStorageJobFinished(() => {
+      void load(prefix, statusFilter, afterToken);
+    });
   });
 
   function toggleAll(checked: boolean) {
@@ -71,52 +77,6 @@
       if (!selected.includes(key)) selected = [...selected, key];
     } else {
       selected = selected.filter((k) => k !== key);
-    }
-  }
-
-  async function pollJob(jobId: string) {
-    clearTimeout(pollTimer);
-    try {
-      const snap = await api.getStorageJob(jobId);
-      activeJob = snap;
-      if (snap.status === 'running') {
-        pollTimer = setTimeout(() => void pollJob(jobId), 1000);
-      } else {
-        if (snap.status === 'done') {
-          showToast(`${snap.ok} objek selesai diindeks.`, 'success');
-        } else if (snap.status === 'partial') {
-          showToast(`${snap.ok} objek diindeks, ${snap.failed} gagal.`, 'warning');
-        } else {
-          showToast(`Indeks gagal (${snap.failed} objek).`, 'error');
-        }
-        await load(prefix, statusFilter, afterToken);
-      }
-    } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal membaca progres job.';
-    }
-  }
-
-  async function startJob(input: { keys?: string[]; mode?: 'belum'; prefix?: string }) {
-    if (startingJob || jobRunning) return;
-    startingJob = true;
-    errorMsg = '';
-    try {
-      const res = await api.startStorageIndex(input);
-      activeJob = res.job;
-      if (res.job.status === 'running') {
-        pollTimer = setTimeout(() => void pollJob(res.job_id), 1000);
-      } else {
-        await load(prefix, statusFilter, afterToken);
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.jobId) {
-        showToast('Melanjutkan pemantauan job indeks yang masih berjalan.', 'info');
-        void pollJob(err.jobId);
-      } else {
-        errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memulai indeks.';
-      }
-    } finally {
-      startingJob = false;
     }
   }
 
@@ -171,6 +131,9 @@
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />
   {/if}
+  {#if storageJob.error}
+    <Alert kind="error" text={storageJob.error} />
+  {/if}
 
   {#if activeJob}
     {@const jb = jobBadge(activeJob.status)}
@@ -180,6 +143,7 @@
           <h2 class="t-title-lg" id="job-progress-title">Progres indeks katalog</h2>
           <p class="t-body-md muted">
             {activeJob.done} dari {activeJob.total} berkas diproses · {activeJob.ok} berhasil · {activeJob.failed} gagal.
+            {#if jobRunning}Tetap berjalan walau kamu pindah halaman.{/if}
           </p>
         </div>
         <div class="job-panel__stats">
@@ -188,7 +152,7 @@
             <button
               type="button"
               class="btn btn--secondary btn--sm"
-              onclick={() => (activeJob = null)}
+              onclick={dismissStorageJob}
             >
               Tutup
             </button>
@@ -319,6 +283,7 @@
             <tr>
               <th scope="col" class="storage-select-col">
                 <input
+                  class="storage-check"
                   type="checkbox"
                   checked={allChecked}
                   disabled={allObjectKeys.length === 0}
@@ -336,7 +301,7 @@
           <tbody>
             {#each data.folders as f (f.path)}
               <tr>
-                <td></td>
+                <td class="storage-select-col"></td>
                 <td>
                   <button
                     type="button"
@@ -351,21 +316,26 @@
                 <td><span class="t-body-md muted">—</span></td>
                 <td><span class="t-label-sm muted">folder</span></td>
                 <td>
-                  <button
-                    type="button"
-                    class="t-label-sm accent-ink"
-                    onclick={() => void load(f.path, statusFilter, '')}
-                  >
-                    Buka
-                  </button>
+                  <div class="cell-actions">
+                    <button
+                      type="button"
+                      class="icon-btn icon-btn--ghost"
+                      title={`Buka folder ${f.name}`}
+                      aria-label={`Buka folder ${f.name}`}
+                      onclick={() => void load(f.path, statusFilter, '')}
+                    >
+                      <Icon name="folder_open" size={16} />
+                    </button>
+                  </div>
                 </td>
               </tr>
             {/each}
 
             {#each data.objects as o (o.key)}
               <tr>
-                <td>
+                <td class="storage-select-col">
                   <input
+                    class="storage-check"
                     type="checkbox"
                     checked={selected.includes(o.key)}
                     aria-label={`Pilih ${o.name}`}
@@ -383,23 +353,27 @@
                   {/if}
                 </td>
                 <td>
-                  <div class="row gap-12">
+                  <div class="cell-actions">
                     <button
                       type="button"
-                      class="t-label-sm accent-ink"
+                      class="icon-btn icon-btn--ghost"
                       disabled={jobRunning || startingJob}
-                      onclick={() => void startJob({ keys: [o.key], prefix })}
+                      title={o.track_id ? 'Indeks ulang' : 'Indeks ke katalog'}
+                      aria-label={o.track_id ? `Indeks ulang ${o.name}` : `Indeks ${o.name}`}
+                      onclick={() => void startStorageJob({ keys: [o.key], prefix })}
                     >
-                      {o.track_id ? 'Indeks ulang' : 'Indeks'}
+                      <Icon name={o.track_id ? 'refresh' : 'add_circle'} size={16} />
                     </button>
                     {#if o.download_url}
                       <a
-                        class="t-label-sm muted"
+                        class="icon-btn icon-btn--ghost"
                         href={o.download_url}
                         target="_blank"
                         rel="noopener"
+                        title={`Unduh ${o.name}`}
+                        aria-label={`Unduh ${o.name}`}
                       >
-                        Unduh
+                        <Icon name="download" size={16} />
                       </a>
                     {/if}
                   </div>
@@ -421,7 +395,15 @@
                   <Icon name="folder" size={15} />
                   <span>{f.name}</span>
                 </button>
-                <span class="t-label-sm muted">folder</span>
+                <button
+                  type="button"
+                  class="icon-btn icon-btn--sm"
+                  title={`Buka folder ${f.name}`}
+                  aria-label={`Buka folder ${f.name}`}
+                  onclick={() => void load(f.path, statusFilter, '')}
+                >
+                  <Icon name="folder_open" size={16} />
+                </button>
               </div>
             </li>
           {/each}
@@ -431,6 +413,7 @@
               <div class="key-card__head">
                 <label class="row gap-8">
                   <input
+                    class="storage-check"
                     type="checkbox"
                     checked={selected.includes(o.key)}
                     aria-label={`Pilih ${o.name}`}
@@ -451,20 +434,24 @@
                 <span class="key-card__actions">
                   <button
                     type="button"
-                    class="btn btn--secondary btn--sm"
+                    class="icon-btn icon-btn--sm"
                     disabled={jobRunning || startingJob}
-                    onclick={() => void startJob({ keys: [o.key], prefix })}
+                    title={o.track_id ? 'Indeks ulang' : 'Indeks ke katalog'}
+                    aria-label={o.track_id ? `Indeks ulang ${o.name}` : `Indeks ${o.name}`}
+                    onclick={() => void startStorageJob({ keys: [o.key], prefix })}
                   >
-                    Indeks
+                    <Icon name={o.track_id ? 'refresh' : 'add_circle'} size={16} />
                   </button>
                   {#if o.download_url}
                     <a
-                      class="btn btn--secondary btn--sm"
+                      class="icon-btn icon-btn--sm"
                       href={o.download_url}
                       target="_blank"
                       rel="noopener"
+                      title={`Unduh ${o.name}`}
+                      aria-label={`Unduh ${o.name}`}
                     >
-                      Unduh
+                      <Icon name="download" size={16} />
                     </a>
                   {/if}
                 </span>
@@ -478,7 +465,7 @@
             type="button"
             class="btn btn--primary btn--sm"
             disabled={selected.length === 0 || jobRunning || startingJob}
-            onclick={() => void startJob({ keys: selected, prefix })}
+            onclick={() => void startStorageJob({ keys: selected, prefix })}
           >
             <Icon name="check" size={15} />
             <span>Indeks terpilih ({selected.length})</span>
@@ -487,7 +474,7 @@
             type="button"
             class="btn btn--secondary btn--sm"
             disabled={data.count_belum === 0 || jobRunning || startingJob}
-            onclick={() => void startJob({ mode: 'belum', prefix })}
+            onclick={() => void startStorageJob({ mode: 'belum', prefix })}
           >
             Indeks semua yang belum ({data.count_belum})
           </button>

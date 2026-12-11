@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/library"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -252,6 +254,31 @@ func (m *indexJobManager) get(id string) (apiIndexJob, bool) {
 	return j.snapshot(), true
 }
 
+// currentForSession mengembalikan job yang sedang berjalan untuk sesi ini,
+// atau job terakhir yang baru selesai dalam jendela retensi.
+func (m *indexJobManager) currentForSession(sessionToken string) (apiIndexJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sweepLocked(m.now())
+	var latest *indexJobRecord
+	for _, j := range m.jobs {
+		if j.sessionToken != sessionToken {
+			continue
+		}
+		if j.active() {
+			return j.snapshot(), true
+		}
+		if latest == nil || j.createdAt.After(latest.createdAt) {
+			latest = j
+		}
+	}
+	if latest == nil {
+		return apiIndexJob{}, false
+	}
+	return latest.snapshot(), true
+}
+
 func (m *indexJobManager) markRunning(rec *indexJobRecord, idx int) {
 	m.mu.Lock()
 	rec.items[idx].Status = "running"
@@ -363,6 +390,18 @@ func (s *server) handleAPIStorageIndexStart(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+// handleAPIStorageJobsCurrent mengembalikan job indeks aktif (atau terbaru
+// dalam masa retensi) milik sesi ini agar frontend tetap sinkron setelah
+// pindah halaman maupun reload.
+func (s *server) handleAPIStorageJobsCurrent(w http.ResponseWriter, _ *http.Request, sess auth.Session, _ *store.User) {
+	snap, ok := s.jobs.currentForSession(sess.Token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"job": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": snap})
+}
+
 // handleAPIStorageJobGet melaporkan status progres per berkas satu job indeks.
 func (s *server) handleAPIStorageJobGet(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -457,4 +496,163 @@ func dedupeObjectKeys(keys []string) []string {
 		unique = append(unique, k)
 	}
 	return unique
+}
+
+// ---- penjelajah objek R2 (dipakai /api/v1/storage & worker indeks) --------
+
+type storageObjectVM struct {
+	Key         string
+	Name        string
+	Size        string
+	SizeBytes   int64
+	Modified    string
+	DownloadURL string
+	TrackID     string
+}
+
+type storageCrumb struct {
+	Name string
+	Path string
+}
+
+type storageFolderVM struct {
+	Name string
+	Path string
+}
+
+type storageVM struct {
+	Available  bool
+	Reason     string
+	Prefix     string
+	Segments   []storageCrumb
+	Folders    []storageFolderVM
+	Objects    []storageObjectVM
+	Next       string
+	Bucket     string
+	Status     string
+	CountSudah int
+	CountBelum int
+	Truncated  bool
+}
+
+func (s *server) storagePage(ctx context.Context, prefix, token, status string) (*storageVM, error) {
+	vm := &storageVM{Prefix: prefix, Available: false, Status: status}
+	if s.blob == nil || !s.cfg.R2Configured() {
+		vm.Reason = "Penjelajah hanya tersedia pada LIBRARY_MODE=local dengan R2 terkonfigurasi. " +
+			"Pada mode disk, berkas dibaca dari mesin ini dan tidak punya kunci objek."
+		return vm, nil
+	}
+	browser, ok := s.blob.(storage.Browser)
+	if !ok {
+		vm.Reason = "Storage yang aktif tidak mendukung penelusuran (bukan R2)."
+		return vm, nil
+	}
+
+	prefix = strings.TrimPrefix(strings.TrimSpace(prefix), "/")
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	page, err := browser.List(ctx, prefix, "/", token, 200)
+	if err != nil {
+		return vm, err
+	}
+
+	vm.Available = true
+	vm.Prefix = prefix
+	vm.Bucket = s.cfg.R2Bucket
+	vm.Next = page.Next
+
+	parts := strings.Split(strings.Trim(prefix, "/"), "/")
+	cur := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		cur += p + "/"
+		vm.Segments = append(vm.Segments, storageCrumb{Name: p, Path: cur})
+	}
+	for _, f := range page.Prefixes {
+		name := strings.TrimSuffix(strings.TrimPrefix(f, prefix), "/")
+		vm.Folders = append(vm.Folders, storageFolderVM{Name: name, Path: f})
+	}
+
+	objects := page.Objects[:0]
+	for _, o := range page.Objects {
+		if o.Key != "" {
+			objects = append(objects, o)
+		}
+	}
+	page.Objects = objects
+
+	paths := make([]string, 0, len(page.Objects))
+	for _, o := range page.Objects {
+		paths = append(paths, o.Key)
+	}
+	indexed, err := store.TracksByPath(s.db, paths)
+	if err != nil {
+		return vm, err
+	}
+
+	for _, o := range page.Objects {
+		if indexed[o.Key] != "" {
+			vm.CountSudah++
+		} else {
+			vm.CountBelum++
+		}
+	}
+	vm.Truncated = page.Next != ""
+
+	for _, o := range page.Objects {
+		trackID := indexed[o.Key]
+		switch status {
+		case "belum":
+			if trackID != "" {
+				continue
+			}
+		case "sudah":
+			if trackID == "" {
+				continue
+			}
+		}
+		item := storageObjectVM{
+			Key:       o.Key,
+			Name:      strings.TrimPrefix(o.Key, prefix),
+			Size:      humanBytes(o.Size),
+			SizeBytes: o.Size,
+			Modified:  objectTime(o.LastModified),
+			TrackID:   trackID,
+		}
+		if u, ok, err := s.blob.Presign(ctx, o.Key, 5*time.Minute); err == nil && ok {
+			item.DownloadURL = u
+		}
+		vm.Objects = append(vm.Objects, item)
+	}
+	return vm, nil
+}
+
+func prefixOrRoot(prefix string) string {
+	if prefix == "" {
+		return "akar bucket"
+	}
+	return prefix
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for x := n / unit; x >= unit; x /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func objectTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.In(config.WIB).Format("2 Jan 2006 15:04")
 }
