@@ -11,7 +11,7 @@
         { "key": "X-Frame-Options", "value": "DENY" },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; img-src 'self' data: https://api.bitchord-desktop.my.id; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.bitchord-desktop.my.id; frame-ancestors 'none'"
+          "value": "default-src 'self'; script-src 'self' 'sha256-1O1d4tPtgXbwDU6VVyQX7nPLkDeSOEyF8Egb2sNePeg='; img-src 'self' data: blob: https://api.bitchord-desktop.my.id; media-src 'self' blob: https://*.r2.cloudflarestorage.com https://api.bitchord-desktop.my.id; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.bitchord-desktop.my.id https://*.r2.cloudflarestorage.com; worker-src 'self'; frame-ancestors 'none'"
         }
       ]
     }

@@ -1,6 +1,20 @@
 import { mount } from 'svelte';
 import './styles/app.css';
+import './styles/player.css';
+import { initTheme } from './lib/theme.svelte';
 import App from './App.svelte';
+
+initTheme();
+
+if (
+  import.meta.env.PROD &&
+  typeof navigator !== 'undefined' &&
+  'serviceWorker' in navigator
+) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 
 const target = document.getElementById('app');
 if (!target) {

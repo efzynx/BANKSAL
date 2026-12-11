@@ -1,0 +1,210 @@
+// Pengelola Cache Offline PWA BANKSAL v2.
+// Menyimpan byte audio lossless (FLAC/ALAC/MP3) di Cache API (`banksal-offline-audio-v1`)
+// beserta metadata track di localStorage agar album & playlist dapat diputar tanpa internet.
+
+import { api, apiAssetUrl, type ApiPlayerTrack } from './api';
+
+const AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
+const META_STORAGE_KEY = 'banksal_offline_tracks_v1';
+
+export interface OfflineTrackRecord {
+  track: ApiPlayerTrack;
+  savedAt: number;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+export interface OfflineState {
+  supported: boolean;
+  items: Record<string, OfflineTrackRecord>;
+  downloading: Record<string, number>; // trackId -> 0..100
+  storageUsedBytes: number;
+  storageQuotaBytes: number;
+}
+
+function isCacheSupported(): boolean {
+  return typeof window !== 'undefined' && 'caches' in window;
+}
+
+function cacheKeyUrl(trackId: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://banksal.local';
+  return `${origin}/__banksal_offline/audio/${encodeURIComponent(trackId)}`;
+}
+
+function readMeta(): Record<string, OfflineTrackRecord> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, OfflineTrackRecord>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistMeta(items: Record<string, OfflineTrackRecord>) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Abaikan bila quota localStorage penuh.
+  }
+}
+
+export const offlineState: OfflineState = $state({
+  supported: isCacheSupported(),
+  items: readMeta(),
+  downloading: {},
+  storageUsedBytes: 0,
+  storageQuotaBytes: 0,
+});
+
+export async function refreshOfflineEstimate() {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
+  try {
+    const est = await navigator.storage.estimate();
+    offlineState.storageUsedBytes = est.usage ?? 0;
+    offlineState.storageQuotaBytes = est.quota ?? 0;
+  } catch {
+    // Abaikan bila browser membatasi estimate.
+  }
+}
+
+export function isTrackOffline(trackId: string): boolean {
+  return Boolean(offlineState.items[trackId]);
+}
+
+export function offlineTrackList(): OfflineTrackRecord[] {
+  return Object.values(offlineState.items).sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export function totalOfflineBytes(): number {
+  let sum = 0;
+  for (const item of Object.values(offlineState.items)) {
+    sum += item.sizeBytes || item.track.size_bytes || 0;
+  }
+  return sum;
+}
+
+export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
+  if (!isCacheSupported()) {
+    throw new Error('Browser ini belum mendukung Cache API untuk simpan offline.');
+  }
+  if (offlineState.downloading[track.id] !== undefined) return;
+
+  offlineState.downloading[track.id] = 5;
+  try {
+    const stream = await api.getTrackStream(track.id);
+    const url = stream.direct ? stream.url : apiAssetUrl(stream.url);
+    const fetchOpts: RequestInit = stream.direct
+      ? { mode: 'cors', credentials: 'omit' }
+      : { credentials: 'include' };
+
+    const resp = await fetch(url, fetchOpts);
+    if (!resp.ok) {
+      throw new Error(`Gagal mengunduh audio (HTTP ${resp.status})`);
+    }
+
+    let blob: Blob;
+    const contentLen = Number(resp.headers.get('Content-Length')) || track.size_bytes || 0;
+    if (resp.body && typeof resp.body.getReader === 'function' && contentLen > 0) {
+      const reader = resp.body.getReader();
+      const chunks: BlobPart[] = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          offlineState.downloading[track.id] = Math.min(98, Math.round((received * 100) / contentLen));
+        }
+      }
+      blob = new Blob(chunks, { type: stream.mime_type || 'audio/flac' });
+    } else {
+      blob = await resp.blob();
+    }
+
+    const cache = await window.caches.open(AUDIO_CACHE_NAME);
+    await cache.put(
+      cacheKeyUrl(track.id),
+      new Response(blob, {
+        status: 200,
+        headers: {
+          'Content-Type': stream.mime_type || blob.type || 'audio/flac',
+          'Content-Length': String(blob.size),
+        },
+      }),
+    );
+
+    offlineState.items[track.id] = {
+      track: { ...track },
+      savedAt: Date.now(),
+      sizeBytes: blob.size || track.size_bytes,
+      mimeType: stream.mime_type || blob.type || 'audio/flac',
+    };
+    persistMeta(offlineState.items);
+    await refreshOfflineEstimate();
+  } finally {
+    delete offlineState.downloading[track.id];
+  }
+}
+
+export async function saveTracksOffline(tracks: ApiPlayerTrack[]): Promise<{ saved: number; failed: number }> {
+  let saved = 0;
+  let failed = 0;
+  for (const t of tracks) {
+    if (isTrackOffline(t.id)) {
+      saved++;
+      continue;
+    }
+    try {
+      await saveTrackOffline(t);
+      saved++;
+    } catch {
+      failed++;
+    }
+  }
+  return { saved, failed };
+}
+
+export async function removeTrackOffline(trackId: string): Promise<void> {
+  if (isCacheSupported()) {
+    try {
+      const cache = await window.caches.open(AUDIO_CACHE_NAME);
+      await cache.delete(cacheKeyUrl(trackId));
+    } catch {
+      // Abaikan error cache saat bersih-bersih.
+    }
+  }
+  delete offlineState.items[trackId];
+  persistMeta(offlineState.items);
+  await refreshOfflineEstimate();
+}
+
+export async function clearAllOfflineTracks(): Promise<void> {
+  if (isCacheSupported()) {
+    try {
+      await window.caches.delete(AUDIO_CACHE_NAME);
+    } catch {
+      // Abaikan error cache.
+    }
+  }
+  offlineState.items = {};
+  persistMeta(offlineState.items);
+  await refreshOfflineEstimate();
+}
+
+export async function getOfflineAudioBlobUrl(trackId: string): Promise<string | null> {
+  if (!isCacheSupported() || !offlineState.items[trackId]) return null;
+  try {
+    const cache = await window.caches.open(AUDIO_CACHE_NAME);
+    const match = await cache.match(cacheKeyUrl(trackId));
+    if (!match) return null;
+    const blob = await match.blob();
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}

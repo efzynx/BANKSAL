@@ -244,13 +244,13 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [ ] Uji langsung menggunakan klien nyata (Symfonium / Feishin / Amperfy) dengan kombinasi katalog Global + Vault Pribadi + BYO R2.
 
 ### Fase 4 — Desain Sistem Baru & Web Player + PWA (Svelte 5)
-- [ ] Rombak design token & CSS di `frontend/` ke sistem **Tactile Retro-Modern Hi-Fi** (Dual Theme: Dark Matte Warm Hi-Fi + Light Retro Sage/Silver) tanpa sisa gaya BitChord.
-- [ ] Bangun shell **Spatial Icon Rail** (desktop) + **Keycap Dock** (mobile) dan jadikan Player sebagai halaman utama setelah login (Panel Admin tetap rapi di rute `/admin`).
-- [ ] Bangun **Audio Engine & Persistent Floating Capsule Player** + **Tactile Now Playing Deck** (piringan bundar recessed, tombol fisik, recessed groove, equalizer retro-modern, Queue, Shuffle/Repeat, `MediaSession API`).
-- [ ] Bangun **Immersive Synced Lyrics Sheet** (scroll otomatis mengikuti timestamp LRC + klik baris untuk lompat waktu).
-- [ ] Bangun **Halaman Vault Pribadi & BYO R2** (drag & drop upload, meteran kuota GB, form koneksi R2 pribadi, manajemen Subsonic App Password).
-- [ ] Tambah dukungan **PWA & Offline Cache** (`manifest.webmanifest`, Service Worker, simpan/hapus album & playlist di Cache API/IndexedDB untuk diputar tanpa internet).
-- [ ] Perbarui Panel Admin untuk mengatur Tier, Kuota GB, dan toggle unlock BYO R2 tiap pengguna.
+- [x] Rombak design token & CSS di `frontend/` ke sistem **Tactile Retro-Modern Hi-Fi** (Dual Theme: Dark Matte Warm Hi-Fi + Light Retro Sage/Silver) tanpa sisa gaya BitChord.
+- [x] Bangun shell **Spatial Icon Rail** (desktop) + **Keycap Dock** (mobile) dan jadikan Player sebagai halaman utama setelah login (Panel Admin tetap rapi di rute `/admin`).
+- [x] Bangun **Audio Engine & Persistent Floating Capsule Player** + **Tactile Now Playing Deck** (piringan bundar recessed, tombol fisik, recessed groove, equalizer retro-modern, Queue, Shuffle/Repeat, `MediaSession API`).
+- [x] Bangun **Immersive Synced Lyrics Sheet** (scroll otomatis mengikuti timestamp LRC + klik baris untuk lompat waktu).
+- [x] Bangun **Halaman Vault Pribadi & BYO R2** (drag & drop upload, meteran kuota GB, form koneksi R2 pribadi, manajemen Subsonic App Password).
+- [x] Tambah dukungan **PWA & Offline Cache** (`manifest.webmanifest`, Service Worker, simpan/hapus album & playlist di Cache API/IndexedDB untuk diputar tanpa internet).
+- [x] Perbarui Panel Admin untuk mengatur Tier, Kuota GB, dan toggle unlock BYO R2 tiap pengguna.
 
 ### Fase 5 — Rilis v2.0 & Transisi Domain Mandiri
 - [ ] Migrasi ke domain mandiri BANKSAL (di luar `bitchord-desktop.my.id`), pembaruan CORS, CSP Vercel, dan rute Cloudflare Tunnel.

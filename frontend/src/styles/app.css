@@ -30,68 +30,98 @@
   font-display: swap;
 }
 
-/* ---- design tokens ----------------------------------------------------- */
+/* ---- design tokens — BANKSAL v2 Tactile Retro-Modern Hi-Fi (Dual Theme) ---- */
 :root {
-  /* surfaces */
-  --canvas: #050507;
-  --surface: #08090d;
-  --glass: #ffffff0b;
-  --glass-strong: #202330f2;
-  --border: #ffffff17;
-  --border-solid: #2c2e38;
-  --border-soft: #2c2e3899;
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* surfaces: Dark Matte Warm Hi-Fi Hardware vs Light Retro Sage/Silver Hardware */
+  --canvas: light-dark(#d7e0dc, #0c0c0e);
+  --surface: light-dark(#dfe7e3, #131317);
+  --glass: light-dark(rgba(255, 255, 255, 0.56), rgba(255, 248, 238, 0.04));
+  --glass-strong: light-dark(rgba(226, 233, 230, 0.94), rgba(22, 21, 27, 0.92));
+  --border: light-dark(rgba(36, 42, 40, 0.11), rgba(255, 245, 232, 0.08));
+  --border-solid: light-dark(#bcc8c2, #2a2831);
+  --border-soft: light-dark(rgba(36, 42, 40, 0.08), rgba(255, 245, 232, 0.06));
 
   /* raised / inset layers */
-  --lowest: #0c0d12;
-  --low: #12141c;
-  --base: #181a24;
-  --high: #202330;
-  --highest: #2a2e3d;
-  --inset-90: #12141ce6;
-  --inset-80: #12141ccc;
-  --lowest-90: #0c0d12e6;
-  --lowest-80: #0c0d12cc;
-  --lowest-75: #0c0d12bf;
-  --lowest-60: #0c0d1299;
+  --lowest: light-dark(#cdd7d2, #0f0f13);
+  --low: light-dark(#d9e2de, #15151a);
+  --base: light-dark(#e2e9e6, #1b1a20);
+  --high: light-dark(#ebf1ee, #23222a);
+  --highest: light-dark(#f4f8f6, #2d2b35);
+  --inset-90: light-dark(rgba(205, 215, 210, 0.9), rgba(15, 15, 19, 0.9));
+  --inset-80: light-dark(rgba(205, 215, 210, 0.8), rgba(15, 15, 19, 0.82));
+  --lowest-90: light-dark(rgba(215, 224, 220, 0.92), rgba(12, 12, 14, 0.9));
+  --lowest-80: light-dark(rgba(215, 224, 220, 0.82), rgba(12, 12, 14, 0.82));
+  --lowest-75: light-dark(rgba(215, 224, 220, 0.76), rgba(12, 12, 14, 0.76));
+  --lowest-60: light-dark(rgba(215, 224, 220, 0.62), rgba(12, 12, 14, 0.62));
 
   /* ink */
-  --ink: #f5f5f7;
-  --soft: #b4b4bc;
-  --placeholder: #9a9aa5;
-  --outline-ink: #8e8e9a;
-  --outline: #7e7e8a;
+  --ink: light-dark(#242a28, #f6f1ea);
+  --soft: light-dark(#4f5a56, #a9a196);
+  --placeholder: light-dark(#67736e, #7a736a);
+  --outline-ink: light-dark(#5c6863, #8d867c);
+  --outline: light-dark(#76827d, #6e6860);
 
-  /* brand + status */
-  --accent: #ff2d55;
-  --primary: #d81139;
-  --success: #22c55e;
-  --success-c: #14532d;
-  --on-success: #dcfce7;
-  --warning: #f59e0b;
-  --warning-c: #78350f;
-  --on-warning: #fef3c7;
-  --error: #ff6b7b;
-  --error-c: #5c0a18;
-  --on-error: #ffdad8;
-  --tertiary: #60a5fa;
-  --tertiary-c: #1e3a8a;
-  --on-info: #dbeafe;
+  /* brand + status (Warm Amber Brass + Sage-Mint Vault) */
+  --accent: light-dark(#a16622, #e0a75e);
+  --primary: light-dark(#9a5f1d, #d89b4d);
+  --on-primary: light-dark(#fcfaf6, #141009);
+  --vault: light-dark(#1d7a5e, #7cd4b7);
+  --vault-soft: light-dark(rgba(29, 122, 94, 0.14), rgba(124, 212, 183, 0.13));
+  --success: light-dark(#1c7c54, #4ade80);
+  --success-c: light-dark(#c7e8d8, #143a27);
+  --on-success: light-dark(#124731, #dcfce7);
+  --warning: light-dark(#b4690e, #f5b942);
+  --warning-c: light-dark(#f2dfc1, #4a310c);
+  --on-warning: light-dark(#5b3304, #fef3c7);
+  --error: light-dark(#b93848, #f87171);
+  --error-c: light-dark(#f1cfd4, #4b151e);
+  --on-error: light-dark(#6c1622, #fee2e2);
+  --tertiary: light-dark(#2e689c, #7eb8da);
+  --tertiary-c: light-dark(#cde0ee, #182f45);
+  --on-info: light-dark(#193f63, #dbeafe);
 
   /* translucent accents */
-  --accent-15: #ff2d5526;
-  --accent-30: #ff2d554d;
-  --accent-45: #ff2d5573;
-  --accent-55: #ff2d558c;
-  --accent-80: #ff2d55cc;
-  --tertiary-30: #60a5fa4d;
-  --tertiary-40: #1e3a8a66;
-  --error-30: #ff6b7b4d;
-  --error-40: #ff6b7b66;
-  --warning-40: #f59e0b66;
-  --success-30: #22c55e4d;
+  --accent-15: light-dark(rgba(161, 102, 34, 0.14), rgba(224, 167, 94, 0.14));
+  --accent-30: light-dark(rgba(161, 102, 34, 0.28), rgba(224, 167, 94, 0.28));
+  --accent-45: light-dark(rgba(161, 102, 34, 0.42), rgba(224, 167, 94, 0.45));
+  --accent-55: light-dark(rgba(161, 102, 34, 0.55), rgba(224, 167, 94, 0.55));
+  --accent-80: light-dark(rgba(161, 102, 34, 0.8), rgba(224, 167, 94, 0.82));
+  --tertiary-30: light-dark(rgba(46, 104, 156, 0.26), rgba(126, 184, 218, 0.28));
+  --tertiary-40: light-dark(rgba(46, 104, 156, 0.36), rgba(24, 47, 69, 0.55));
+  --error-30: light-dark(rgba(185, 56, 72, 0.26), rgba(248, 113, 113, 0.3));
+  --error-40: light-dark(rgba(185, 56, 72, 0.38), rgba(248, 113, 113, 0.4));
+  --warning-40: light-dark(rgba(180, 105, 14, 0.36), rgba(245, 185, 66, 0.4));
+  --success-30: light-dark(rgba(28, 124, 84, 0.26), rgba(74, 222, 128, 0.3));
+
+  /* tactile dual-elevation hardware shadows */
+  --tactile-raise: light-dark(
+    6px 6px 14px rgba(132, 146, 140, 0.42),
+    6px 6px 16px rgba(0, 0, 0, 0.55)
+  );
+  --tactile-highlight: light-dark(
+    -5px -5px 12px rgba(255, 255, 255, 0.82),
+    -4px -4px 12px rgba(255, 248, 236, 0.04)
+  );
+  --tactile-extrude: var(--tactile-raise), var(--tactile-highlight);
+  --tactile-recess: light-dark(
+    inset 4px 4px 9px rgba(132, 146, 140, 0.46),
+    inset 4px 4px 10px rgba(0, 0, 0, 0.65)
+  ), light-dark(
+    inset -3px -3px 8px rgba(255, 255, 255, 0.78),
+    inset -3px -3px 8px rgba(255, 248, 236, 0.04)
+  );
 
   /* geometry */
-  --radius-card: 26px;
+  --radius-card: 24px;
   --radius-panel: 18px;
   --radius-control: 12px;
   --radius-pill: 999px;
@@ -99,10 +129,22 @@
   --content: 1240px;
 
   /* elevation */
-  --shadow-card: 0 20px 50px #00000080;
-  --shadow-inset: inset 0 1px 0 #ffffff2e;
-  --shadow-accent: 0 8px 24px #ff2d5552, inset 0 1px 0 #ffffff59;
-  --shadow-pill: 0 1px 2px #00000059;
+  --shadow-card: light-dark(
+    10px 12px 28px rgba(126, 140, 134, 0.34),
+    0 18px 46px rgba(0, 0, 0, 0.52)
+  );
+  --shadow-inset: light-dark(
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    inset 0 1px 0 rgba(255, 248, 236, 0.1)
+  );
+  --shadow-accent: light-dark(
+    0 8px 20px rgba(154, 95, 29, 0.32),
+    0 8px 24px rgba(224, 167, 94, 0.28)
+  );
+  --shadow-pill: light-dark(
+    0 2px 6px rgba(126, 140, 134, 0.26),
+    0 2px 6px rgba(0, 0, 0, 0.42)
+  );
 
   /* type */
   --font-display: "Alata", "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
@@ -135,7 +177,7 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ambient glows: crimson top-left, silver mid-right, crimson soft bottom */
+/* ambient warm Hi-Fi aura: amber brass top-left, subtle sage-mint right */
 body::before {
   content: "";
   position: fixed;
@@ -143,9 +185,8 @@ body::before {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(46rem 46rem at -6% -8%, #ff2d5526, transparent 62%),
-    radial-gradient(38rem 38rem at 88% 28%, #f5f5f70d, transparent 60%),
-    radial-gradient(42rem 42rem at 18% 102%, #ff2d551a, transparent 62%),
+    radial-gradient(50rem 36rem at 12% -6%, light-dark(rgba(255, 255, 255, 0.55), rgba(224, 167, 94, 0.14)), transparent 62%),
+    radial-gradient(40rem 34rem at 90% 14%, light-dark(rgba(29, 122, 94, 0.08), rgba(124, 212, 183, 0.09)), transparent 62%),
     var(--canvas);
 }
 
@@ -663,7 +704,7 @@ button.pill:hover {
 .btn--primary {
   padding: 12px 24px;
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
   box-shadow: var(--shadow-accent);
 }
 .btn--secondary {

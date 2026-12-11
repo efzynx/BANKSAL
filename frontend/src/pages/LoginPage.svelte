@@ -70,7 +70,7 @@
       class="pill__dot"
       style={session.healthy ? undefined : 'background:var(--error)'}
     ></span>
-    <span>Addon API v{session.server.version}</span>
+    <span>BANKSAL v{session.server.version}</span>
   </span>
 
   <div class="auth__card">
@@ -78,8 +78,8 @@
       <span class="brand__mark" style="width:40px;height:40px">
         <Icon name="graphic_eq" filled size={20} />
       </span>
-      <h1 class="t-headline-md">Masuk</h1>
-      <p class="t-body-md muted">Pakai akun yang diberikan admin.</p>
+      <h1 class="t-headline-md">Masuk ke BANKSAL</h1>
+      <p class="t-body-md muted">Pustaka & pemutar audio lossless pribadi.</p>
     </div>
 
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
