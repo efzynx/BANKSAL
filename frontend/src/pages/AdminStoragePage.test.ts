@@ -156,31 +156,61 @@ describe('AdminStoragePage', () => {
     };
 
     let canceled = false;
+    const runningJob = {
+      id: 'job-run',
+      status: 'running',
+      percent: 72,
+      total: 2,
+      done: 1,
+      ok: 1,
+      failed: 0,
+      created_at: 1733875200,
+      items: [
+        { key: '01.flac', status: 'ok', percent: 100, outcome: 'baru' },
+        {
+          key: '02.flac',
+          status: 'running',
+          percent: 45,
+          bytes_done: 9437184,
+          bytes_total: 20971520,
+        },
+      ],
+    };
+    const canceledJob = {
+      id: 'job-run',
+      status: 'canceled',
+      percent: 50,
+      total: 2,
+      done: 1,
+      ok: 1,
+      failed: 0,
+      canceled: 1,
+      created_at: 1733875200,
+      finished_at: 1733875203,
+      items: [
+        { key: '01.flac', status: 'ok', percent: 100, outcome: 'baru' },
+        { key: '02.flac', status: 'canceled', percent: 45 },
+      ],
+    };
+
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url === '/api/v1/storage/jobs/job-run/cancel' && method === 'POST') {
         canceled = true;
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              id: 'job-run',
-              status: 'canceled',
-              percent: 50,
-              total: 2,
-              done: 1,
-              ok: 1,
-              failed: 0,
-              canceled: 1,
-              created_at: 1733875200,
-              finished_at: 1733875203,
-              items: [
-                { key: '01.flac', status: 'ok', percent: 100, outcome: 'baru' },
-                { key: '02.flac', status: 'canceled', percent: 45 },
-              ],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          ),
+          new Response(JSON.stringify(canceledJob), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/storage/jobs/job-run' && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify(canceled ? canceledJob : runningJob), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
         );
       }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
@@ -196,26 +226,7 @@ describe('AdminStoragePage', () => {
           new Response(
             JSON.stringify({
               job_id: 'job-run',
-              job: {
-                id: 'job-run',
-                status: 'running',
-                percent: 72,
-                total: 2,
-                done: 1,
-                ok: 1,
-                failed: 0,
-                created_at: 1733875200,
-                items: [
-                  { key: '01.flac', status: 'ok', percent: 100, outcome: 'baru' },
-                  {
-                    key: '02.flac',
-                    status: 'running',
-                    percent: 45,
-                    bytes_done: 9437184,
-                    bytes_total: 20971520,
-                  },
-                ],
-              },
+              job: runningJob,
             }),
             { status: 202, headers: { 'Content-Type': 'application/json' } },
           ),
