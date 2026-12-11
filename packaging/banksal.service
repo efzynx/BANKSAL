@@ -13,7 +13,7 @@
 # Unit ini TIDAK memakai User=/Group=: ini user unit, sudah berjalan sebagai
 # pengguna pemiliknya.
 [Unit]
-Description=banksal — BitChord addon + konsol admin
+Description=banksal — pustaka & pemutar audio lossless (API, OpenSubsonic, addon BitChord)
 Documentation=file:///home/efzyn/Project/banksal/docs/DEPLOY.md
 # Jangan pernah menyerah: setelah crash berulang pun unit harus terus dicoba
 # (StartLimitIntervalSec=0 mematikan rate limit start default systemd).
