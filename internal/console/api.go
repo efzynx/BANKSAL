@@ -70,9 +70,9 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token")
 			h.Set("Access-Control-Max-Age", "600")
-			// Retry-After dibaca frontend saat 429 login supaya bisa menampilkan
-			// hitung mundur, bukan angka karangan.
-			h.Set("Access-Control-Expose-Headers", "Retry-After")
+			// Retry-After dipakai saat 429 login; Content-Length dan Content-Type
+			// dipakai frontend saat menghitung progres unduhan offline PWA.
+			h.Set("Access-Control-Expose-Headers", "Retry-After, Content-Length, Content-Type")
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

@@ -2,10 +2,59 @@
 // Menyimpan byte audio lossless (FLAC/ALAC/MP3) di Cache API (`banksal-offline-audio-v1`)
 // beserta metadata track di localStorage agar album & playlist dapat diputar tanpa internet.
 
-import { api, apiAssetUrl, type ApiPlayerTrack } from './api';
+import {
+  api,
+  apiAssetUrl,
+  type ApiPlayerTrack,
+  type ApiStreamResponse,
+} from './api';
 
 const AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
 const META_STORAGE_KEY = 'banksal_offline_tracks_v1';
+
+// Mencatat origin bucket R2 (utama / BYO) yang memblokir fetch lintas origin
+// pada sesi ini agar unduhan album/playlist berikutnya langsung memakai proxy
+// API tanpa memicu GET ganda ke R2.
+const corsBlockedOrigins = new Set<string>();
+
+export function resetOfflineCorsCache() {
+  corsBlockedOrigins.clear();
+}
+
+async function fetchAudioStreamResponse(
+  track: ApiPlayerTrack,
+  stream: ApiStreamResponse,
+): Promise<Response> {
+  if (!stream.direct) {
+    return fetch(apiAssetUrl(stream.url), { credentials: 'include' });
+  }
+
+  const proxyUrl = apiAssetUrl(
+    `/api/v1/library/tracks/${encodeURIComponent(track.id)}/media?proxy=1`,
+  );
+  let directOrigin = '';
+  try {
+    directOrigin = new URL(stream.url).origin;
+  } catch {
+    directOrigin = '';
+  }
+
+  if (directOrigin && corsBlockedOrigins.has(directOrigin)) {
+    return fetch(proxyUrl, { credentials: 'include' });
+  }
+
+  try {
+    return await fetch(stream.url, { mode: 'cors', credentials: 'omit' });
+  } catch (directErr) {
+    if (!(directErr instanceof TypeError)) throw directErr;
+    const proxyResp = await fetch(proxyUrl, { credentials: 'include' });
+    // Proxy API berhasil dijangkau: artinya bucket R2 yang memblokir CORS.
+    if (directOrigin) {
+      corsBlockedOrigins.add(directOrigin);
+    }
+    return proxyResp;
+  }
+}
 
 export interface OfflineTrackRecord {
   track: ApiPlayerTrack;
@@ -96,12 +145,7 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
   offlineState.downloading[track.id] = 5;
   try {
     const stream = await api.getTrackStream(track.id);
-    const url = stream.direct ? stream.url : apiAssetUrl(stream.url);
-    const fetchOpts: RequestInit = stream.direct
-      ? { mode: 'cors', credentials: 'omit' }
-      : { credentials: 'include' };
-
-    const resp = await fetch(url, fetchOpts);
+    const resp = await fetchAudioStreamResponse(track, stream);
     if (!resp.ok) {
       throw new Error(`Gagal mengunduh audio (HTTP ${resp.status})`);
     }
