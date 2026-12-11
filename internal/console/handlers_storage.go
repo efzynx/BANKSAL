@@ -28,10 +28,11 @@ import (
 
 // StorageObjectVM adalah satu objek/berkas di bucket.
 type StorageObjectVM struct {
-	Key      string
-	Name     string
-	Size     string
-	Modified string
+	Key       string
+	Name      string
+	Size      string
+	SizeBytes int64
+	Modified  string
 	// DownloadURL adalah presigned GET berumur pendek (5 menit). Kosong bila
 	// storage tidak bisa memberi URL.
 	DownloadURL string
@@ -164,11 +165,12 @@ func (s *server) storagePage(ctx context.Context, prefix, token, status string) 
 			}
 		}
 		item := StorageObjectVM{
-			Key:      o.Key,
-			Name:     strings.TrimPrefix(o.Key, prefix),
-			Size:     humanBytes(o.Size),
-			Modified: objectTime(o.LastModified),
-			TrackID:  trackID,
+			Key:       o.Key,
+			Name:      strings.TrimPrefix(o.Key, prefix),
+			Size:      humanBytes(o.Size),
+			SizeBytes: o.Size,
+			Modified:  objectTime(o.LastModified),
+			TrackID:   trackID,
 		}
 		if url, ok, err := s.blob.Presign(ctx, o.Key, 5*time.Minute); err == nil && ok {
 			item.DownloadURL = url

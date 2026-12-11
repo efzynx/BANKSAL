@@ -140,6 +140,7 @@ memindahkan berkas env-nya.
 | `R2_BUCKET` | — | bucket tujuan/asal byte audio (mis. `bank-music-flac`) |
 | `R2_ENDPOINT` | — | kosong → `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` |
 | `R2_PREFIX` | — | awalan key objek di bucket, opsional |
+| `BANKSAL_WEB_ORIGINS` | — | origin frontend SPA untuk `/api/v1/*` (koma), harus same-site |
 | `DAILY_TRACKS_PER_IP` | `120` | seed `kuota_per_ip` |
 | `DAILY_BUDGET_GB` | `20` | seed `budget_harian` |
 | `MEDIA_CONCURRENCY` | `3` | seed `stream_bersamaan` |
@@ -300,6 +301,7 @@ tombol.
 | POST | `/admin/pengguna/buat` | owner + CSRF | buat akun (username, display, role, password) |
 | POST | `/admin/pengguna/ubah` | owner + CSRF | nonaktifkan akun atau reset kata sandi |
 | GET | `/api/status?key=` | publik | JSON status/kuota (lihat §6.3) |
+| GET/POST/DELETE | `/api/v1/session` | publik + CORS allowlist | sesi JSON untuk frontend SPA (docs/FRONTEND-MIGRATION.md) |
 | GET | `/healthz` | publik | JSON `{ok, version, db, day}` |
 
 Rute portal publik lama (`POST /`, `/buat`, `/cek`, `/hapus`) **tidak terdaftar

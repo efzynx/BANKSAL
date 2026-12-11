@@ -1,0 +1,1093 @@
+package console_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// doJSON mengirim permintaan JSON ke server uji dan mengembalikan respons+badan.
+func doJSON(t *testing.T, h *harness, method, path string, body any, headers map[string]string) (*http.Response, string) {
+	t.Helper()
+	var rdr *bytes.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		rdr = bytes.NewReader(raw)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, h.srv.URL+path, rdr)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := h.web.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(resp.Body); err != nil {
+		t.Fatalf("baca badan: %v", err)
+	}
+	return resp, buf.String()
+}
+
+// TestAPISessionLifecycle: GET tanpa sesi, login salah satu pesan, login benar,
+// sesi terbaca, lalu logout.
+func TestAPISessionLifecycle(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.WebOrigins = []string{"https://app.contoh.test"}
+	})
+
+	resp, body := doJSON(t, h, http.MethodGet, "/api/v1/session", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET session = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("bukan JSON: %v", err)
+	}
+	if got["authenticated"] != false {
+		t.Fatalf("authenticated = %v, mau false", got["authenticated"])
+	}
+
+	resp, _ = doJSON(t, h, http.MethodPost, "/api/v1/session",
+		map[string]string{"username": testOwnerUsername, "password": "salah"}, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("login salah = %d, mau 401", resp.StatusCode)
+	}
+
+	resp, body = doJSON(t, h, http.MethodPost, "/api/v1/session",
+		map[string]string{"username": testOwnerUsername, "password": testAdminPassword}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login benar = %d (%s)", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("JSON login: %v", err)
+	}
+	if got["authenticated"] != true {
+		t.Fatalf("authenticated = %v, mau true", got["authenticated"])
+	}
+	if got["csrf"] == "" || got["csrf"] == nil {
+		t.Fatal("token CSRF tidak dikirim ke frontend")
+	}
+
+	resp, body = doJSON(t, h, http.MethodDelete, "/api/v1/session", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout = %d", resp.StatusCode)
+	}
+	resp, body = doJSON(t, h, http.MethodGet, "/api/v1/session", nil, nil)
+	if resp.StatusCode != http.StatusOK || json.Valid([]byte(body)) == false {
+		t.Fatalf("GET session setelah logout = %d %s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal([]byte(body), &got)
+	if got["authenticated"] != false {
+		t.Fatalf("masih authenticated setelah logout: %v", got["authenticated"])
+	}
+}
+
+// TestAPICORS: hanya origin terdaftar yang mendapat header CORS; preflight
+// dijawab 204 tanpa menjalankan handler.
+func TestAPICORS(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.WebOrigins = []string{"https://app.contoh.test"}
+	})
+
+	resp, _ := doJSON(t, h, http.MethodOptions, "/api/v1/session", nil, map[string]string{
+		"Origin":                        "https://app.contoh.test",
+		"Access-Control-Request-Method": "POST",
+	})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("preflight = %d, mau 204", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://app.contoh.test" {
+		t.Fatalf("ACAO = %q", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("ACAC = %q", got)
+	}
+	// Vercel mengirim preflight untuk POST JSON + header CSRF; tanpa daftar ini
+	// browser menolak permintaan sebelum sampai ke server.
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(got, "PUT") {
+		t.Fatalf("Allow-Methods = %q, mau memuat PUT", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(got, "X-CSRF-Token") {
+		t.Fatalf("Allow-Headers = %q, mau memuat X-CSRF-Token", got)
+	}
+	if got := resp.Header.Get("Vary"); !strings.Contains(got, "Origin") {
+		t.Fatalf("Vary = %q, mau memuat Origin", got)
+	}
+
+	resp, _ = doJSON(t, h, http.MethodGet, "/api/v1/session", nil, map[string]string{
+		"Origin": "https://jahat.contoh.test",
+	})
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("origin asing mendapat ACAO %q", got)
+	}
+}
+
+// apiClient membungkus satu klien HTTP dengan cookie jar terpisah untuk uji
+// peran paralel (owner vs member).
+type apiClient struct {
+	t      *testing.T
+	base   string
+	client *http.Client
+	csrf   string
+}
+
+func newAPIClient(t *testing.T, h *harness) *apiClient {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	return &apiClient{
+		t:    t,
+		base: h.srv.URL,
+		client: &http.Client{
+			Jar: jar,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+func (c *apiClient) do(method, path string, body any, headers map[string]string) (*http.Response, string) {
+	c.t.Helper()
+	var rdr *bytes.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			c.t.Fatalf("json.Marshal: %v", err)
+		}
+		rdr = bytes.NewReader(raw)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, c.base+path, rdr)
+	if err != nil {
+		c.t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(resp.Body); err != nil {
+		c.t.Fatalf("baca badan: %v", err)
+	}
+	return resp, buf.String()
+}
+
+func (c *apiClient) login(username, password string) string {
+	c.t.Helper()
+	resp, body := c.do(http.MethodPost, "/api/v1/session", map[string]string{
+		"username": username,
+		"password": password,
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		c.t.Fatalf("login %s gagal: %d %s", username, resp.StatusCode, body)
+	}
+	var got struct {
+		Authenticated bool   `json:"authenticated"`
+		CSRF          string `json:"csrf"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		c.t.Fatalf("decode login: %v", err)
+	}
+	if !got.Authenticated || got.CSRF == "" {
+		c.t.Fatalf("login tidak mengembalikan sesi+csrf: %s", body)
+	}
+	c.csrf = got.CSRF
+	return got.CSRF
+}
+
+func (c *apiClient) csrfHeader() map[string]string {
+	return map[string]string{"X-CSRF-Token": c.csrf}
+}
+
+// TestAPITracksLocal: pencarian mode lokal (FTS5) mengembalikan bentuk field
+// yang sama persis dengan /search BitChord.
+func TestAPITracksLocal(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+	})
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		Path:        "Tulus/Kelana.flac",
+		Title:       "Kelana",
+		Artist:      "Tulus",
+		Album:       "Monokrom",
+		DurationMS:  215400,
+		Codec:       "flac",
+		ContentHash: "hash-kelana",
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		Path:        "Tulus/Ruang.m4a",
+		Title:       "Ruang Sendiri",
+		Artist:      "Tulus",
+		Album:       "Monokrom",
+		DurationMS:  270000,
+		Codec:       "aac",
+		ContentHash: "hash-ruang",
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	// Tanpa sesi → 401.
+	anon := newAPIClient(t, h)
+	resp, _ := anon.do(http.MethodGet, "/api/v1/tracks?q=tulus", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("tanpa sesi = %d, mau 401", resp.StatusCode)
+	}
+
+	h.newMember("bunda", "rahasia-bunda")
+	member := newAPIClient(t, h)
+	member.login("bunda", "rahasia-bunda")
+
+	// q kosong → 400.
+	resp, _ = member.do(http.MethodGet, "/api/v1/tracks?q=", nil, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("q kosong = %d, mau 400", resp.StatusCode)
+	}
+
+	// Pencarian dengan limit=1.
+	resp, body := member.do(http.MethodGet, "/api/v1/tracks?q=tulus&limit=1", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("search lokal = %d %s", resp.StatusCode, body)
+	}
+	var got struct {
+		Tracks []map[string]any `json:"tracks"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Tracks) != 1 {
+		t.Fatalf("len(tracks) = %d, mau 1", len(got.Tracks))
+	}
+	for _, field := range []string{"id", "title", "artist", "album", "duration", "artworkURL", "format", "audioQuality", "isrc"} {
+		if _, ok := got.Tracks[0][field]; !ok {
+			t.Errorf("field %q hilang dari hasil track", field)
+		}
+	}
+
+	// Pencarian penuh memeriksa format & audioQuality.
+	resp, body = member.do(http.MethodGet, "/api/v1/tracks?q=ruang", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("search aac = %d", resp.StatusCode)
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Tracks) != 1 || got.Tracks[0]["format"] != "mp4" || got.Tracks[0]["audioQuality"] != "HIGH" {
+		t.Fatalf("hasil aac tidak cocok: %+v", got.Tracks)
+	}
+}
+
+// TestAPITracksUpstream: pencarian mode upstream memfilter playable, mengambil
+// judul album, dan meneruskan 429 + Retry-After.
+func TestAPITracksUpstream(t *testing.T) {
+	rateLimited := false
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/search":
+			if rateLimited {
+				w.Header().Set("Retry-After", "12")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tracks":[
+				{"id":"t1","title":"Lagu Satu","artistNames":["Artis A","Artis B"],"duration":180400,"artwork":"https://img/1.jpg","releaseId":"r1","isrc":"ID001","playable":true},
+				{"id":"t2","title":"Terkunci","artistNames":["Artis C"],"duration":120000,"playable":false}
+			]}`))
+		case r.URL.Path == "/release/r1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"title":"Album Perdana"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(mock.Close)
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryUpstream
+		c.CatalogBase = mock.URL
+	})
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	resp, body := owner.do(http.MethodGet, "/api/v1/tracks?q=lagu&limit=5", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("search upstream = %d %s", resp.StatusCode, body)
+	}
+	var got struct {
+		Tracks []struct {
+			ID           string `json:"id"`
+			Title        string `json:"title"`
+			Artist       string `json:"artist"`
+			Album        string `json:"album"`
+			Duration     int64  `json:"duration"`
+			ArtworkURL   string `json:"artworkURL"`
+			Format       string `json:"format"`
+			AudioQuality string `json:"audioQuality"`
+			ISRC         string `json:"isrc"`
+		} `json:"tracks"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Tracks) != 1 {
+		t.Fatalf("len(tracks) = %d, mau 1 (non-playable disaring)", len(got.Tracks))
+	}
+	tr := got.Tracks[0]
+	if tr.ID != "t1" || tr.Artist != "Artis A, Artis B" || tr.Album != "Album Perdana" ||
+		tr.Duration != 180 || tr.ArtworkURL != "https://img/1.jpg" || tr.Format != "flac" ||
+		tr.AudioQuality != "LOSSLESS" || tr.ISRC != "ID001" {
+		t.Fatalf("track upstream tidak cocok: %+v", tr)
+	}
+
+	rateLimited = true
+	resp, _ = owner.do(http.MethodGet, "/api/v1/tracks?q=lagu", nil, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("upstream 429 = %d, mau 429", resp.StatusCode)
+	}
+	if resp.Header.Get("Retry-After") != "12" {
+		t.Fatalf("Retry-After = %q, mau 12", resp.Header.Get("Retry-After"))
+	}
+}
+
+// TestAPIKeysRoleMatrixAndCSRF: menguji matriks peran (owner vs member), 404
+// lintas user pada revoke, validasi PATCH, dan kewajiban X-CSRF-Token.
+func TestAPIKeysRoleMatrixAndCSRF(t *testing.T) {
+	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	h.newMember("kakak", "rahasia-kakak")
+
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+	bunda := newAPIClient(t, h)
+	bunda.login("bunda", "rahasia-bunda")
+	kakak := newAPIClient(t, h)
+	kakak.login("kakak", "rahasia-kakak")
+
+	// Mutasi tanpa CSRF → 403.
+	resp, _ := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "HP Bunda"}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST keys tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+	// Mutasi dengan CSRF salah → 403.
+	resp, _ = bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "HP Bunda"},
+		map[string]string{"X-CSRF-Token": "bukan-token"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST keys CSRF salah = %d, mau 403", resp.StatusCode)
+	}
+
+	// Member mencoba override unlimited → 403.
+	resp, _ = bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Curang", "unlimited": true}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member unlimited = %d, mau 403", resp.StatusCode)
+	}
+
+	// Bunda membuat key miliknya.
+	resp, body := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "HP Bunda"}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("bunda buat key = %d %s", resp.StatusCode, body)
+	}
+	var createdBunda struct {
+		Key struct {
+			ID     int64  `json:"id"`
+			Name   string `json:"name"`
+			UserID *int64 `json:"user_id"`
+		} `json:"key"`
+		Plain string `json:"plain"`
+	}
+	if err := json.Unmarshal([]byte(body), &createdBunda); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if !strings.HasPrefix(createdBunda.Plain, store.KeyPrefix) || createdBunda.Key.UserID == nil {
+		t.Fatalf("key baru tidak valid: %+v", createdBunda)
+	}
+
+	// Kakak membuat key miliknya.
+	resp, body = kakak.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Laptop Kakak"}, kakak.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("kakak buat key = %d %s", resp.StatusCode, body)
+	}
+	var createdKakak struct {
+		Key struct {
+			ID int64 `json:"id"`
+		} `json:"key"`
+	}
+	_ = json.Unmarshal([]byte(body), &createdKakak)
+
+	// Owner membuat key dengan override kuota.
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Speaker Ruang",
+		"daily_tracks": 8,
+		"daily_gb":     1.5,
+		"slots":        2,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("owner buat key = %d %s", resp.StatusCode, body)
+	}
+
+	// GET /api/v1/keys: member hanya melihat miliknya (1), owner melihat semua (3).
+	resp, body = bunda.do(http.MethodGet, "/api/v1/keys", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bunda list = %d", resp.StatusCode)
+	}
+	var listResp struct {
+		Keys  []map[string]any `json:"keys"`
+		Total int              `json:"total"`
+	}
+	_ = json.Unmarshal([]byte(body), &listResp)
+	if len(listResp.Keys) != 1 || listResp.Keys[0]["name"] != "HP Bunda" {
+		t.Fatalf("bunda melihat key yang salah: %+v", listResp.Keys)
+	}
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/keys", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner list = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal([]byte(body), &listResp)
+	if listResp.Total != 3 {
+		t.Fatalf("owner total = %d, mau 3", listResp.Total)
+	}
+
+	// Lintas user: kakak mencoba revoke key milik bunda → 404 (bukan 403!).
+	resp, _ = kakak.do(http.MethodPost, fmt.Sprintf("/api/v1/keys/%d/revoke", createdBunda.Key.ID), nil, kakak.csrfHeader())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("kakak revoke key bunda = %d, mau 404", resp.StatusCode)
+	}
+	// Revoke tanpa CSRF → 403.
+	resp, _ = bunda.do(http.MethodPost, fmt.Sprintf("/api/v1/keys/%d/revoke", createdBunda.Key.ID), nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("revoke tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+	// Bunda revoke key sendiri → 200.
+	resp, body = bunda.do(http.MethodPost, fmt.Sprintf("/api/v1/keys/%d/revoke", createdBunda.Key.ID), nil, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"revoked":true`) {
+		t.Fatalf("bunda revoke sendiri = %d %s", resp.StatusCode, body)
+	}
+
+	// Member mencoba PATCH → 403.
+	resp, _ = bunda.do(http.MethodPatch, fmt.Sprintf("/api/v1/keys/%d", createdBunda.Key.ID),
+		map[string]any{"note": "Diubah"}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member PATCH = %d, mau 403", resp.StatusCode)
+	}
+
+	// Owner PATCH note, status=aktif (pulihkan), days, daily_tracks, slots → 200.
+	resp, body = owner.do(http.MethodPatch, fmt.Sprintf("/api/v1/keys/%d", createdBunda.Key.ID), map[string]any{
+		"note":         "HP Bunda Baru",
+		"status":       "aktif",
+		"days":         14,
+		"daily_tracks": 9,
+		"slots":        3,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner PATCH = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"name":"HP Bunda Baru"`) || !strings.Contains(body, `"revoked":false`) {
+		t.Fatalf("hasil PATCH tidak cocok: %s", body)
+	}
+
+	// Owner PATCH daily_gb melebihi budget (2 GB di harness) → 400.
+	resp, _ = owner.do(http.MethodPatch, fmt.Sprintf("/api/v1/keys/%d", createdBunda.Key.ID),
+		map[string]any{"daily_gb": 5.0}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH over-budget = %d, mau 400", resp.StatusCode)
+	}
+
+	// Owner DELETE key kakak → 200.
+	resp, _ = owner.do(http.MethodDelete, fmt.Sprintf("/api/v1/keys/%d", createdKakak.Key.ID), nil, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner DELETE = %d", resp.StatusCode)
+	}
+}
+
+// TestAPIOwnerOnlyEndpoints: seluruh endpoint Fase 3 wajib menolak member (403)
+// dan permintaan tanpa sesi (401).
+func TestAPIOwnerOnlyEndpoints(t *testing.T) {
+	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+
+	anon := newAPIClient(t, h)
+	member := newAPIClient(t, h)
+	member.login("bunda", "rahasia-bunda")
+
+	cases := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/users", nil},
+		{http.MethodPost, "/api/v1/users", map[string]any{"username": "baru", "password": "password-kuat"}},
+		{http.MethodPatch, "/api/v1/users/1", map[string]any{"disabled": true}},
+		{http.MethodGet, "/api/v1/settings", nil},
+		{http.MethodPut, "/api/v1/settings", map[string]any{}},
+		{http.MethodGet, "/api/v1/stats", nil},
+		{http.MethodGet, "/api/v1/events", nil},
+	}
+
+	for _, tc := range cases {
+		resp, _ := anon.do(tc.method, tc.path, tc.body, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("anon %s %s = %d, mau 401", tc.method, tc.path, resp.StatusCode)
+		}
+		resp, _ = member.do(tc.method, tc.path, tc.body, member.csrfHeader())
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("member %s %s = %d, mau 403", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+}
+
+// TestAPIUsersLifecycle: buat user, tolak duplikat 409, reset sandi memutus
+// sesi lama, nonaktifkan memutus sesi, dan owner tidak boleh menonaktifkan diri.
+func TestAPIUsersLifecycle(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Tanpa CSRF → 403.
+	resp, _ := owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "adek", "password": "sandi-adek-1",
+	}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST users tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+
+	// Buat member baru.
+	resp, body := owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "adek", "display": "Adek", "role": "member", "password": "sandi-adek-1",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST users = %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "argon2id") || strings.Contains(body, "password_hash") {
+		t.Fatalf("hash sandi bocor ke JSON: %s", body)
+	}
+	var created struct {
+		User struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	_ = json.Unmarshal([]byte(body), &created)
+
+	// Duplikat username (beda kapital) → 409.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "ADEK", "password": "sandi-adek-1",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("duplikat user = %d, mau 409", resp.StatusCode)
+	}
+
+	// Member login lalu sandinya direset → sesi lamanya harus langsung berakhir.
+	adek := newAPIClient(t, h)
+	adek.login("adek", "sandi-adek-1")
+	resp, _ = owner.do(http.MethodPatch, fmt.Sprintf("/api/v1/users/%d", created.User.ID),
+		map[string]any{"password": "sandi-adek-2"}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset sandi = %d", resp.StatusCode)
+	}
+	resp, _ = adek.do(http.MethodGet, "/api/v1/keys", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sesi lama setelah reset = %d, mau 401", resp.StatusCode)
+	}
+
+	// Login ulang dengan sandi baru berhasil, lalu dinonaktifkan → sesi mati & tidak bisa login.
+	adek.login("adek", "sandi-adek-2")
+	resp, body = owner.do(http.MethodPatch, fmt.Sprintf("/api/v1/users/%d", created.User.ID),
+		map[string]any{"disabled": true}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"disabled":true`) {
+		t.Fatalf("nonaktifkan user = %d %s", resp.StatusCode, body)
+	}
+	resp, _ = adek.do(http.MethodGet, "/api/v1/keys", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("sesi setelah nonaktif = %d, mau 401", resp.StatusCode)
+	}
+
+	// Owner tidak boleh menonaktifkan dirinya sendiri.
+	resp, body = owner.do(http.MethodGet, "/api/v1/users", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET users = %d", resp.StatusCode)
+	}
+	var list struct {
+		SelfID int64 `json:"self_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &list)
+	resp, _ = owner.do(http.MethodPatch, fmt.Sprintf("/api/v1/users/%d", list.SelfID),
+		map[string]any{"disabled": true}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("nonaktifkan diri sendiri = %d, mau 400", resp.StatusCode)
+	}
+}
+
+// TestAPISettingsValidation: PUT /api/v1/settings menerapkan validasi yang sama
+// dengan form SSR dan tidak mengubah nilai lama bila ada satu field tidak sah.
+func TestAPISettingsValidation(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	valid := func() map[string]any {
+		return map[string]any{
+			"durasi_maksimal_key": 21,
+			"kuota_per_ip":        90,
+			"kuota_maks_per_key":  45,
+			"budget_harian":       15,
+			"stream_bersamaan":    4,
+			"buat_key_per_jam":    8,
+		}
+	}
+
+	// Tanpa CSRF → 403.
+	resp, _ := owner.do(http.MethodPut, "/api/v1/settings", valid(), nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("PUT settings tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+
+	// Durasi > 30 → 400 dan nilai lama tidak berubah.
+	bad := valid()
+	bad["durasi_maksimal_key"] = 31
+	resp, body := owner.do(http.MethodPut, "/api/v1/settings", bad, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"field":"durasi_maksimal_key"`) {
+		t.Fatalf("durasi > 30 = %d %s", resp.StatusCode, body)
+	}
+
+	// Nilai 0 → 400.
+	bad = valid()
+	bad["kuota_per_ip"] = 0
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", bad, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"field":"kuota_per_ip"`) {
+		t.Fatalf("kuota 0 = %d %s", resp.StatusCode, body)
+	}
+
+	// Field kurang → 400.
+	incomplete := valid()
+	delete(incomplete, "budget_harian")
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", incomplete, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"field":"budget_harian"`) {
+		t.Fatalf("field kurang = %d %s", resp.StatusCode, body)
+	}
+
+	// Pastikan nilai lama (dari harness: 30, 7, ...) masih utuh.
+	resp, body = owner.do(http.MethodGet, "/api/v1/settings", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"durasi_maksimal_key":30`) {
+		t.Fatalf("nilai lama berubah setelah ditolak: %s", body)
+	}
+
+	// Simpan nilai sah → 200 & tersimpan.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", valid(), owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"durasi_maksimal_key":21`) || !strings.Contains(body, `"kuota_per_ip":90`) {
+		t.Fatalf("PUT settings sah = %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestAPIStatsAndEvents: /api/v1/stats mengembalikan KPI+7 hari+top IP, dan
+// /api/v1/events mengembalikan label manusia (bukan kode mentah).
+func TestAPIStatsAndEvents(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Buat satu key supaya ada event "create" → label "Key dibuat".
+	resp, _ := owner.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Stat Key"}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat key = %d", resp.StatusCode)
+	}
+
+	resp, body := owner.do(http.MethodGet, "/api/v1/stats", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET stats = %d %s", resp.StatusCode, body)
+	}
+	var stats struct {
+		Keys struct {
+			Total  int64 `json:"total"`
+			Active int64 `json:"active"`
+		} `json:"keys"`
+		Series []map[string]any `json:"series"`
+		TopIPs []map[string]any `json:"top_ips"`
+		Uptime string           `json:"uptime"`
+	}
+	if err := json.Unmarshal([]byte(body), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.Keys.Total != 1 || stats.Keys.Active != 1 {
+		t.Fatalf("keys stats = %+v, mau 1/1", stats.Keys)
+	}
+	if len(stats.Series) != 7 {
+		t.Fatalf("len(series) = %d, mau 7", len(stats.Series))
+	}
+	if stats.TopIPs == nil || stats.Uptime == "" {
+		t.Fatalf("top_ips/uptime kosong: %s", body)
+	}
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/events?limit=5", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET events = %d %s", resp.StatusCode, body)
+	}
+	var evResp struct {
+		Events []struct {
+			Kind  string `json:"kind"`
+			Actor string `json:"actor"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(body), &evResp); err != nil {
+		t.Fatalf("decode events: %v", err)
+	}
+	if len(evResp.Events) == 0 {
+		t.Fatal("events kosong, mau minimal 1")
+	}
+	if evResp.Events[0].Kind != "Key dibuat" {
+		t.Fatalf("kind event terbaru = %q, mau label manusia 'Key dibuat'", evResp.Events[0].Kind)
+	}
+	if evResp.Events[0].Actor != testOwnerUsername {
+		t.Fatalf("actor = %q, mau %q", evResp.Events[0].Actor, testOwnerUsername)
+	}
+}
+
+// ---- helper fixture Fase 4 (storage + job indeks) -------------------------
+
+type apiMemReader struct{ *bytes.Reader }
+
+func (apiMemReader) Close() error { return nil }
+
+// apiFakeBucket menyimpan byte objek sungguhan di memori agar library.IndexObject
+// benar-benar mem-parse tag FLAC dan memasukkan track ke SQLite.
+type apiFakeBucket struct {
+	page    storage.ListPage
+	objects map[string][]byte
+	// gate opsional: bila non-nil, Open menunggu hingga channel ditutup.
+	gate chan struct{}
+	// entered opsional: dikirim saat Open pertama kali dipanggil.
+	entered chan struct{}
+}
+
+func (f *apiFakeBucket) Presign(context.Context, string, time.Duration) (string, bool, error) {
+	return "https://bucket.example/dl?sig=test", true, nil
+}
+func (f *apiFakeBucket) Head(_ context.Context, key string) (int64, error) {
+	b, ok := f.objects[key]
+	if !ok {
+		return 0, storage.ErrNotExist
+	}
+	return int64(len(b)), nil
+}
+func (f *apiFakeBucket) Open(_ context.Context, key string, _ int64) (io.ReadSeekCloser, error) {
+	if f.entered != nil {
+		select {
+		case f.entered <- struct{}{}:
+		default:
+		}
+	}
+	if f.gate != nil {
+		<-f.gate
+	}
+	b, ok := f.objects[key]
+	if !ok {
+		return nil, storage.ErrNotExist
+	}
+	return apiMemReader{bytes.NewReader(b)}, nil
+}
+func (f *apiFakeBucket) Put(context.Context, string, io.Reader, int64, string, string) error {
+	return storage.ErrReadOnly
+}
+func (f *apiFakeBucket) List(context.Context, string, string, string, int) (storage.ListPage, error) {
+	return f.page, nil
+}
+
+// makeMinimalFLAC menyusun berkas FLAC sah minimal dengan tag TITLE + ARTIST.
+func makeMinimalFLAC(t *testing.T, title, artist, tail string) []byte {
+	t.Helper()
+	si := make([]byte, 34)
+	packed := uint64(44100)<<44 | uint64(1)<<41 | uint64(15)<<36 | uint64(44100*180)
+	binary.BigEndian.PutUint64(si[10:18], packed)
+
+	vendor := "banksal-test"
+	comments := [][2]string{{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", "Album Uji"}}
+	vb := make([]byte, 0, 64)
+	vb = binary.LittleEndian.AppendUint32(vb, uint32(len(vendor)))
+	vb = append(vb, vendor...)
+	vb = binary.LittleEndian.AppendUint32(vb, uint32(len(comments)))
+	for _, c := range comments {
+		entry := c[0] + "=" + c[1]
+		vb = binary.LittleEndian.AppendUint32(vb, uint32(len(entry)))
+		vb = append(vb, entry...)
+	}
+
+	out := []byte("fLaC")
+	out = append(out, 0x00, 0x00, 0x00, byte(len(si)))
+	out = append(out, si...)
+	out = append(out, 0x84, byte(len(vb)>>16), byte(len(vb)>>8), byte(len(vb)))
+	out = append(out, vb...)
+	return append(out, []byte(tail)...)
+}
+
+// TestAPIStorageListAndAuth: endpoint storage owner-only, menampilkan objek
+// beserta filter status, dan melaporkan available=false bila tanpa R2.
+func TestAPIStorageListAndAuth(t *testing.T) {
+	// Tanpa R2 → available=false.
+	hNoR2 := newHarness(t)
+	hNoR2.newMember("bunda", "rahasia-bunda")
+	ownerNoR2 := newAPIClient(t, hNoR2)
+	ownerNoR2.login(testOwnerUsername, testAdminPassword)
+	memberNoR2 := newAPIClient(t, hNoR2)
+	memberNoR2.login("bunda", "rahasia-bunda")
+
+	resp, _ := memberNoR2.do(http.MethodGet, "/api/v1/storage", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member GET storage = %d, mau 403", resp.StatusCode)
+	}
+	resp, body := ownerNoR2.do(http.MethodGet, "/api/v1/storage", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"available":false`) {
+		t.Fatalf("tanpa R2 = %d %s", resp.StatusCode, body)
+	}
+
+	// Dengan R2: filter belum/sudah bekerja.
+	bucket := &apiFakeBucket{
+		page: storage.ListPage{
+			Prefixes: []string{"Tulus/"},
+			Objects: []storage.ObjectInfo{
+				{Key: "belum.flac", Size: 2048},
+				{Key: "sudah.flac", Size: 4096},
+			},
+		},
+	}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		Path: "sudah.flac", Title: "Sudah", Artist: "Artis", Codec: "flac", ContentHash: "h1",
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?status=belum", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET storage = %d %s", resp.StatusCode, body)
+	}
+	var got struct {
+		Available  bool `json:"available"`
+		CountSudah int  `json:"count_sudah"`
+		CountBelum int  `json:"count_belum"`
+		Objects    []struct {
+			Key       string `json:"key"`
+			SizeBytes int64  `json:"size_bytes"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode storage: %v", err)
+	}
+	if !got.Available || got.CountSudah != 1 || got.CountBelum != 1 || len(got.Objects) != 1 || got.Objects[0].Key != "belum.flac" || got.Objects[0].SizeBytes != 2048 {
+		t.Fatalf("hasil storage tidak cocok: %+v", got)
+	}
+}
+
+// TestAPIStorageIndexJobPartialAndRetention: job 3 objek (2 berhasil, 1 gagal)
+// berakhir dengan status "partial", kedua track sukses masuk katalog SQLite,
+// dan job kedaluwarsa setelah 30 menit.
+func TestAPIStorageIndexJobPartialAndRetention(t *testing.T) {
+	f1 := makeMinimalFLAC(t, "Lagu Pertama", "Tulus", "audio-bytes-1")
+	f2 := makeMinimalFLAC(t, "Lagu Kedua", "Tulus", "audio-bytes-2")
+	bucket := &apiFakeBucket{
+		page: storage.ListPage{
+			Objects: []storage.ObjectInfo{
+				{Key: "Tulus/01.flac", Size: int64(len(f1))},
+				{Key: "Tulus/rusak.flac", Size: 12},
+				{Key: "Tulus/02.flac", Size: int64(len(f2))},
+			},
+		},
+		objects: map[string][]byte{
+			"Tulus/01.flac":    f1,
+			"Tulus/rusak.flac": []byte("bukan-flac!!"),
+			"Tulus/02.flac":    f2,
+		},
+	}
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Tanpa CSRF → 403.
+	resp, _ := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"Tulus/01.flac"},
+	}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("index tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+
+	// Mulai job 3 objek → 202 Accepted.
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys":   []string{"Tulus/01.flac", "Tulus/rusak.flac", "Tulus/02.flac"},
+		"prefix": "Tulus/",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST storage/index = %d %s", resp.StatusCode, body)
+	}
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &started); err != nil || started.JobID == "" {
+		t.Fatalf("job_id tidak valid: %s", body)
+	}
+
+	// Poll sampai selesai.
+	type jobSnap struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+		Total  int    `json:"total"`
+		Done   int    `json:"done"`
+		OK     int    `json:"ok"`
+		Failed int    `json:"failed"`
+		Items  []struct {
+			Key     string `json:"key"`
+			Status  string `json:"status"`
+			TrackID string `json:"track_id"`
+			Error   string `json:"error"`
+		} `json:"items"`
+	}
+	var final jobSnap
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, body = owner.do(http.MethodGet, "/api/v1/storage/jobs/"+started.JobID, nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET job = %d %s", resp.StatusCode, body)
+		}
+		if err := json.Unmarshal([]byte(body), &final); err != nil {
+			t.Fatalf("decode job: %v", err)
+		}
+		if final.Status != "running" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if final.Status != "partial" {
+		t.Fatalf("status akhir = %q, mau 'partial' (snap: %+v)", final.Status, final)
+	}
+	if final.Total != 3 || final.Done != 3 || final.OK != 2 || final.Failed != 1 {
+		t.Fatalf("hitungan job salah: %+v", final)
+	}
+	if final.Items[0].Status != "ok" || final.Items[0].TrackID == "" ||
+		final.Items[1].Status != "failed" || final.Items[1].Error == "" ||
+		final.Items[2].Status != "ok" || final.Items[2].TrackID == "" {
+		t.Fatalf("status item tidak cocok: %+v", final.Items)
+	}
+
+	// Kedua track sukses benar-benar masuk katalog SQLite.
+	hits, err := store.SearchTracks(h.db, "tulus", 10)
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("SearchTracks = %d (err=%v), mau 2 track berhasil", len(hits), err)
+	}
+
+	// Retensi 30 menit: setelah 31 menit, job dibersihkan dan dijawab 404.
+	h.clock.Advance(31 * time.Minute)
+	resp, _ = owner.do(http.MethodGet, "/api/v1/storage/jobs/"+started.JobID, nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("job setelah 31 menit = %d, mau 404", resp.StatusCode)
+	}
+}
+
+// TestAPIStorageIndexOneActiveJobPerSession: satu sesi tidak boleh menjalankan
+// dua job indeks secara bersamaan (409 Conflict).
+func TestAPIStorageIndexOneActiveJobPerSession(t *testing.T) {
+	f1 := makeMinimalFLAC(t, "Lagu Gate", "Artis", "gate-bytes")
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	bucket := &apiFakeBucket{
+		objects: map[string][]byte{"gate.flac": f1},
+		gate:    gate,
+		entered: entered,
+	}
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"gate.flac"},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("job pertama = %d %s", resp.StatusCode, body)
+	}
+	var first struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &first)
+
+	// Tunggu worker benar-benar masuk Open (status running).
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("worker tidak mulai tepat waktu")
+	}
+
+	// Sesi yang sama memulai job kedua → 409 Conflict dengan job_id yang sedang berjalan.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"gate.flac"},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(body, first.JobID) {
+		close(gate)
+		t.Fatalf("job kedua saat aktif = %d %s, mau 409 + job_id", resp.StatusCode, body)
+	}
+
+	// Buka gate dan tunggu job pertama selesai agar cleanup DB tidak balapan.
+	close(gate)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, b := owner.do(http.MethodGet, "/api/v1/storage/jobs/"+first.JobID, nil, nil)
+		if strings.Contains(b, `"status":"done"`) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("job pertama tidak kunjung selesai setelah gate dibuka")
+}

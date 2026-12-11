@@ -1,0 +1,114 @@
+<script lang="ts">
+  import ToastHost from './components/ToastHost.svelte';
+  import Alert from './components/Alert.svelte';
+  import AppShell from './components/AppShell.svelte';
+  import LoginPage from './pages/LoginPage.svelte';
+  import SayaPage from './pages/SayaPage.svelte';
+  import SayaKeysPage from './pages/SayaKeysPage.svelte';
+  import AdminDashboardPage from './pages/AdminDashboardPage.svelte';
+  import AdminKeysPage from './pages/AdminKeysPage.svelte';
+  import AdminUsersPage from './pages/AdminUsersPage.svelte';
+  import AdminSettingsPage from './pages/AdminSettingsPage.svelte';
+  import AdminStoragePage from './pages/AdminStoragePage.svelte';
+  import {
+    session,
+    loadSession,
+    initSessionApi,
+    isOwner,
+    dashboardPath,
+  } from './lib/session.svelte';
+  import { router, startRouter, navigate } from './lib/router.svelte';
+  import { showToast } from './lib/toast.svelte';
+
+  const PAGE_TITLES: Record<string, string> = {
+    '/': 'Masuk · BANKSAL',
+    '/masuk': 'Masuk · BANKSAL',
+    '/saya': 'Ringkasan Saya · BANKSAL',
+    '/saya/key': 'API Key Saya · BANKSAL',
+    '/admin': 'Ringkasan Admin · BANKSAL',
+    '/admin/key': 'API Key · BANKSAL',
+    '/admin/pengguna': 'Pengguna · BANKSAL',
+    '/admin/pengaturan': 'Pengaturan · BANKSAL',
+    '/admin/storage': 'Penyimpanan · BANKSAL',
+  };
+
+  $effect(() => {
+    startRouter();
+    initSessionApi(() => {
+      showToast('Sesi berakhir. Masuk lagi untuk melanjutkan.', 'warning');
+      navigate('/masuk', { replace: true });
+    });
+    void loadSession();
+  });
+
+  // Sinkronkan judul dokumen & redirect guard sesi/peran.
+  $effect(() => {
+    const path = router.pathname;
+    document.title = PAGE_TITLES[path] ?? 'BANKSAL';
+
+    if (session.loading) return;
+
+    if (!session.authenticated) {
+      if (path !== '/masuk' && path !== '/') {
+        navigate('/masuk', { replace: true });
+      }
+      return;
+    }
+
+    if (path === '/' || path === '/masuk') {
+      navigate(dashboardPath(), { replace: true });
+    }
+  });
+
+  let path = $derived(router.pathname);
+  let adminRoute = $derived(path === '/admin' || path.startsWith('/admin/'));
+</script>
+
+{#if session.loading}
+  <main class="auth" id="main">
+    <div class="loading-shell">Memeriksa sesi...</div>
+  </main>
+{:else if !session.authenticated || path === '/' || path === '/masuk'}
+  <LoginPage />
+{:else if adminRoute && !isOwner()}
+  <AppShell nav="saya" active="saya">
+    <div class="page-head">
+      <div class="page-head__text">
+        <h1 class="t-display-lg">Akses ditolak</h1>
+        <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
+      </div>
+      <button type="button" class="btn btn--secondary" onclick={() => navigate('/saya')}>
+        Kembali ke panel
+      </button>
+    </div>
+    <Alert kind="error" text="Halaman ini hanya untuk operator." />
+  </AppShell>
+{:else if path === '/saya'}
+  <SayaPage />
+{:else if path === '/saya/key'}
+  <SayaKeysPage />
+{:else if path === '/admin'}
+  <AdminDashboardPage />
+{:else if path === '/admin/key'}
+  <AdminKeysPage />
+{:else if path === '/admin/pengguna'}
+  <AdminUsersPage />
+{:else if path === '/admin/pengaturan'}
+  <AdminSettingsPage />
+{:else if path === '/admin/storage'}
+  <AdminStoragePage />
+{:else}
+  <AppShell nav={isOwner() ? 'admin' : 'saya'} active={isOwner() ? 'ringkasan' : 'saya'}>
+    <div class="page-head">
+      <div class="page-head__text">
+        <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
+        <p class="t-body-lg muted">Alamat ini bukan bagian dari konsol.</p>
+      </div>
+      <button type="button" class="btn btn--secondary" onclick={() => navigate(dashboardPath())}>
+        Kembali ke panel
+      </button>
+    </div>
+  </AppShell>
+{/if}
+
+<ToastHost />

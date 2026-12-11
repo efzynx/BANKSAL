@@ -1,0 +1,57 @@
+// Router SPA tipis berbasis History API tanpa dependensi tambahan.
+
+export interface RouteState {
+  pathname: string;
+  search: string;
+}
+
+export const router: RouteState = $state({
+  pathname: typeof window !== 'undefined' ? window.location.pathname : '/',
+  search: typeof window !== 'undefined' ? window.location.search : '',
+});
+
+let bound = false;
+
+export function syncRoute() {
+  if (typeof window === 'undefined') return;
+  router.pathname = window.location.pathname;
+  router.search = window.location.search;
+}
+
+export function startRouter() {
+  if (typeof window === 'undefined' || bound) return;
+  bound = true;
+  syncRoute();
+  window.addEventListener('popstate', syncRoute);
+}
+
+export function navigate(to: string, opts?: { replace?: boolean }) {
+  if (typeof window === 'undefined') return;
+  const url = new URL(to, window.location.origin);
+  const full = url.pathname + url.search + url.hash;
+  if (opts?.replace) {
+    window.history.replaceState(null, '', full);
+  } else {
+    window.history.pushState(null, '', full);
+  }
+  router.pathname = url.pathname;
+  router.search = url.search;
+  if (!url.hash) {
+    window.scrollTo?.({ top: 0 });
+  }
+}
+
+export function linkClick(event: MouseEvent, to: string) {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return;
+  }
+  event.preventDefault();
+  navigate(to);
+}

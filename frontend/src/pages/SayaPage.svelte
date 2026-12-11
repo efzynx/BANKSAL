@@ -1,0 +1,194 @@
+<script lang="ts">
+  import AppShell from '../components/AppShell.svelte';
+  import Subnav from '../components/Subnav.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Badge from '../components/Badge.svelte';
+  import Alert from '../components/Alert.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import { api, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
+  import { session } from '../lib/session.svelte';
+  import { linkClick, navigate } from '../lib/router.svelte';
+  import { rp, gb } from '../lib/format';
+
+  let loading = $state(true);
+  let errorMsg = $state('');
+  let keys = $state<ApiKey[]>([]);
+  let usage = $state<ApiUserUsage>({
+    tracks_today: 0,
+    bytes_today: 0,
+    key_count: 0,
+    active_count: 0,
+  });
+
+  async function load() {
+    loading = true;
+    errorMsg = '';
+    try {
+      const data = await api.listKeys({ scope: 'mine' });
+      keys = data.keys;
+      usage = data.usage ?? {
+        tracks_today: 0,
+        bytes_today: 0,
+        key_count: data.keys.length,
+        active_count: data.keys.filter((k) => k.status === 'aktif').length,
+      };
+    } catch (err) {
+      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat ringkasan akun.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void load();
+  });
+</script>
+
+<AppShell nav="saya" active="saya">
+  <div class="page-head">
+    <div class="page-head__text">
+      <h1 class="t-display-lg">Halo, {session.user?.display || session.user?.username}</h1>
+      <p class="t-body-lg muted">
+        Key dan pemakaian hari ini untuk akun
+        <span class="cell-key">{session.user?.username}</span>.
+      </p>
+    </div>
+    <a
+      class="btn btn--primary"
+      href="/saya/key"
+      onclick={(e) => linkClick(e, '/saya/key')}
+    >
+      <Icon name="add" size={15} />
+      <span>Buat key</span>
+    </a>
+  </div>
+
+  <Subnav kind="member" active="saya" />
+
+  {#if errorMsg}
+    <Alert kind="error" text={errorMsg} />
+  {/if}
+
+  {#if loading}
+    <div class="loading-shell">Memuat ringkasan akun...</div>
+  {:else}
+    <div class="kpi-row">
+      <div class="kpi">
+        <div class="kpi__head">
+          <span class="kpi__label">Key aktif</span>
+          <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="vpn_key" size={16} /></span>
+        </div>
+        <span class="kpi__value">{rp(usage.active_count)}</span>
+      </div>
+      <div class="kpi">
+        <div class="kpi__head">
+          <span class="kpi__label">Total key</span>
+          <span class="icon-tile icon-tile--sm"><Icon name="key" size={16} /></span>
+        </div>
+        <span class="kpi__value">{rp(usage.key_count)}</span>
+      </div>
+      <div class="kpi">
+        <div class="kpi__head">
+          <span class="kpi__label">Track hari ini</span>
+          <span class="icon-tile icon-tile--sm"><Icon name="graphic_eq" size={16} /></span>
+        </div>
+        <span class="kpi__value">{rp(usage.tracks_today)}</span>
+      </div>
+      <div class="kpi">
+        <div class="kpi__head">
+          <span class="kpi__label">Data hari ini</span>
+          <span class="icon-tile icon-tile--sm"><Icon name="bar_chart" size={16} /></span>
+        </div>
+        <span class="kpi__value">{gb(usage.bytes_today)} GB</span>
+      </div>
+    </div>
+
+    <section class="card" class:card--flush={keys.length > 0} aria-labelledby="saya-key-title">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg" id="saya-key-title">Key saya</h2>
+          <p class="t-body-md muted">
+            {rp(usage.active_count)} aktif dari {rp(usage.key_count)} key · pemakaian dihitung per akun, reset 00.00 WIB.
+          </p>
+        </div>
+        <a
+          class="btn btn--secondary btn--sm"
+          href="/saya/key"
+          onclick={(e) => linkClick(e, '/saya/key')}
+        >
+          Kelola
+        </a>
+      </div>
+
+      {#if keys.length > 0}
+        <table class="keys-table">
+          <caption>Key milik {session.user?.display}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Nama Addon</th>
+              <th scope="col">Key</th>
+              <th scope="col">Status</th>
+              <th scope="col">Kedaluwarsa</th>
+              <th scope="col">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each keys as k (k.id)}
+              <tr>
+                <td><span class="cell-name">{k.name}</span></td>
+                <td><span class="cell-key">{k.masked}</span></td>
+                <td><Badge label={k.status_label} tone={k.tone} /></td>
+                <td><span class="t-body-md">{k.expires_label}</span></td>
+                <td>
+                  <a
+                    class="t-label-sm accent-ink"
+                    href="/saya/key"
+                    onclick={(e) => linkClick(e, '/saya/key')}
+                  >
+                    Kelola
+                  </a>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+
+        <ul class="keys-cards">
+          {#each keys as k (k.id)}
+            <li class="key-card">
+              <div class="key-card__head">
+                <span class="key-card__name">{k.name}</span>
+                <Badge label={k.status_label} tone={k.tone} small />
+              </div>
+              <span class="key-card__key">{k.masked}</span>
+              <div class="key-card__foot">
+                <span class="key-card__meta">
+                  <span class="t-label-sm muted">Berlaku sampai {k.expires_label}</span>
+                  <span class="t-label-sm muted">{k.quota_text}</span>
+                </span>
+                <span class="key-card__actions">
+                  <a
+                    class="btn btn--secondary btn--sm"
+                    href="/saya/key"
+                    onclick={(e) => linkClick(e, '/saya/key')}
+                  >
+                    Kelola
+                  </a>
+                </span>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <EmptyState
+          icon="inbox"
+          title="Belum ada key"
+          text="Buat key pertama untuk memasang addon di BitChord. Kode key tampil sekali saat dibuat."
+          actionLabel="Buat key"
+          actionIcon="add"
+          onAction={() => navigate('/saya/key')}
+        />
+      {/if}
+    </section>
+  {/if}
+</AppShell>
