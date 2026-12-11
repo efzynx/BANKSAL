@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import AdminStoragePage from './AdminStoragePage.svelte';
 import { session } from '../lib/session.svelte';
 import { resetStorageJobStore, storageJob } from '../lib/storageJob.svelte';
+import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
 
 describe('AdminStoragePage', () => {
   const fetchMock = vi.fn();
@@ -12,6 +13,7 @@ describe('AdminStoragePage', () => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     resetStorageJobStore();
+    resetStorageUploadStore();
     session.authenticated = true;
     session.csrf = 'csrf-ok';
     session.user = { id: 1, username: 'owner', display: 'Owner', role: 'owner' };
@@ -326,5 +328,139 @@ describe('AdminStoragePage', () => {
     expect(listCalls).toBe(2);
     expect(screen.getByRole('button', { name: /Indeks terpilih \(1\)/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sudah terindeks/i })).toHaveClass('btn--primary');
+  });
+
+  it('mengunggah audio lewat web (chunked + auto-organize) dan menampilkan deteksi Artis & Album', async () => {
+    const user = userEvent.setup();
+    let uploaded = false;
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ job: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/storage/uploads' && method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              upload_id: 'up-1',
+              chunk_size: 16777216,
+              max_size: 536870912,
+              auto_organize: true,
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.startsWith('/api/v1/storage/uploads/up-1?offset=0') && method === 'PUT') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ upload_id: 'up-1', received: 12, total_size: 12 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/storage/uploads/up-1/complete' && method === 'POST') {
+        uploaded = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              key: 'Ariana Grande/eternal sunshine/bye.flac',
+              outcome: 'baru',
+              track: {
+                id: 'trk-bye',
+                title: 'bye',
+                artist: 'Ariana Grande',
+                album: 'eternal sunshine',
+                cover_hash: 'a'.repeat(64),
+                codec: 'flac',
+                sample_rate: 48000,
+                bit_depth: 24,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            available: true,
+            bucket: 'bank-musik',
+            prefix: '',
+            status: '',
+            next: '',
+            truncated: false,
+            count_sudah: uploaded ? 1 : 0,
+            count_belum: 1,
+            segments: [],
+            folders: [],
+            objects: [
+              ...(uploaded
+                ? [
+                    {
+                      key: 'Ariana Grande/eternal sunshine/bye.flac',
+                      name: 'bye.flac',
+                      size: '21.8 MB',
+                      size_bytes: 22858956,
+                      modified: '11 Des 2026, 13:30',
+                      download_url: '',
+                      track_id: 'trk-bye',
+                      title: 'bye',
+                      artist: 'Ariana Grande',
+                      album: 'eternal sunshine',
+                      meta_source: 'tag',
+                      cover_hash: 'a'.repeat(64),
+                      codec: 'flac',
+                      sample_rate: 48000,
+                      bit_depth: 24,
+                    },
+                  ]
+                : []),
+              {
+                key: 'Tulus - Monokrom.flac',
+                name: 'Tulus - Monokrom.flac',
+                size: '18.0 MB',
+                size_bytes: 18874368,
+                modified: '11 Des 2026, 13:00',
+                download_url: '',
+                track_id: '',
+                title: 'Monokrom',
+                artist: 'Tulus',
+                album: '',
+                meta_source: 'inferred',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    render(AdminStoragePage);
+    // Berkas belum terindeks tetap menampilkan deteksi Artis otomatis.
+    expect(await screen.findAllByText('Monokrom')).toHaveLength(2);
+    expect(screen.getByText('Tulus')).toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText('Pilih berkas audio untuk diunggah') as HTMLInputElement;
+    const flac = new File([new Uint8Array(12)], 'bye.flac', { type: 'audio/flac' });
+    await user.upload(fileInput, flac);
+
+    expect(await screen.findByText('Antrean unggah & indeks otomatis')).toBeInTheDocument();
+    expect((await screen.findAllByText('Ariana Grande')).length).toBeGreaterThanOrEqual(1);
+    expect(uploaded).toBe(true);
+    expect(screen.getByText('eternal sunshine')).toBeInTheDocument();
+
+    // Filter cepat berdasarkan artis.
+    const search = screen.getByLabelText('Filter judul, artis, atau album');
+    await user.type(search, 'ariana');
+    expect(screen.queryByText('Monokrom')).not.toBeInTheDocument();
+    expect(screen.getAllByText('bye').length).toBeGreaterThanOrEqual(1);
   });
 });

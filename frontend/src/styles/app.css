@@ -2742,6 +2742,164 @@ dialog::backdrop {
   vertical-align: middle;
 }
 
+/* Drag & drop upload zone */
+.upload-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.upload-drop {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 22px;
+  border: 1.5px dashed var(--border-solid);
+  border-radius: var(--radius-panel);
+  background: var(--lowest-60);
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
+}
+
+.upload-drop--drag {
+  border-color: var(--accent);
+  background: var(--accent-15);
+}
+
+.upload-drop__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.upload-opts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.upload-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.job-item__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Storage toolbar & search */
+.storage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.storage-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 36px;
+  min-width: 240px;
+  border: 1px solid var(--border-solid);
+  border-radius: var(--radius-control);
+  background: #12141ccc;
+  color: var(--soft);
+}
+
+.storage-search:focus-within {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.storage-search__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+
+.storage-search__input::placeholder {
+  color: var(--soft);
+}
+
+/* Storage track cover + detected Artist & Album */
+.storage-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.storage-cover {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--lowest-80);
+  border: 1px solid var(--border-soft);
+}
+
+.storage-cover--sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+
+.storage-cover--empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--soft);
+}
+
+.storage-track__text,
+.storage-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.storage-track__file,
+.storage-meta__album {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.storage-meta__artist {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+@media (max-width: 639px) {
+  .upload-drop {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .storage-search {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
 .event-row {
   display: flex;
   align-items: center;

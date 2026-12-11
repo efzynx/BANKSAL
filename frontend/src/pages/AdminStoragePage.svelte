@@ -8,9 +8,11 @@
   import EmptyState from '../components/EmptyState.svelte';
   import {
     api,
+    apiAssetUrl,
     ApiError,
     type ApiIndexJob,
     type ApiIndexJobItem,
+    type ApiStorageObject,
     type ApiStorageResponse,
   } from '../lib/api';
   import {
@@ -21,6 +23,15 @@
     dismissStorageJob,
     onStorageJobFinished,
   } from '../lib/storageJob.svelte';
+  import {
+    storageUpload,
+    storageUploadProgress,
+    enqueueStorageUploads,
+    cancelStorageUploadQueue,
+    dismissStorageUpload,
+    onStorageUploadFinished,
+    type StorageUploadItem,
+  } from '../lib/storageUpload.svelte';
   import { pct } from '../lib/format';
 
   let loading = $state(true);
@@ -31,8 +42,25 @@
   let data = $state<ApiStorageResponse | null>(null);
 
   let selected = $state<string[]>([]);
+  let searchQuery = $state('');
+  let autoOrganize = $state(true);
+  let dragOver = $state(false);
+  let fileInputEl = $state<HTMLInputElement | null>(null);
 
-  let allObjectKeys = $derived((data?.objects ?? []).map((o) => o.key));
+  let filteredObjects = $derived.by(() => {
+    const list = data?.objects ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (o) =>
+        o.name.toLowerCase().includes(q) ||
+        (o.title ?? '').toLowerCase().includes(q) ||
+        (o.artist ?? '').toLowerCase().includes(q) ||
+        (o.album ?? '').toLowerCase().includes(q),
+    );
+  });
+
+  let allObjectKeys = $derived(filteredObjects.map((o) => o.key));
   let allChecked = $derived(
     allObjectKeys.length > 0 && allObjectKeys.every((k) => selected.includes(k)),
   );
@@ -48,8 +76,26 @@
       : 0,
   );
 
+  let uploadItems = $derived(storageUpload.items);
+  let uploadRunning = $derived(storageUpload.running);
+  let uploadCanceling = $derived(storageUpload.canceling);
+  let uploadProg = $derived(storageUploadProgress());
+
   function formatMB(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+  }
+
+  function qualityLabel(o: ApiStorageObject): string {
+    if (!o.codec) return '';
+    const bits = o.bit_depth && o.bit_depth > 0 ? `${o.bit_depth}-bit` : '';
+    const rate = o.sample_rate && o.sample_rate > 0 ? `${(o.sample_rate / 1000).toFixed(o.sample_rate % 1000 === 0 ? 0 : 1)}kHz` : '';
+    const spec = [bits, rate].filter(Boolean).join('/');
+    return spec ? `${o.codec.toUpperCase()} · ${spec}` : o.codec.toUpperCase();
+  }
+
+  function coverSrc(hash?: string): string {
+    if (!hash) return '';
+    return apiAssetUrl(`/api/v1/covers/${hash}`);
   }
 
   async function load(
@@ -88,9 +134,16 @@
   onMount(() => {
     void load('', '', '');
     void resumeStorageJob();
-    return onStorageJobFinished(() => {
+    const unsubJob = onStorageJobFinished(() => {
       void load(prefix, statusFilter, afterToken, { preserveSelection: true });
     });
+    const unsubUpload = onStorageUploadFinished(() => {
+      void load(prefix, statusFilter, afterToken, { preserveSelection: true });
+    });
+    return () => {
+      unsubJob();
+      unsubUpload();
+    };
   });
 
   function toggleAll(checked: boolean) {
@@ -103,6 +156,35 @@
     } else {
       selected = selected.filter((k) => k !== key);
     }
+  }
+
+  function handleFilesSelected(list: FileList | File[] | null) {
+    if (!list || list.length === 0) return;
+    enqueueStorageUploads(Array.from(list), { prefix, autoOrganize });
+  }
+
+  function handleFileInputChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    handleFilesSelected(input.files);
+    input.value = '';
+  }
+
+  function handleDragOver(e: DragEvent) {
+    e.preventDefault();
+    if (!dragOver) dragOver = true;
+  }
+
+  function handleDragLeave(e: DragEvent) {
+    const current = e.currentTarget as HTMLElement;
+    const related = e.relatedTarget as Node | null;
+    if (related && current.contains(related)) return;
+    dragOver = false;
+  }
+
+  function handleDrop(e: DragEvent) {
+    e.preventDefault();
+    dragOver = false;
+    handleFilesSelected(e.dataTransfer?.files ?? null);
   }
 
   function itemBadge(item: ApiIndexJobItem): {
@@ -126,6 +208,26 @@
     }
   }
 
+  function uploadItemBadge(item: StorageUploadItem): {
+    label: string;
+    tone: 'success' | 'warning' | 'error' | 'neutral';
+  } {
+    switch (item.status) {
+      case 'ok':
+        return { label: 'Terindeks', tone: 'success' };
+      case 'failed':
+        return { label: 'Gagal', tone: 'error' };
+      case 'canceled':
+        return { label: 'Dibatalkan', tone: 'neutral' };
+      case 'indexing':
+        return { label: 'Menyimpan & indeks', tone: 'warning' };
+      case 'uploading':
+        return { label: `Mengunggah · ${item.percent}%`, tone: 'warning' };
+      default:
+        return { label: 'Antre', tone: 'neutral' };
+    }
+  }
+
   function jobBadge(status: ApiIndexJob['status']): {
     label: string;
     tone: 'success' | 'warning' | 'error' | 'neutral';
@@ -143,6 +245,17 @@
         return { label: 'Berjalan', tone: 'warning' };
     }
   }
+
+  function uploadOverallBadge(): {
+    label: string;
+    tone: 'success' | 'warning' | 'error' | 'neutral';
+  } {
+    if (uploadRunning) return { label: 'Mengunggah', tone: 'warning' };
+    if (uploadProg.canceled > 0) return { label: 'Dibatalkan', tone: 'neutral' };
+    if (uploadProg.failed > 0 && uploadProg.ok > 0) return { label: 'Sebagian gagal', tone: 'warning' };
+    if (uploadProg.failed > 0) return { label: 'Gagal', tone: 'error' };
+    return { label: 'Selesai', tone: 'success' };
+  }
 </script>
 
 <AppShell nav="admin" active="storage">
@@ -150,7 +263,7 @@
     <div class="page-head__text">
       <h1 class="t-display-lg">Penyimpanan</h1>
       <p class="t-body-lg muted">
-        Isi bucket R2. Yang tampil adalah path relatif terhadap prefix, sama dengan kunci objek di katalog.
+        Unggah audio langsung ke R2 beserta indeks katalog &amp; sampul otomatis, atau kelola berkas yang sudah ada.
       </p>
     </div>
     {#if data?.available}
@@ -165,6 +278,159 @@
   {/if}
   {#if storageJob.error}
     <Alert kind="error" text={storageJob.error} />
+  {/if}
+
+  {#if data?.available}
+    <section class="card card--roomy upload-card" aria-labelledby="upload-drop-title">
+      <div
+        class="upload-drop"
+        class:upload-drop--drag={dragOver}
+        role="region"
+        aria-label="Area tarik dan lepas berkas audio"
+        ondragover={handleDragOver}
+        ondragleave={handleDragLeave}
+        ondrop={handleDrop}
+      >
+        <input
+          bind:this={fileInputEl}
+          type="file"
+          class="sr-only"
+          multiple
+          accept=".flac,.m4a,.alac,audio/flac,audio/mp4"
+          aria-label="Pilih berkas audio untuk diunggah"
+          onchange={handleFileInputChange}
+        />
+        <span class="icon-tile">
+          <Icon name="upload" size={20} />
+        </span>
+        <div class="upload-drop__text">
+          <h2 class="t-title-md" id="upload-drop-title">
+            {dragOver ? 'Lepaskan berkas untuk langsung unggah & indeks' : 'Tarik & lepas file audio ke sini'}
+          </h2>
+          <p class="t-body-md muted">
+            Mendukung <strong>.flac</strong>, <strong>.m4a</strong>, dan <strong>.alac</strong> (hingga 512 MB/berkas, unggah bertahap otomatis). Tag judul, artis, album, ISRC, dan cover langsung masuk katalog.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn--primary btn--sm"
+          onclick={() => fileInputEl?.click()}
+        >
+          <Icon name="upload" size={15} />
+          <span>Pilih berkas</span>
+        </button>
+      </div>
+
+      <div class="upload-opts">
+        <label class="upload-opt">
+          <input
+            type="checkbox"
+            class="storage-check"
+            bind:checked={autoOrganize}
+          />
+          <span class="t-body-md">Susun folder otomatis <strong>Artis / Album</strong> dari tag audio</span>
+        </label>
+        <span class="t-label-sm muted">
+          Tujuan: {prefix || 'Akar bucket'}{autoOrganize ? ' / <Artis> / <Album>' : ''}
+        </span>
+      </div>
+    </section>
+  {/if}
+
+  {#if uploadItems.length > 0}
+    {@const ub = uploadOverallBadge()}
+    <section class="card card--roomy job-panel" aria-labelledby="upload-progress-title" aria-live="polite">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg" id="upload-progress-title">Antrean unggah &amp; indeks otomatis</h2>
+          <p class="t-body-md muted">
+            {uploadProg.done} dari {uploadProg.total} berkas selesai · {uploadProg.ok} berhasil · {uploadProg.failed} gagal{#if uploadProg.canceled > 0} · {uploadProg.canceled} dibatalkan{/if}.
+            {#if uploadRunning}Tetap berjalan walau kamu pindah halaman.{/if}
+          </p>
+        </div>
+        <div class="job-panel__stats">
+          <Badge label={ub.label} tone={ub.tone} />
+          {#if uploadRunning}
+            <button
+              type="button"
+              class="btn btn--destructive btn--sm"
+              disabled={uploadCanceling}
+              onclick={cancelStorageUploadQueue}
+            >
+              <Icon name="close" size={14} />
+              <span>{uploadCanceling ? 'Membatalkan...' : 'Batalkan'}</span>
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn btn--secondary btn--sm"
+              onclick={dismissStorageUpload}
+            >
+              Tutup
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      <div class="job-progress-row">
+        <div
+          class="track track--thick"
+          role="progressbar"
+          aria-label="Progres unggah berkas"
+          aria-valuenow={uploadProg.percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <span
+            class="track__fill"
+            class:track__fill--success={!uploadRunning && uploadProg.failed === 0 && uploadProg.canceled === 0}
+            class:track__fill--warning={uploadRunning || (uploadProg.ok > 0 && uploadProg.failed > 0)}
+            class:track__fill--accent={!uploadRunning && uploadProg.ok === 0 && uploadProg.failed > 0}
+            class:track__fill--tertiary={!uploadRunning && uploadProg.canceled > 0}
+            style="width:{uploadProg.percent}%"
+          ></span>
+        </div>
+        <span class="job-progress-pct">{uploadProg.percent}%</span>
+      </div>
+
+      <ul class="job-items">
+        {#each uploadItems as item (item.id)}
+          {@const b = uploadItemBadge(item)}
+          <li class="job-item">
+            <div class="job-item__lead">
+              {#if item.coverHash}
+                <img
+                  class="storage-cover storage-cover--sm"
+                  src={coverSrc(item.coverHash)}
+                  alt=""
+                  loading="lazy"
+                />
+              {/if}
+              <div class="job-item__info">
+                <span class="job-item__key">{item.title || item.name}</span>
+                {#if item.error}
+                  <span class="job-item__err">{item.error}</span>
+                {:else if item.status === 'uploading'}
+                  <span class="t-label-sm muted">
+                    Mengunggah {formatMB(item.bytesDone)} / {formatMB(item.size)} ({item.percent}%)
+                  </span>
+                {:else if item.status === 'indexing'}
+                  <span class="t-label-sm muted">Mengirim ke R2, membaca tag &amp; ekstrak cover...</span>
+                {:else if item.status === 'ok'}
+                  <span class="t-label-sm muted">
+                    {[item.artist, item.album].filter(Boolean).join(' · ') || item.key}
+                    {#if item.key} · {item.key}{/if}
+                  </span>
+                {:else}
+                  <span class="t-label-sm muted">{formatMB(item.size)}</span>
+                {/if}
+              </div>
+            </div>
+            <Badge label={b.label} tone={b.tone} small />
+          </li>
+        {/each}
+      </ul>
+    </section>
   {/if}
 
   {#if activeJob}
@@ -279,35 +545,48 @@
       {/each}
     </nav>
 
-    <nav class="row gap-8" aria-label="Filter status katalog" style="flex-wrap:wrap">
-      <button
-        type="button"
-        class="btn btn--sm"
-        class:btn--primary={statusFilter === ''}
-        class:btn--secondary={statusFilter !== ''}
-        onclick={() => void load(prefix, '', '')}
-      >
-        Semua
-      </button>
-      <button
-        type="button"
-        class="btn btn--sm"
-        class:btn--primary={statusFilter === 'belum'}
-        class:btn--secondary={statusFilter !== 'belum'}
-        onclick={() => void load(prefix, 'belum', '')}
-      >
-        Belum terindeks ({data.count_belum})
-      </button>
-      <button
-        type="button"
-        class="btn btn--sm"
-        class:btn--primary={statusFilter === 'sudah'}
-        class:btn--secondary={statusFilter !== 'sudah'}
-        onclick={() => void load(prefix, 'sudah', '')}
-      >
-        Sudah terindeks ({data.count_sudah})
-      </button>
-    </nav>
+    <div class="storage-toolbar">
+      <nav class="row gap-8" aria-label="Filter status katalog" style="flex-wrap:wrap">
+        <button
+          type="button"
+          class="btn btn--sm"
+          class:btn--primary={statusFilter === ''}
+          class:btn--secondary={statusFilter !== ''}
+          onclick={() => void load(prefix, '', '')}
+        >
+          Semua
+        </button>
+        <button
+          type="button"
+          class="btn btn--sm"
+          class:btn--primary={statusFilter === 'belum'}
+          class:btn--secondary={statusFilter !== 'belum'}
+          onclick={() => void load(prefix, 'belum', '')}
+        >
+          Belum terindeks ({data.count_belum})
+        </button>
+        <button
+          type="button"
+          class="btn btn--sm"
+          class:btn--primary={statusFilter === 'sudah'}
+          class:btn--secondary={statusFilter !== 'sudah'}
+          onclick={() => void load(prefix, 'sudah', '')}
+        >
+          Sudah terindeks ({data.count_sudah})
+        </button>
+      </nav>
+
+      <div class="storage-search">
+        <Icon name="search" size={15} />
+        <input
+          type="search"
+          class="storage-search__input"
+          placeholder="Filter judul, artis, atau album..."
+          aria-label="Filter judul, artis, atau album"
+          bind:value={searchQuery}
+        />
+      </div>
+    </div>
 
     {#if data.truncated}
       <p class="t-label-sm muted">
@@ -320,13 +599,13 @@
         <div class="card__text">
           <h2 class="t-title-lg" id="storage-title">{data.prefix || 'Akar bucket'}</h2>
           <p class="t-body-md muted">
-            Folder adalah prefix S3, bukan direktori nyata. Indeks berjalan di latar belakang per berkas tanpa membekukan halaman.
+            Artis dan album otomatis terdeteksi dari tag audio (terindeks) atau struktur nama/folder (belum terindeks).
           </p>
         </div>
-        <span class="pill">{data.objects.length} objek</span>
+        <span class="pill">{filteredObjects.length} objek</span>
       </div>
 
-      {#if data.folders.length > 0 || data.objects.length > 0}
+      {#if data.folders.length > 0 || filteredObjects.length > 0}
         <table class="keys-table">
           <caption>Isi {data.prefix || 'bucket'}</caption>
           <thead>
@@ -341,9 +620,9 @@
                   onchange={(e) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
                 />
               </th>
-              <th scope="col">Nama</th>
+              <th scope="col">Berkas / Judul</th>
+              <th scope="col">Artis &amp; Album</th>
               <th scope="col">Ukuran</th>
-              <th scope="col">Diubah</th>
               <th scope="col">Katalog</th>
               <th scope="col">Aksi</th>
             </tr>
@@ -362,7 +641,7 @@
                     <span>{f.name}</span>
                   </button>
                 </td>
-                <td><span class="t-body-md muted">—</span></td>
+                <td><span class="t-body-md muted">Folder</span></td>
                 <td><span class="t-body-md muted">—</span></td>
                 <td><span class="t-label-sm muted">folder</span></td>
                 <td>
@@ -381,7 +660,8 @@
               </tr>
             {/each}
 
-            {#each data.objects as o (o.key)}
+            {#each filteredObjects as o (o.key)}
+              {@const qual = qualityLabel(o)}
               <tr>
                 <td class="storage-select-col">
                   <input
@@ -392,9 +672,52 @@
                     onchange={(e) => toggleOne(o.key, (e.currentTarget as HTMLInputElement).checked)}
                   />
                 </td>
-                <td><span class="cell-name">{o.name}</span></td>
-                <td><span class="t-body-md nowrap">{o.size}</span></td>
-                <td><span class="t-body-md nowrap">{o.modified}</span></td>
+                <td>
+                  <div class="storage-track">
+                    {#if o.cover_hash}
+                      <img
+                        class="storage-cover"
+                        src={coverSrc(o.cover_hash)}
+                        alt=""
+                        loading="lazy"
+                      />
+                    {:else}
+                      <span class="storage-cover storage-cover--empty" aria-hidden="true">
+                        <Icon name="music_note" size={15} />
+                      </span>
+                    {/if}
+                    <div class="storage-track__text">
+                      <span class="cell-name">{o.title || o.name}</span>
+                      {#if o.title && o.title !== o.name}
+                        <span class="t-label-sm muted storage-track__file">{o.name}</span>
+                      {:else if qual}
+                        <span class="t-label-sm muted">{qual}</span>
+                      {/if}
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div class="storage-meta">
+                    {#if o.artist || o.album}
+                      <span class="t-body-md storage-meta__artist">{o.artist || 'Unknown Artist'}</span>
+                      <span class="t-label-sm muted storage-meta__album">
+                        {o.album || '—'}{#if o.meta_source === 'inferred'} · deteksi nama{/if}
+                      </span>
+                    {:else}
+                      <span class="t-label-sm muted">Belum terdeteksi</span>
+                    {/if}
+                  </div>
+                </td>
+                <td>
+                  <div class="storage-meta">
+                    <span class="t-body-md nowrap">{o.size}</span>
+                    {#if qual}
+                      <span class="t-label-sm muted nowrap">{qual}</span>
+                    {:else}
+                      <span class="t-label-sm muted nowrap">{o.modified}</span>
+                    {/if}
+                  </div>
+                </td>
                 <td>
                   {#if o.track_id}
                     <Badge label="Terindeks" tone="success" small />
@@ -458,10 +781,11 @@
             </li>
           {/each}
 
-          {#each data.objects as o (o.key)}
+          {#each filteredObjects as o (o.key)}
+            {@const qual = qualityLabel(o)}
             <li class="key-card">
               <div class="key-card__head">
-                <label class="row gap-8">
+                <label class="row gap-8" style="min-width:0;flex:1">
                   <input
                     class="storage-check"
                     type="checkbox"
@@ -469,7 +793,15 @@
                     aria-label={`Pilih ${o.name}`}
                     onchange={(e) => toggleOne(o.key, (e.currentTarget as HTMLInputElement).checked)}
                   />
-                  <span class="key-card__name">{o.name}</span>
+                  {#if o.cover_hash}
+                    <img
+                      class="storage-cover storage-cover--sm"
+                      src={coverSrc(o.cover_hash)}
+                      alt=""
+                      loading="lazy"
+                    />
+                  {/if}
+                  <span class="key-card__name">{o.title || o.name}</span>
                 </label>
                 {#if o.track_id}
                   <Badge label="Terindeks" tone="success" small />
@@ -477,9 +809,15 @@
                   <Badge label="Belum" tone="neutral" small />
                 {/if}
               </div>
+              {#if o.artist || o.album}
+                <span class="t-body-md muted">
+                  {[o.artist, o.album].filter(Boolean).join(' · ')}
+                  {#if o.meta_source === 'inferred'} (deteksi nama){/if}
+                </span>
+              {/if}
               <div class="key-card__foot">
                 <span class="key-card__meta">
-                  <span class="t-label-sm muted">{o.size} · {o.modified}</span>
+                  <span class="t-label-sm muted">{o.size}{#if qual} · {qual}{/if} · {o.modified}</span>
                 </span>
                 <span class="key-card__actions">
                   <button
@@ -541,8 +879,10 @@
       {:else}
         <EmptyState
           icon="folder_open"
-          title="Tidak ada objek"
-          text="Tidak ada objek yang cocok di bawah prefix atau filter ini."
+          title={searchQuery.trim() ? 'Tidak ada hasil cocok' : 'Tidak ada objek'}
+          text={searchQuery.trim()
+            ? 'Coba ubah kata kunci pencarian judul, artis, atau album.'
+            : 'Tarik & lepas file FLAC/M4A/ALAC ke kotak unggah di atas untuk langsung mengisi pustaka.'}
         />
       {/if}
     </section>

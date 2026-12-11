@@ -50,6 +50,15 @@ type apiStorageObject struct {
 	Modified    string `json:"modified"`
 	DownloadURL string `json:"download_url"`
 	TrackID     string `json:"track_id"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+	MetaSource  string `json:"meta_source,omitempty"` // "tag" | "inferred"
+	CoverHash   string `json:"cover_hash,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	SampleRate  int    `json:"sample_rate,omitempty"`
+	BitDepth    int    `json:"bit_depth,omitempty"`
+	Duration    int64  `json:"duration,omitempty"`
 }
 
 type apiStorageResponse struct {
@@ -100,6 +109,15 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 			Modified:    o.Modified,
 			DownloadURL: o.DownloadURL,
 			TrackID:     o.TrackID,
+			Title:       o.Title,
+			Artist:      o.Artist,
+			Album:       o.Album,
+			MetaSource:  o.MetaSource,
+			CoverHash:   o.CoverHash,
+			Codec:       o.Codec,
+			SampleRate:  o.SampleRate,
+			BitDepth:    o.BitDepth,
+			Duration:    o.Duration,
 		})
 	}
 
@@ -661,6 +679,15 @@ type storageObjectVM struct {
 	Modified    string
 	DownloadURL string
 	TrackID     string
+	Title       string
+	Artist      string
+	Album       string
+	MetaSource  string
+	CoverHash   string
+	Codec       string
+	SampleRate  int
+	BitDepth    int
+	Duration    int64
 }
 
 type storageCrumb struct {
@@ -741,13 +768,13 @@ func (s *server) storagePage(ctx context.Context, prefix, token, status string) 
 	for _, o := range page.Objects {
 		paths = append(paths, o.Key)
 	}
-	indexed, err := store.TracksByPath(s.db, paths)
+	indexed, err := store.TracksMetaByPath(s.db, paths)
 	if err != nil {
 		return vm, err
 	}
 
 	for _, o := range page.Objects {
-		if indexed[o.Key] != "" {
+		if indexed[o.Key].ID != "" {
 			vm.CountSudah++
 		} else {
 			vm.CountBelum++
@@ -756,7 +783,8 @@ func (s *server) storagePage(ctx context.Context, prefix, token, status string) 
 	vm.Truncated = page.Next != ""
 
 	for _, o := range page.Objects {
-		trackID := indexed[o.Key]
+		tr := indexed[o.Key]
+		trackID := tr.ID
 		switch status {
 		case "belum":
 			if trackID != "" {
@@ -775,12 +803,85 @@ func (s *server) storagePage(ctx context.Context, prefix, token, status string) 
 			Modified:  objectTime(o.LastModified),
 			TrackID:   trackID,
 		}
+		if trackID != "" {
+			item.Title = tr.Title
+			item.Artist = tr.Artist
+			item.Album = tr.Album
+			item.MetaSource = "tag"
+			item.CoverHash = tr.CoverHash
+			item.Codec = tr.Codec
+			item.SampleRate = tr.SampleRate
+			item.BitDepth = tr.BitDepth
+			item.Duration = tr.DurationSeconds()
+		} else {
+			title, artist, album := inferMetaFromKey(o.Key)
+			item.Title = title
+			item.Artist = artist
+			item.Album = album
+			if artist != "" || album != "" {
+				item.MetaSource = "inferred"
+			}
+		}
 		if u, ok, err := s.blob.Presign(ctx, o.Key, 5*time.Minute); err == nil && ok {
 			item.DownloadURL = u
 		}
 		vm.Objects = append(vm.Objects, item)
 	}
 	return vm, nil
+}
+
+// inferMetaFromKey mendeteksi judul, artis, dan album dari struktur folder R2
+// ("Artis/Album/01 - Judul.flac") atau pola nama berkas ("Artis - Judul.flac")
+// untuk berkas yang belum terindeks ke SQLite.
+func inferMetaFromKey(key string) (title, artist, album string) {
+	clean := strings.Trim(strings.ReplaceAll(key, "\\", "/"), "/")
+	if clean == "" {
+		return "", "", ""
+	}
+	segs := strings.Split(clean, "/")
+	base := segs[len(segs)-1]
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimSpace(base)
+
+	if len(segs) >= 3 {
+		artist = strings.TrimSpace(segs[len(segs)-3])
+		album = strings.TrimSpace(segs[len(segs)-2])
+	} else if len(segs) == 2 {
+		artist = strings.TrimSpace(segs[0])
+	}
+
+	// Pola umum berkas musik: "Artis - Judul" (atau "01 - Artis - Judul").
+	title = stripLeadingTrackNo(base)
+	if artist == "" {
+		if left, right, ok := strings.Cut(title, " - "); ok {
+			left, right = strings.TrimSpace(left), strings.TrimSpace(right)
+			if left != "" && right != "" {
+				artist = left
+				title = right
+			}
+		}
+	}
+	return title, artist, album
+}
+
+func stripLeadingTrackNo(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 3 {
+		return s
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < 4 {
+		rest := strings.TrimLeft(s[i:], " -._")
+		if rest != "" && len(s[i:]) > len(rest) {
+			return rest
+		}
+	}
+	return s
 }
 
 func prefixOrRoot(prefix string) string {

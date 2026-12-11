@@ -217,6 +217,45 @@ export interface ApiStorageObject {
   modified: string;
   download_url: string;
   track_id: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  meta_source?: 'tag' | 'inferred';
+  cover_hash?: string;
+  codec?: string;
+  sample_rate?: number;
+  bit_depth?: number;
+  duration?: number;
+}
+
+export interface ApiUploadInitResponse {
+  upload_id: string;
+  chunk_size: number;
+  max_size: number;
+  auto_organize: boolean;
+}
+
+export interface ApiUploadChunkResponse {
+  upload_id: string;
+  received: number;
+  total_size: number;
+}
+
+export interface ApiUploadCompleteResponse {
+  key: string;
+  outcome: string;
+  track: {
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    cover_hash?: string;
+    isrc?: string;
+    codec?: string;
+    sample_rate?: number;
+    bit_depth?: number;
+    duration?: number;
+  };
 }
 
 export interface ApiStorageResponse {
@@ -300,6 +339,12 @@ export function configureApi(opts: {
 export function apiBase(): string {
   const raw = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
   return raw.replace(/\/+$/, '');
+}
+
+export function apiAssetUrl(path: string): string {
+  if (!path) return '';
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  return `${apiBase()}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -471,4 +516,126 @@ export const api = {
 
   cancelStorageJob: (id: string) =>
     request<ApiIndexJob>('POST', `/api/v1/storage/jobs/${encodeURIComponent(id)}/cancel`),
+
+  initStorageUpload: (input: {
+    filename: string;
+    size_bytes: number;
+    prefix?: string;
+    auto_organize?: boolean;
+  }) => request<ApiUploadInitResponse>('POST', '/api/v1/storage/uploads', input),
+
+  uploadStorageChunk: (
+    uploadId: string,
+    offset: number,
+    chunk: Blob,
+    opts?: { onProgress?: (loaded: number) => void; signal?: AbortSignal },
+  ): Promise<ApiUploadChunkResponse> => {
+    const url = `${apiBase()}/api/v1/storage/uploads/${encodeURIComponent(uploadId)}?offset=${offset}`;
+    const token = csrfGetter();
+
+    // Gunakan XMLHttpRequest di browser nyata untuk progres unggah per-byte realtime.
+    // Pada lingkungan uji (Vitest/jsdom), fallback ke fetch agar fetchMock menangkapnya.
+    if (import.meta.env.MODE !== 'test' && typeof XMLHttpRequest !== 'undefined') {
+      return new Promise<ApiUploadChunkResponse>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', url, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('Accept', 'application/json');
+        if (token) xhr.setRequestHeader('X-CSRF-Token', token);
+
+        const onAbort = () => xhr.abort();
+        if (opts?.signal) {
+          if (opts.signal.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && opts?.onProgress) {
+            opts.onProgress(ev.loaded);
+          }
+        };
+
+        xhr.onload = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          let payload: Record<string, unknown> = {};
+          try {
+            payload = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : {};
+          } catch {
+            // abaikan bukan JSON
+          }
+          if (xhr.status === 401) {
+            unauthorizedHandler?.();
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(payload as unknown as ApiUploadChunkResponse);
+            return;
+          }
+          reject(
+            new ApiError({
+              status: xhr.status,
+              code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
+              detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+            }),
+          );
+        };
+
+        xhr.onerror = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          reject(
+            new ApiError({
+              status: 0,
+              code: 'network_error',
+              detail: 'Koneksi terputus saat mengunggah potongan berkas.',
+            }),
+          );
+        };
+
+        xhr.onabort = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+
+        xhr.send(chunk);
+      });
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/octet-stream',
+    };
+    if (token) headers['X-CSRF-Token'] = token;
+
+    return fetch(url, {
+      method: 'PUT',
+      credentials: 'include',
+      headers,
+      body: chunk,
+      signal: opts?.signal,
+    }).then(async (resp) => {
+      if (opts?.onProgress) opts.onProgress(chunk.size);
+      const payload = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      if (resp.status === 401) unauthorizedHandler?.();
+      if (!resp.ok) {
+        throw new ApiError({
+          status: resp.status,
+          code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
+          detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+        });
+      }
+      return payload as unknown as ApiUploadChunkResponse;
+    });
+  },
+
+  completeStorageUpload: (uploadId: string) =>
+    request<ApiUploadCompleteResponse>(
+      'POST',
+      `/api/v1/storage/uploads/${encodeURIComponent(uploadId)}/complete`,
+    ),
+
+  cancelStorageUpload: (uploadId: string) =>
+    request<void>('DELETE', `/api/v1/storage/uploads/${encodeURIComponent(uploadId)}`),
 };

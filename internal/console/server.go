@@ -48,6 +48,7 @@ type server struct {
 	blob     storage.Store
 	up       *upstream.Client
 	jobs     *indexJobManager
+	uploads  *uploadManager
 	trusted  []*net.IPNet
 	ipSalt   string
 	sess     *auth.Manager
@@ -97,6 +98,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		blob:     opts.Storage,
 		up:       up,
 		jobs:     newIndexJobManager(opts.Now),
+		uploads:  newUploadManager(opts.Now),
 		trusted:  cfg.TrustedNets,
 		sess:     sess,
 		keys:     auth.NewWindowLimiter(),
@@ -153,12 +155,16 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))
 	api.Handle("GET /api/v1/events", s.apiOwnerGET(s.handleAPIEvents))
 
-	// Penjelajah storage R2 & job indeks asinkron (owner-only)
+	// Penjelajah storage R2, unggah audio ber-chunk, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
 	api.Handle("POST /api/v1/storage/index", s.apiOwnerMutate(s.handleAPIStorageIndexStart))
 	api.Handle("GET /api/v1/storage/jobs", s.apiOwnerGET(s.handleAPIStorageJobsCurrent))
 	api.Handle("GET /api/v1/storage/jobs/{id}", s.apiOwnerGET(s.handleAPIStorageJobGet))
 	api.Handle("POST /api/v1/storage/jobs/{id}/cancel", s.apiOwnerMutate(s.handleAPIStorageJobCancel))
+	api.Handle("POST /api/v1/storage/uploads", s.apiOwnerMutate(s.handleAPIStorageUploadInit))
+	api.Handle("PUT /api/v1/storage/uploads/{id}", s.apiOwnerMutate(s.handleAPIStorageUploadChunk))
+	api.Handle("POST /api/v1/storage/uploads/{id}/complete", s.apiOwnerMutate(s.handleAPIStorageUploadComplete))
+	api.Handle("DELETE /api/v1/storage/uploads/{id}", s.apiOwnerMutate(s.handleAPIStorageUploadCancel))
 
 	api.HandleFunc("/{path...}", s.handleNotFound)
 	mux.Handle("/api/v1/", s.apiCORS(api))

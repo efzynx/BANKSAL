@@ -19,6 +19,7 @@
     dashboardPath,
   } from './lib/session.svelte';
   import { resumeStorageJob, resetStorageJobStore } from './lib/storageJob.svelte';
+  import { resetStorageUploadStore } from './lib/storageUpload.svelte';
   import { router, startRouter, navigate } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
 
@@ -38,6 +39,7 @@
     startRouter();
     initSessionApi(() => {
       resetStorageJobStore();
+      resetStorageUploadStore();
       showToast('Sesi berakhir. Masuk lagi untuk melanjutkan.', 'warning');
       navigate('/masuk', { replace: true });
     });

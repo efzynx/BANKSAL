@@ -423,6 +423,34 @@ func TracksByPath(db *sql.DB, paths []string) (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// TracksMetaByPath mengembalikan peta path → Track penuh untuk sekumpulan path.
+// Dipakai penjelajah bucket agar judul, artis, album, sampul, dan kualitas audio
+// tampil dalam satu query per halaman.
+func TracksMetaByPath(db *sql.DB, paths []string) (map[string]Track, error) {
+	out := make(map[string]Track, len(paths))
+	if db == nil || len(paths) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(paths)), ",")
+	args := make([]any, len(paths))
+	for i, p := range paths {
+		args[i] = p
+	}
+	rows, err := db.Query(`SELECT `+trackColumns+` FROM tracks WHERE path IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: tracks meta by path: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		t, err := scanTrack(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan tracks meta by path: %w", err)
+		}
+		out[t.Path] = *t
+	}
+	return out, rows.Err()
+}
+
 // UpsertCover menyimpan sampul berdasarkan hash secara idempoten. Karena hash
 // adalah sha256 isi gambar, baris yang sudah ada tidak perlu ditimpa.
 func UpsertCover(db *sql.DB, c Cover) error {
