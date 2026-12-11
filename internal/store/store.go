@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -173,6 +173,20 @@ CREATE INDEX IF NOT EXISTS keys_user ON keys(user_id);
 	`
 ALTER TABLE events ADD COLUMN user_id INTEGER REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS events_user ON events(user_id, at DESC);
+`,
+	// v6: sampul album terdeduplikasi berdasarkan sha256 + ISRC per track.
+	// Aditif: baris lama tetap punya cover_hash/isrc NULL hingga diindeks ulang.
+	`
+CREATE TABLE covers (
+  hash       TEXT PRIMARY KEY,
+  mime       TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+ALTER TABLE tracks ADD COLUMN cover_hash TEXT REFERENCES covers(hash);
+ALTER TABLE tracks ADD COLUMN isrc       TEXT;
+CREATE INDEX IF NOT EXISTS tracks_cover ON tracks(cover_hash);
 `,
 }
 

@@ -135,6 +135,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 
 	// Katalog & API key
 	api.Handle("GET /api/v1/tracks", s.apiUserGET(s.handleAPITracks))
+	api.Handle("GET /api/v1/covers/{hash}", s.apiUserGET(s.handleAPICover))
 	api.Handle("GET /api/v1/keys", s.apiUserGET(s.handleAPIKeysList))
 	api.Handle("POST /api/v1/keys", s.apiUserMutate(s.handleAPIKeysCreate))
 	api.Handle("POST /api/v1/keys/revoke-all", s.apiOwnerMutate(s.handleAPIKeysRevokeAll))

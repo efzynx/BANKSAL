@@ -94,19 +94,63 @@ func (s *server) handleAPITracksLocal(w http.ResponseWriter, r *http.Request, q 
 
 	out := make([]apiTrack, 0, len(tracks))
 	for _, t := range tracks {
+		artURL := ""
+		if t.CoverHash != "" {
+			artURL = "/api/v1/covers/" + t.CoverHash
+		}
 		out = append(out, apiTrack{
 			ID:           t.ID,
 			Title:        t.Title,
 			Artist:       t.Artist,
 			Album:        t.Album,
 			Duration:     t.DurationSeconds(),
-			ArtworkURL:   "",
+			ArtworkURL:   artURL,
 			Format:       apiContainerOf(t.Codec),
 			AudioQuality: apiQualityOf(t.Codec),
-			ISRC:         "",
+			ISRC:         t.ISRC,
 		})
 	}
 	writeJSON(w, http.StatusOK, apiTracksResponse{Tracks: out})
+}
+
+// handleAPICover menyajikan sampul album dari SQLite untuk sesi konsol aktif.
+func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	hash := strings.TrimSpace(r.PathValue("hash"))
+	if len(hash) != 64 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+	}
+	cover, err := store.GetCover(s.db, hash)
+	if err != nil {
+		if errors.Is(err, store.ErrCoverNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "library unavailable"})
+		return
+	}
+	etag := `"` + cover.Hash + `"`
+	w.Header().Set("Content-Type", cover.Mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if strings.TrimSpace(strings.TrimPrefix(r.Header.Get("If-None-Match"), "W/")) == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(cover.Data)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(cover.Data)
+	}
 }
 
 func (s *server) handleAPITracksUpstream(w http.ResponseWriter, r *http.Request, q string, limit int) {

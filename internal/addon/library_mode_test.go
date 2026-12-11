@@ -1,11 +1,16 @@
 package addon
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,5 +250,165 @@ func TestSearchCacheInvalidatedByCatalogChange(t *testing.T) {
 	}
 	if body := rec.Body.String(); !strings.Contains(body, "Teh Hijau") {
 		t.Fatalf("hasil setelah indeks = %s, mau memuat 'Teh Hijau'", body)
+	}
+}
+
+// writeFLACWithCoverFixture menulis FLAC dengan blok PICTURE (front cover) + ISRC.
+func writeFLACWithCoverFixture(t *testing.T, root, rel, title, artist, isrc string) []byte {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 240, G: 50, B: 80, A: 255})
+		}
+	}
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	art := jpg.Bytes()
+
+	const rate, channels, bits, seconds = 48000, 2, 24, 165
+	si := make([]byte, 34)
+	packed := uint64(rate)<<44 | uint64(channels-1)<<41 | uint64(bits-1)<<36 | uint64(rate*seconds)
+	binary.BigEndian.PutUint64(si[10:18], packed)
+
+	comments := [][2]string{{"TITLE", title}, {"ARTIST", artist}, {"ALBUM", "eternal sunshine"}, {"ISRC", isrc}}
+	vendor := "banksal-test"
+	vb := binary.LittleEndian.AppendUint32(nil, uint32(len(vendor)))
+	vb = append(vb, vendor...)
+	vb = binary.LittleEndian.AppendUint32(vb, uint32(len(comments)))
+	for _, c := range comments {
+		entry := c[0] + "=" + c[1]
+		vb = binary.LittleEndian.AppendUint32(vb, uint32(len(entry)))
+		vb = append(vb, entry...)
+	}
+
+	pic := make([]byte, 0, 32+len("image/jpeg")+len(art))
+	pic = binary.BigEndian.AppendUint32(pic, 3) // Cover (front)
+	pic = binary.BigEndian.AppendUint32(pic, uint32(len("image/jpeg")))
+	pic = append(pic, "image/jpeg"...)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, uint32(len(art)))
+	pic = append(pic, art...)
+
+	out := []byte("fLaC")
+	out = append(out, 0x00, 0x00, 0x00, byte(len(si)))
+	out = append(out, si...)
+	out = append(out, 0x04, byte(len(vb)>>16), byte(len(vb)>>8), byte(len(vb)))
+	out = append(out, vb...)
+	out = append(out, 0x86, byte(len(pic)>>16), byte(len(pic)>>8), byte(len(pic)))
+	out = append(out, pic...)
+	out = append(out, []byte("audio-bytes-cover-test")...)
+
+	if err := os.WriteFile(full, out, 0o644); err != nil {
+		t.Fatalf("tulis fixture: %v", err)
+	}
+	return art
+}
+
+// TestSearchLocalArtworkAndCoverEndpoint membuktikan:
+// 1) /search mengembalikan artworkURL + isrc,
+// 2) cache pencarian tidak membocorkan key antar pengguna (key B mendapat URL milik key B),
+// 3) /{key}/cover/{hash} menyajikan JPEG + ETag 304, dan menolak key/hash tidak sah dengan 404.
+func TestSearchLocalArtworkAndCoverEndpoint(t *testing.T) {
+	var libDir string
+	env := newTestEnv(t, func(cfg *config.Config) {
+		libDir = filepath.Join(cfg.DBPath, "..", "library")
+		cfg.LibraryMode = config.LibraryLocal
+		cfg.LibraryDir = libDir
+	})
+	art := writeFLACWithCoverFixture(t, libDir, "Ariana/bye.flac", "bye", "Ariana Grande", "USUM72401001")
+	if _, err := library.Import(context.Background(), env.db, library.ImportOptions{Dir: libDir}); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+
+	// Buat key kedua untuk menguji isolasi key pada cache /search.
+	credB, err := store.CreateKey(env.db, store.CreateOpts{
+		Note: "Anggota B",
+		Days: 30,
+	})
+	if err != nil {
+		t.Fatalf("CreateKey B: %v", err)
+	}
+	keyB := credB.Plain
+
+	recA := env.do(t, http.MethodGet, "/"+env.key+"/search?q=ariana")
+	if recA.Code != http.StatusOK || recA.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("search A = %d cache=%q: %s", recA.Code, recA.Header().Get("X-Cache"), recA.Body.String())
+	}
+	var docA searchResponse
+	if err := json.Unmarshal(recA.Body.Bytes(), &docA); err != nil || len(docA.Tracks) != 1 {
+		t.Fatalf("decode A: err=%v tracks=%d", err, len(docA.Tracks))
+	}
+	if docA.Tracks[0].ISRC != "USUM72401001" {
+		t.Fatalf("ISRC = %q, mau USUM72401001", docA.Tracks[0].ISRC)
+	}
+	if !strings.Contains(docA.Tracks[0].ArtworkURL, "/"+env.key+"/cover/") {
+		t.Fatalf("artworkURL A = %q, harus memuat key A", docA.Tracks[0].ArtworkURL)
+	}
+
+	// Key B mencari query sama (X-Cache: HIT) — artworkURL WAJIB memakai key B, bukan key A.
+	recB := env.do(t, http.MethodGet, "/"+keyB+"/search?q=ariana")
+	if recB.Code != http.StatusOK || recB.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("search B = %d cache=%q", recB.Code, recB.Header().Get("X-Cache"))
+	}
+	var docB searchResponse
+	if err := json.Unmarshal(recB.Body.Bytes(), &docB); err != nil || len(docB.Tracks) != 1 {
+		t.Fatalf("decode B: err=%v tracks=%d", err, len(docB.Tracks))
+	}
+	if !strings.Contains(docB.Tracks[0].ArtworkURL, "/"+keyB+"/cover/") {
+		t.Fatalf("artworkURL B = %q, bocor key A atau tidak memakai key B!", docB.Tracks[0].ArtworkURL)
+	}
+	if strings.Contains(docB.Tracks[0].ArtworkURL, env.key) {
+		t.Fatalf("artworkURL B membocorkan key A: %q", docB.Tracks[0].ArtworkURL)
+	}
+
+	// Ambil gambar sampul lewat URL yang dikembalikan.
+	u, err := url.Parse(docA.Tracks[0].ArtworkURL)
+	if err != nil {
+		t.Fatalf("parse artworkURL: %v", err)
+	}
+	cov := env.do(t, http.MethodGet, u.RequestURI())
+	if cov.Code != http.StatusOK {
+		t.Fatalf("GET cover = %d: %s", cov.Code, cov.Body.String())
+	}
+	if ct := cov.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("Content-Type = %q, mau image/jpeg", ct)
+	}
+	if cc := cov.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("Cache-Control = %q, mau immutable", cc)
+	}
+	if !bytes.Equal(cov.Body.Bytes(), art) {
+		t.Fatalf("byte sampul berbeda (%d vs %d)", cov.Body.Len(), len(art))
+	}
+
+	// If-None-Match cocok → 304 Not Modified.
+	etag := cov.Header().Get("ETag")
+	req304 := httptest.NewRequest(http.MethodGet, u.RequestURI(), nil)
+	req304.Header.Set("If-None-Match", etag)
+	res304 := env.doReq(t, req304)
+	if res304.Code != http.StatusNotModified || res304.Body.Len() != 0 {
+		t.Fatalf("If-None-Match = %d len=%d, mau 304 kosong", res304.Code, res304.Body.Len())
+	}
+
+	// Key salah atau hash tidak valid → 404.
+	if bad := env.do(t, http.MethodGet, "/key-palsu/cover/"+strings.Repeat("a", 64)); bad.Code != http.StatusNotFound {
+		t.Fatalf("key palsu = %d, mau 404", bad.Code)
+	}
+	if bad := env.do(t, http.MethodGet, "/"+env.key+"/cover/bukan-hex"); bad.Code != http.StatusNotFound {
+		t.Fatalf("hash tidak valid = %d, mau 404", bad.Code)
+	}
+	if bad := env.do(t, http.MethodGet, "/"+env.key+"/cover/"+strings.Repeat("0", 64)); bad.Code != http.StatusNotFound {
+		t.Fatalf("hash tidak ada = %d, mau 404", bad.Code)
 	}
 }

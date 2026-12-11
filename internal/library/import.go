@@ -138,7 +138,7 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 		seen[key] = struct{}{}
 		stats.Scanned++
 
-		track, tagged, err := readOne(p, key)
+		track, cover, tagged, err := readOne(p, key)
 		if err != nil {
 			stats.Failed++
 			stats.note(fmt.Sprintf("%s: %v", key, err))
@@ -154,6 +154,13 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 			// Dry-run tetap membaca dan menghitung hash, tapi tidak menulis.
 			stats.Ready++
 			return nil
+		}
+		if cover != nil {
+			if err := store.UpsertCover(db, *cover); err != nil {
+				stats.Failed++
+				stats.note(fmt.Sprintf("%s: sampul: %v", key, err))
+				return nil
+			}
 		}
 		track.AddedAt = nowFn().Unix()
 		got, err := store.UpsertTrack(db, track)
@@ -337,6 +344,14 @@ func IndexObjectProgress(
 		return zero, store.TrackNone, err
 	}
 	track := trackFromTags(key, key, size, tags, hex.EncodeToString(h.Sum(nil)))
+	if len(tags.CoverData) > 0 {
+		if cover, ok := normalizeCover(tags.CoverData); ok {
+			if err := store.UpsertCover(db, cover); err != nil {
+				return zero, store.TrackNone, err
+			}
+			track.CoverHash = cover.Hash
+		}
+	}
 	out, err := store.UpsertTrack(db, track)
 	if err != nil {
 		return zero, out, err
@@ -377,34 +392,42 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-// readOne membaca tag + hash satu berkas dan menyusun baris track. Ukuran dan
-// hash dihitung streaming; berkas tidak pernah dimuat ke RAM.
-func readOne(fullPath, key string) (store.Track, bool, error) {
+// readOne membaca tag + hash satu berkas dan menyusun baris track beserta
+// sampul yang sudah dinormalisasi (bila ada). Ukuran dan hash dihitung
+// streaming; berkas tidak pernah dimuat ke RAM.
+func readOne(fullPath, key string) (store.Track, *store.Cover, bool, error) {
 	f, err := os.Open(fullPath)
 	if err != nil {
-		return store.Track{}, false, err
+		return store.Track{}, nil, false, err
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
-		return store.Track{}, false, err
+		return store.Track{}, nil, false, err
 	}
 	tags, err := ReadTags(f, st.Size())
 	if err != nil {
-		return store.Track{}, false, err
+		return store.Track{}, nil, false, err
 	}
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return store.Track{}, false, fmt.Errorf("hash isi: %w", err)
+		return store.Track{}, nil, false, fmt.Errorf("hash isi: %w", err)
 	}
 
 	track := trackFromTags(fullPath, key, st.Size(), tags, hex.EncodeToString(h.Sum(nil)))
+	var coverPtr *store.Cover
+	if len(tags.CoverData) > 0 {
+		if cover, ok := normalizeCover(tags.CoverData); ok {
+			track.CoverHash = cover.Hash
+			coverPtr = &cover
+		}
+	}
 	// "Tanpa tag" berarti tag yang benar-benar dibutuhkan katalog tidak ada;
 	// judul dari nama berkas adalah cadangan, bukan metadata.
 	tagged := tags.Title != "" && tags.Artist != ""
-	return track, tagged, nil
+	return track, coverPtr, tagged, nil
 }
 
 // trackFromTags menyusun baris tracks dari hasil parser. nameForTitle dipakai
@@ -442,6 +465,7 @@ func trackFromTags(nameForTitle, key string, size int64, tags Tags, hash string)
 		Bitrate:     bitrate,
 		SizeBytes:   size,
 		ContentHash: hash,
+		ISRC:        tags.ISRC,
 	}
 }
 
@@ -502,6 +526,9 @@ func prune(ctx context.Context, db *sql.DB, seen map[string]struct{}, dryRun boo
 		if err := store.DeleteTrackByPath(db, p); err != nil {
 			return n, err
 		}
+	}
+	if !dryRun && n > 0 {
+		_, _ = store.PruneOrphanCovers(db)
 	}
 	return n, nil
 }
