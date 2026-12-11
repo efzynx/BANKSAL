@@ -33,9 +33,22 @@ type Track struct {
 	Bitrate     int64
 	SizeBytes   int64
 	ContentHash string
+	CoverHash   string
+	ISRC        string
 	AddedAt     int64
 	UpdatedAt   int64
 }
+
+// Cover adalah gambar sampul terdeduplikasi yang disimpan berdasarkan sha256
+// byte hasil normalisasi, sehingga satu album hanya menyimpan satu baris.
+type Cover struct {
+	Hash string
+	Mime string
+	Data []byte
+}
+
+// ErrCoverNotFound menandai hash sampul yang tidak ada di katalog.
+var ErrCoverNotFound = errors.New("store: sampul tidak ditemukan")
 
 // DurationSeconds adalah durasi dalam detik bulat — satuan yang dipakai
 // protokol BitChord (docs/ARCHITECTURE.md §8.2).
@@ -132,8 +145,13 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 	var (
 		existingID string
 		oldHash    sql.NullString
+		oldCover   string
+		oldISRC    string
 	)
-	err = tx.QueryRow(`SELECT id, content_hash FROM tracks WHERE path = ?`, t.Path).Scan(&existingID, &oldHash)
+	err = tx.QueryRow(
+		`SELECT id, content_hash, COALESCE(cover_hash, ''), COALESCE(isrc, '') FROM tracks WHERE path = ?`,
+		t.Path,
+	).Scan(&existingID, &oldHash, &oldCover, &oldISRC)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if t.ContentHash != "" {
@@ -156,12 +174,13 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 		_, err = tx.Exec(`INSERT INTO tracks
 			(id, path, title, artist, album, album_artist, track_no, disc_no, year,
 			 duration_ms, codec, sample_rate, bit_depth, channels, bitrate,
-			 size_bytes, content_hash, added_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 size_bytes, content_hash, cover_hash, isrc, added_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, t.Path, t.Title, t.Artist, nullText(t.Album), nullText(t.AlbumArtist),
 			nullInt(t.TrackNo), nullInt(t.DiscNo), nullInt(t.Year),
 			t.DurationMS, t.Codec, nullInt(t.SampleRate), nullInt(t.BitDepth),
-			nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash), now, now)
+			nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash),
+			nullText(t.CoverHash), nullText(t.ISRC), now, now)
 		if err != nil {
 			return 0, fmt.Errorf("store: simpan track %s: %w", t.Path, err)
 		}
@@ -175,7 +194,8 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 		return 0, fmt.Errorf("store: cari track %s: %w", t.Path, err)
 	}
 
-	if oldHash.Valid && t.ContentHash != "" && oldHash.String == t.ContentHash {
+	if oldHash.Valid && t.ContentHash != "" && oldHash.String == t.ContentHash &&
+		oldCover == strings.TrimSpace(t.CoverHash) && oldISRC == strings.TrimSpace(t.ISRC) {
 		_ = tx.Rollback()
 		return TrackUnchanged, nil
 	}
@@ -183,12 +203,13 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 			title = ?, artist = ?, album = ?, album_artist = ?, track_no = ?,
 			disc_no = ?, year = ?, duration_ms = ?, codec = ?, sample_rate = ?,
 			bit_depth = ?, channels = ?, bitrate = ?, size_bytes = ?,
-			content_hash = ?, updated_at = ?
+			content_hash = ?, cover_hash = ?, isrc = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, t.Artist, nullText(t.Album), nullText(t.AlbumArtist),
 		nullInt(t.TrackNo), nullInt(t.DiscNo), nullInt(t.Year),
 		t.DurationMS, t.Codec, nullInt(t.SampleRate), nullInt(t.BitDepth),
-		nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash), now,
+		nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash),
+		nullText(t.CoverHash), nullText(t.ISRC), now,
 		existingID)
 	if err != nil {
 		return 0, fmt.Errorf("store: perbarui track %s: %w", t.Path, err)
@@ -328,7 +349,7 @@ func ftsQuery(q string) string {
 const trackColumns = `id, path, title, artist, COALESCE(album, ''), COALESCE(album_artist, ''),
 	track_no, disc_no, year, COALESCE(duration_ms, 0), codec, COALESCE(sample_rate, 0),
 	COALESCE(bit_depth, 0), COALESCE(channels, 0), COALESCE(bitrate, 0), size_bytes,
-	COALESCE(content_hash, ''), added_at, updated_at`
+	COALESCE(content_hash, ''), COALESCE(cover_hash, ''), COALESCE(isrc, ''), added_at, updated_at`
 
 // trackColumnsQualified adalah trackColumns dengan prefix tabel, dipakai query
 // yang menggabungkan tracks dengan indeks FTS (keduanya punya kolom title).
@@ -337,7 +358,8 @@ const trackColumnsQualified = `tracks.id, tracks.path, tracks.title, tracks.arti
 	tracks.disc_no, tracks.year, COALESCE(tracks.duration_ms, 0), tracks.codec,
 	COALESCE(tracks.sample_rate, 0), COALESCE(tracks.bit_depth, 0),
 	COALESCE(tracks.channels, 0), COALESCE(tracks.bitrate, 0), tracks.size_bytes,
-	COALESCE(tracks.content_hash, ''), tracks.added_at, tracks.updated_at`
+	COALESCE(tracks.content_hash, ''), COALESCE(tracks.cover_hash, ''), COALESCE(tracks.isrc, ''),
+	tracks.added_at, tracks.updated_at`
 
 // scanTrack memetakan satu baris (dengan urutan trackColumns) ke Track.
 func scanTrack(s scanner) (*Track, error) {
@@ -349,7 +371,7 @@ func scanTrack(s scanner) (*Track, error) {
 		&t.ID, &t.Path, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
 		&trackNo, &discNo, &year, &t.DurationMS, &t.Codec, &t.SampleRate,
 		&t.BitDepth, &t.Channels, &t.Bitrate, &t.SizeBytes,
-		&t.ContentHash, &t.AddedAt, &t.UpdatedAt,
+		&t.ContentHash, &t.CoverHash, &t.ISRC, &t.AddedAt, &t.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -399,4 +421,56 @@ func TracksByPath(db *sql.DB, paths []string) (map[string]string, error) {
 		out[path] = id
 	}
 	return out, rows.Err()
+}
+
+// UpsertCover menyimpan sampul berdasarkan hash secara idempoten. Karena hash
+// adalah sha256 isi gambar, baris yang sudah ada tidak perlu ditimpa.
+func UpsertCover(db *sql.DB, c Cover) error {
+	if db == nil {
+		return errors.New("store: UpsertCover: db nil")
+	}
+	if strings.TrimSpace(c.Hash) == "" || strings.TrimSpace(c.Mime) == "" || len(c.Data) == 0 {
+		return fmt.Errorf("%w: sampul tidak lengkap", ErrInvalid)
+	}
+	_, err := db.Exec(
+		`INSERT OR IGNORE INTO covers (hash, mime, data, created_at) VALUES (?, ?, ?, ?)`,
+		c.Hash, c.Mime, c.Data, time.Now().Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("store: simpan sampul %s: %w", c.Hash, err)
+	}
+	return nil
+}
+
+// GetCover mengambil satu sampul berdasarkan hash.
+func GetCover(db *sql.DB, hash string) (*Cover, error) {
+	if db == nil {
+		return nil, errors.New("store: GetCover: db nil")
+	}
+	if strings.TrimSpace(hash) == "" {
+		return nil, ErrCoverNotFound
+	}
+	var c Cover
+	err := db.QueryRow(`SELECT hash, mime, data FROM covers WHERE hash = ?`, hash).
+		Scan(&c.Hash, &c.Mime, &c.Data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCoverNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: baca sampul %s: %w", hash, err)
+	}
+	return &c, nil
+}
+
+// PruneOrphanCovers menghapus sampul yang tidak lagi dirujuk oleh track mana pun.
+func PruneOrphanCovers(db *sql.DB) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: PruneOrphanCovers: db nil")
+	}
+	res, err := db.Exec(`DELETE FROM covers WHERE hash NOT IN (SELECT cover_hash FROM tracks WHERE cover_hash IS NOT NULL)`)
+	if err != nil {
+		return 0, fmt.Errorf("store: pangkas sampul yatim: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }

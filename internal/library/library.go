@@ -34,6 +34,11 @@ func (l *Library) Get(id string) (*store.Track, error) {
 	return store.GetTrack(l.db, id)
 }
 
+// Cover mengambil byte sampul berdasarkan hash sha256.
+func (l *Library) Cover(hash string) (*store.Cover, error) {
+	return store.GetCover(l.db, hash)
+}
+
 // Count melaporkan jumlah track di katalog.
 func (l *Library) Count() (int, error) { return store.CountTracks(l.db) }
 

@@ -215,6 +215,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /{key}/manifest.json", s.handleManifest)
 	mux.HandleFunc("GET /{key}/healthz", s.handleHealthz)
 	mux.HandleFunc("GET /{key}/search", s.handleSearch)
+	mux.HandleFunc("GET /{key}/cover/{hash}", s.handleCover)
 	mux.HandleFunc("GET /{key}/stream/{id}", s.handleStream)
 	mux.HandleFunc("GET /{key}/media/{id}", s.handleMedia)
 	mux.HandleFunc("/", s.handleNotFound)

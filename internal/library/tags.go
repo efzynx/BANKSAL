@@ -41,6 +41,9 @@ type Tags struct {
 	TrackNo     int
 	DiscNo      int
 	Year        int
+	ISRC        string
+	CoverData   []byte
+	CoverMime   string
 
 	Codec     string // CodecFLAC | CodecALAC | CodecAAC
 	Container string // ContainerFLAC | ContainerMP4
@@ -62,7 +65,7 @@ func ReadTags(r io.ReaderAt, size int64) (Tags, error) {
 	if size < 8 {
 		return Tags{}, fmt.Errorf("%w: berkas %d byte", ErrUnsupported, size)
 	}
-	b := &budget{r: r, left: maxTagBytes}
+	b := &budget{r: r, size: size, left: maxTagBytes}
 	head := make([]byte, 8)
 	n, err := b.readAt(head, 0)
 	if err != nil && n < 8 {
@@ -81,7 +84,23 @@ func ReadTags(r io.ReaderAt, size int64) (Tags, error) {
 // budget membatasi total byte yang boleh dibaca dari satu berkas.
 type budget struct {
 	r    io.ReaderAt
+	size int64
 	left int64
+}
+
+// readPicture membaca blok gambar tersemat dengan batas tersendiri
+// (maxPictureBytes) tanpa menghabiskan kuota maxTagBytes untuk tag teks.
+// Mengembalikan ok=false bila ukuran tidak masuk akal atau terpotong.
+func (b *budget) readPicture(off, length int64) ([]byte, bool) {
+	if off < 0 || length <= 0 || length > maxPictureBytes || off+length > b.size {
+		return nil, false
+	}
+	buf := make([]byte, length)
+	sr := io.NewSectionReader(b.r, off, length)
+	if _, err := io.ReadFull(sr, buf); err != nil {
+		return nil, false
+	}
+	return buf, true
 }
 
 func (b *budget) readAt(p []byte, off int64) (int, error) {

@@ -367,8 +367,8 @@ func TestMigrateV4ToV5IsAdditive(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("Migrate v4→v5: %v", err)
 	}
-	if got := userVersion(t, db); got != 5 {
-		t.Fatalf("user_version = %d, mau 5", got)
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d (SchemaVersion)", got, SchemaVersion)
 	}
 	if !columnExists(t, db, "events", "user_id") {
 		t.Fatal("kolom events.user_id tidak dibuat oleh migrasi v5")
@@ -392,5 +392,108 @@ func TestMigrateV4ToV5IsAdditive(t *testing.T) {
 	}
 	if len(events) != 2 || events[0].UserID == nil || *events[0].UserID != uid {
 		t.Fatalf("event baru = %+v, mau user_id %d", events, uid)
+	}
+}
+
+func TestMigrateV5ToV6CoversAndISRC(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v5.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 5; i++ {
+		if err := apply(db, i+1, migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
+	if got := userVersion(t, db); got != 5 {
+		t.Fatalf("user_version awal = %d, mau 5", got)
+	}
+	if _, err := db.Exec(`INSERT INTO tracks
+		(id, path, title, artist, codec, size_bytes, content_hash, added_at, updated_at)
+		VALUES ('trk-old', 'a.flac', 'Lama', 'Artis', 'flac', 100, 'hash-audio', 1, 1)`); err != nil {
+		t.Fatalf("insert track lama: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v5→v6: %v", err)
+	}
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d", got, SchemaVersion)
+	}
+	if !columnExists(t, db, "tracks", "cover_hash") || !columnExists(t, db, "tracks", "isrc") {
+		t.Fatal("kolom cover_hash/isrc tidak dibuat oleh migrasi v6")
+	}
+
+	// Simpan sampul, lalu indeks ulang track lama dengan content_hash sama:
+	// harus menghasilkan TrackUpdated (bukan TrackUnchanged) dan mengisi cover_hash+isrc.
+	coverHash := strings.Repeat("a", 64)
+	if err := UpsertCover(db, Cover{Hash: coverHash, Mime: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}); err != nil {
+		t.Fatalf("UpsertCover: %v", err)
+	}
+	// Idempoten: simpan ulang hash yang sama tidak gagal.
+	if err := UpsertCover(db, Cover{Hash: coverHash, Mime: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}); err != nil {
+		t.Fatalf("UpsertCover ulang: %v", err)
+	}
+
+	out, err := UpsertTrack(db, Track{
+		Path:        "a.flac",
+		Title:       "Lama",
+		Artist:      "Artis",
+		Codec:       "flac",
+		SizeBytes:   100,
+		ContentHash: "hash-audio",
+		CoverHash:   coverHash,
+		ISRC:        "USUM72401234",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrack isi cover: %v", err)
+	}
+	if out != TrackUpdated {
+		t.Fatalf("outcome = %v, mau TrackUpdated saat cover_hash/isrc baru terisi", out)
+	}
+
+	// Upsert kedua kali dengan cover_hash+isrc sama → TrackUnchanged.
+	out, err = UpsertTrack(db, Track{
+		Path:        "a.flac",
+		Title:       "Lama",
+		Artist:      "Artis",
+		Codec:       "flac",
+		SizeBytes:   100,
+		ContentHash: "hash-audio",
+		CoverHash:   coverHash,
+		ISRC:        "USUM72401234",
+	})
+	if err != nil || out != TrackUnchanged {
+		t.Fatalf("outcome kedua = %v err=%v, mau TrackUnchanged", out, err)
+	}
+
+	got, err := GetTrack(db, "trk-old")
+	if err != nil {
+		t.Fatalf("GetTrack: %v", err)
+	}
+	if got.CoverHash != coverHash || got.ISRC != "USUM72401234" {
+		t.Fatalf("track = %+v, mau cover_hash=%s isrc=USUM72401234", got, coverHash)
+	}
+
+	c, err := GetCover(db, coverHash)
+	if err != nil || c.Mime != "image/jpeg" || len(c.Data) != 3 {
+		t.Fatalf("GetCover = %+v err=%v", c, err)
+	}
+
+	// PruneOrphanCovers tidak boleh menghapus sampul yang masih dirujuk,
+	// tapi menghapus setelah track-nya dihapus.
+	if pruned, err := PruneOrphanCovers(db); err != nil || pruned != 0 {
+		t.Fatalf("PruneOrphanCovers aktif = %d err=%v, mau 0", pruned, err)
+	}
+	if err := DeleteTrackByPath(db, "a.flac"); err != nil {
+		t.Fatalf("DeleteTrackByPath: %v", err)
+	}
+	if pruned, err := PruneOrphanCovers(db); err != nil || pruned != 1 {
+		t.Fatalf("PruneOrphanCovers yatim = %d err=%v, mau 1", pruned, err)
+	}
+	if _, err := GetCover(db, coverHash); err != ErrCoverNotFound {
+		t.Fatalf("GetCover setelah prune = %v, mau ErrCoverNotFound", err)
 	}
 }

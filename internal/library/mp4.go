@@ -276,10 +276,34 @@ func readStsd(b *budget, payload, end int64) (codec string, depth, channels, rat
 	return codec, depth, channels, rate, nil
 }
 
-// applyIlstItem membaca satu item ilst (mis. ©nam) dan menulis field terkait.
+// applyIlstItem membaca satu item ilst (mis. ©nam, covr, ----) dan menulis field terkait.
 func applyIlstItem(t *Tags, b *budget, typ string, payload, end int64) {
 	if typ == atomCovr {
-		return // sampul tidak dipakai di katalog, bisa megabytes
+		if len(t.CoverData) > 0 {
+			return
+		}
+		_ = walkAtoms(b, payload, end, func(child string, cpay, cend int64) error {
+			if child != atomData || len(t.CoverData) > 0 {
+				return nil
+			}
+			if cpay+8 >= cend {
+				return nil
+			}
+			raw, ok := b.readPicture(cpay+8, cend-cpay-8)
+			if !ok {
+				return nil
+			}
+			if mime := sniffCoverMime(raw); mime != "" {
+				t.CoverData = raw
+				t.CoverMime = mime
+			}
+			return nil
+		})
+		return
+	}
+	if typ == "----" {
+		readIlstFreeform(t, b, payload, end)
+		return
 	}
 	err := walkAtoms(b, payload, end, func(child string, cpay, cend int64) error {
 		if child != atomData {
@@ -288,6 +312,41 @@ func applyIlstItem(t *Tags, b *budget, typ string, payload, end int64) {
 		return readIlstData(t, b, typ, cpay, cend)
 	})
 	_ = err
+}
+
+// readIlstFreeform membaca atom freeform iTunes (`----` berisi mean/name/data),
+// dipakai untuk tag seperti ISRC yang tidak punya kode 4-karakter baku.
+func readIlstFreeform(t *Tags, b *budget, payload, end int64) {
+	var name, val string
+	_ = walkAtoms(b, payload, end, func(child string, cpay, cend int64) error {
+		switch child {
+		case "name":
+			if cpay+4 >= cend || cend-cpay-4 > 256 {
+				return nil
+			}
+			buf := make([]byte, cend-cpay-4)
+			if err := b.readFull(buf, cpay+4); err == nil {
+				name = trimSpace(string(buf))
+			}
+		case atomData:
+			if cpay+8 >= cend || cend-cpay-8 > 256 {
+				return nil
+			}
+			head := make([]byte, 8)
+			if err := b.readFull(head, cpay); err != nil {
+				return nil
+			}
+			dataType := binary.BigEndian.Uint32(head[0:4]) & 0xFFFFFF
+			buf := make([]byte, cend-cpay-8)
+			if err := b.readFull(buf, cpay+8); err == nil {
+				val = decodeIlstText(dataType, buf)
+			}
+		}
+		return nil
+	})
+	if strings.EqualFold(name, "ISRC") && val != "" {
+		t.ISRC = cleanText(val, 32)
+	}
 }
 
 // readIlstData membaca isi atom data: 4 byte tipe+flag, 4 byte locale, lalu nilai.

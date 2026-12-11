@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,13 +49,13 @@ func qualityOf(codec string) string {
 }
 
 // handleSearchLocal menjawab /{key}/search dari indeks FTS5.
-func (s *Server) handleSearchLocal(w http.ResponseWriter, r *http.Request, q string) {
+func (s *Server) handleSearchLocal(w http.ResponseWriter, r *http.Request, rawKey, q string) {
 	// Cache pencarian dipakai bersama jalur upstream; prefix "local:" menjaga
 	// hasil kedua mode tidak pernah tercampur setelah restart dengan mode lain.
 	cacheKey := "local:" + strings.ToLower(q)
 	if entry, ok := s.searchGet(cacheKey); ok {
 		w.Header().Set("X-Cache", "HIT")
-		writeJSON(w, http.StatusOK, searchResponse{Tracks: entry.tracks})
+		writeJSON(w, http.StatusOK, searchResponse{Tracks: s.attachLocalArtwork(r, rawKey, entry.tracks)})
 		return
 	}
 
@@ -78,12 +79,107 @@ func (s *Server) handleSearchLocal(w http.ResponseWriter, r *http.Request, q str
 			ArtworkURL:   "",
 			Format:       container,
 			AudioQuality: qualityOf(t.Codec),
-			ISRC:         "",
+			ISRC:         t.ISRC,
+			CoverHash:    t.CoverHash,
 		})
 	}
 	s.searchPut(cacheKey, rows)
 	w.Header().Set("X-Cache", "MISS")
-	writeJSON(w, http.StatusOK, searchResponse{Tracks: rows})
+	writeJSON(w, http.StatusOK, searchResponse{Tracks: s.attachLocalArtwork(r, rawKey, rows)})
+}
+
+// attachLocalArtwork menyalin daftar hasil pencarian dan mengisi artworkURL
+// dengan key serta base URL milik peminta saat ini (tidak pernah disimpan di
+// cache bersama agar key pengguna satu tidak bocor ke pengguna lain).
+func (s *Server) attachLocalArtwork(r *http.Request, rawKey string, rows []searchTrack) []searchTrack {
+	out := make([]searchTrack, len(rows))
+	copy(out, rows)
+	base := ""
+	for i := range out {
+		if out[i].CoverHash == "" {
+			continue
+		}
+		if base == "" {
+			base = s.publicBase(r)
+		}
+		out[i].ArtworkURL = base + "/" + rawKey + "/cover/" + out[i].CoverHash
+	}
+	return out
+}
+
+// handleCover menyajikan sampul album terdeduplikasi berdasarkan sha256.
+// Sampul adalah metadata ringan (tidak memakan kuota track atau slot stream)
+// dan diberi Cache-Control immutable karena URL-nya terikat hash isi.
+func (s *Server) handleCover(w http.ResponseWriter, r *http.Request) {
+	if _, _, _, ok := s.authorize(r); !ok {
+		s.notFound(w)
+		return
+	}
+	if s.lib == nil {
+		s.notFound(w)
+		return
+	}
+	hash := strings.TrimSpace(r.PathValue("hash"))
+	if !isHex64(hash) {
+		s.notFound(w)
+		return
+	}
+
+	cover, err := s.lib.Cover(hash)
+	if err != nil {
+		if errors.Is(err, store.ErrCoverNotFound) {
+			s.notFound(w)
+			return
+		}
+		slog.Error("addon: baca sampul gagal", "hash", hash, "err", err.Error())
+		writeJSON(w, http.StatusInternalServerError, errorBody{Error: "library unavailable"})
+		return
+	}
+
+	etag := `"` + cover.Hash + `"`
+	w.Header().Set("Content-Type", cover.Mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if etagMatch(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(cover.Data)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(cover.Data)
+	}
+}
+
+// isHex64 memeriksa apakah s adalah 64 karakter hex huruf kecil (sha256).
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// etagMatch memeriksa apakah header If-None-Match memuat etag (mendukung daftar
+// berkoma dan prefiks weak W/).
+func etagMatch(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		p = strings.TrimPrefix(p, "W/")
+		if p == "*" || p == etag {
+			return true
+		}
+	}
+	return false
 }
 
 // handleStreamLocal menjawab /{key}/stream/{id} dengan metadata dari baris

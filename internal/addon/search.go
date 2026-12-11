@@ -24,6 +24,10 @@ type searchTrack struct {
 	Format       string `json:"format"`
 	AudioQuality string `json:"audioQuality"`
 	ISRC         string `json:"isrc"`
+	// CoverHash disimpan di cache pencarian (tidak diserialisasi) supaya
+	// artworkURL selalu disusun per request memakai key peminta, bukan key
+	// milik pengguna pertama yang menghangatkan cache.
+	CoverHash string `json:"-"`
 }
 
 // searchResponse adalah badan sukses §8.2.
@@ -39,7 +43,8 @@ type searchError struct {
 
 // handleSearch mem-proxy katalog dan memetakan hasilnya ke bentuk BitChord.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
-	if _, _, _, ok := s.authorize(r); !ok {
+	_, raw, _, ok := s.authorize(r)
+	if !ok {
 		s.notFound(w)
 		return
 	}
@@ -51,7 +56,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.lib != nil {
-		s.handleSearchLocal(w, r, q)
+		s.handleSearchLocal(w, r, raw, q)
 		return
 	}
 

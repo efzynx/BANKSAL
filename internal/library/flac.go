@@ -1,6 +1,7 @@
 package library
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -20,14 +21,17 @@ const (
 	flacMaxBlocks = 256
 )
 
-// parseFLAC membaca blok metadata setelah magic "fLaC". Hanya STREAMINFO dan
-// VORBIS_COMMENT yang dibaca; PICTURE dilewati tanpa dimuat (bisa megabytes).
+// parseFLAC membaca blok metadata setelah magic "fLaC": STREAMINFO,
+// VORBIS_COMMENT, dan PICTURE (dibatasi maxPictureBytes).
 func parseFLAC(b *budget) (Tags, error) {
 	var (
-		info     audio.StreamInfo
-		haveInfo bool
-		comments       = make(map[string][]string)
-		off      int64 = 4
+		info       audio.StreamInfo
+		haveInfo   bool
+		comments   = make(map[string][]string)
+		coverData  []byte
+		coverMime  string
+		coverFront bool
+		off        int64 = 4
 	)
 	header := make([]byte, 4)
 	for blocks := 0; blocks < flacMaxBlocks; blocks++ {
@@ -41,7 +45,7 @@ func parseFLAC(b *budget) (Tags, error) {
 		if typ == flacBlockInvalid {
 			return Tags{}, fmt.Errorf("%w: blok FLAC tipe 127", ErrUnsupported)
 		}
-		if length > maxTagBytes {
+		if typ != flacBlockPicture && length > maxTagBytes {
 			return Tags{}, fmt.Errorf("%w: blok FLAC %d byte", ErrUnsupported, length)
 		}
 
@@ -66,7 +70,20 @@ func parseFLAC(b *budget) (Tags, error) {
 			}
 			parseVorbisComment(buf, comments)
 		case flacBlockPicture:
-			// Sampul bisa puluhan KB–MB; dilewati dengan melompati offset.
+			// Prioritaskan Front Cover (tipe 3); bila belum ada, simpan gambar
+			// sah pertama. Blok terlalu besar atau rusak dilewati tanpa gagalkan lagu.
+			if !coverFront {
+				if raw, ok := b.readPicture(off, length); ok {
+					if picType, mime, data, pok := parseFLACPicture(raw); pok {
+						if picType == 3 || len(coverData) == 0 {
+							coverData, coverMime = data, mime
+							if picType == 3 {
+								coverFront = true
+							}
+						}
+					}
+				}
+			}
 		}
 
 		off += length
@@ -83,6 +100,8 @@ func parseFLAC(b *budget) (Tags, error) {
 		Codec:     CodecFLAC,
 		Container: ContainerFLAC,
 		MimeType:  "audio/flac",
+		CoverData: coverData,
+		CoverMime: coverMime,
 	}
 	if haveInfo {
 		tags.SampleRate = info.SampleRate
@@ -92,6 +111,44 @@ func parseFLAC(b *budget) (Tags, error) {
 	}
 	applyVorbisTags(&tags, comments)
 	return tags, nil
+}
+
+// parseFLACPicture mem-parse struktur RFC 9639 METADATA_BLOCK_PICTURE.
+// MIME "-->" (URL eksternal) diabaikan; hanya byte gambar asli yang diterima.
+func parseFLACPicture(buf []byte) (picType uint32, mime string, data []byte, ok bool) {
+	if len(buf) < 32 {
+		return 0, "", nil, false
+	}
+	picType = binary.BigEndian.Uint32(buf[0:4])
+	mimeLen := int(binary.BigEndian.Uint32(buf[4:8]))
+	pos := 8
+	if mimeLen < 0 || pos+mimeLen+4 > len(buf) {
+		return 0, "", nil, false
+	}
+	declaredMime := string(buf[pos : pos+mimeLen])
+	if declaredMime == "-->" {
+		return 0, "", nil, false
+	}
+	pos += mimeLen
+
+	descLen := int(binary.BigEndian.Uint32(buf[pos : pos+4]))
+	pos += 4
+	if descLen < 0 || pos+descLen+20 > len(buf) {
+		return 0, "", nil, false
+	}
+	pos += descLen + 16 // lewati description + width/height/depth/colors (16 byte)
+
+	dataLen := int(binary.BigEndian.Uint32(buf[pos : pos+4]))
+	pos += 4
+	if dataLen <= 0 || pos+dataLen > len(buf) {
+		return 0, "", nil, false
+	}
+	img := buf[pos : pos+dataLen]
+	sniffed := sniffCoverMime(img)
+	if sniffed == "" {
+		return 0, "", nil, false
+	}
+	return picType, sniffed, img, true
 }
 
 // parseVorbisComment membaca blok: 4 byte panjang vendor (LE), vendor, 4 byte
@@ -139,6 +196,21 @@ func applyVorbisTags(t *Tags, c map[string][]string) {
 	t.DiscNo = atoiTag(first(c, "DISCNUMBER", "DISC"))
 	if y := atoiTag(first(c, "DATE", "YEAR", "ORIGINALDATE")); y > 0 {
 		t.Year = y
+	}
+	t.ISRC = cleanText(first(c, "ISRC"), 32)
+	// Beberapa tagger menaruh gambar sebagai METADATA_BLOCK_PICTURE (base64)
+	// di dalam VORBIS_COMMENT alih-alih blok tipe 6.
+	if len(t.CoverData) == 0 {
+		for _, enc := range c["METADATA_BLOCK_PICTURE"] {
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
+			if err != nil {
+				continue
+			}
+			if _, mime, data, ok := parseFLACPicture(raw); ok {
+				t.CoverData, t.CoverMime = data, mime
+				break
+			}
+		}
 	}
 }
 
