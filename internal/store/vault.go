@@ -1,0 +1,414 @@
+package store
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrStorageNotFound menandai konfigurasi BYO storage tidak ada atau milik akun lain.
+	ErrStorageNotFound = errors.New("store: konfigurasi storage tidak ditemukan")
+	// ErrTokenNotFound menandai token Subsonic atau token API tidak ditemukan.
+	ErrTokenNotFound = errors.New("store: token tidak ditemukan")
+)
+
+// UserStorage adalah konfigurasi BYO Cloudflare R2 / S3 terenkripsi milik satu user.
+type UserStorage struct {
+	ID             string
+	UserID         int64
+	Label          string
+	Provider       string
+	Endpoint       string
+	Bucket         string
+	Region         string
+	Prefix         string
+	AccessKeyEnc   []byte
+	SecretKeyEnc   []byte
+	Status         string
+	LastVerifiedAt *int64
+	CreatedAt      int64
+	UpdatedAt      int64
+}
+
+// UpsertUserStorage menyimpan atau memperbarui satu konfigurasi BYO storage milik user.
+func UpsertUserStorage(db *sql.DB, s UserStorage) (*UserStorage, error) {
+	if db == nil {
+		return nil, errors.New("store: UpsertUserStorage: db nil")
+	}
+	if s.UserID <= 0 || strings.TrimSpace(s.Endpoint) == "" || strings.TrimSpace(s.Bucket) == "" ||
+		len(s.AccessKeyEnc) == 0 || len(s.SecretKeyEnc) == 0 {
+		return nil, fmt.Errorf("%w: konfigurasi BYO storage tidak lengkap", ErrInvalid)
+	}
+	now := time.Now().Unix()
+	if strings.TrimSpace(s.ID) == "" {
+		id, err := newHexID(16)
+		if err != nil {
+			return nil, err
+		}
+		s.ID = id
+	}
+	if strings.TrimSpace(s.Label) == "" {
+		s.Label = s.Bucket
+	}
+	if strings.TrimSpace(s.Provider) == "" {
+		s.Provider = "r2"
+	}
+	if strings.TrimSpace(s.Region) == "" {
+		s.Region = "auto"
+	}
+	if strings.TrimSpace(s.Status) == "" {
+		s.Status = "active"
+	}
+	s.Prefix = strings.Trim(strings.TrimSpace(s.Prefix), "/")
+
+	_, err := db.Exec(`
+		INSERT INTO user_storages
+			(id, user_id, label, provider, endpoint, bucket, region, prefix,
+			 access_key_enc, secret_key_enc, status, last_verified_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			label = excluded.label,
+			provider = excluded.provider,
+			endpoint = excluded.endpoint,
+			bucket = excluded.bucket,
+			region = excluded.region,
+			prefix = excluded.prefix,
+			access_key_enc = excluded.access_key_enc,
+			secret_key_enc = excluded.secret_key_enc,
+			status = excluded.status,
+			updated_at = excluded.updated_at
+		WHERE user_storages.user_id = excluded.user_id`,
+		s.ID, s.UserID, s.Label, s.Provider, s.Endpoint, s.Bucket, s.Region, s.Prefix,
+		s.AccessKeyEnc, s.SecretKeyEnc, s.Status, s.LastVerifiedAt, now, now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: simpan BYO storage: %w", err)
+	}
+	return GetUserStorage(db, s.UserID, s.ID)
+}
+
+// ListUserStorages mengembalikan semua BYO storage milik satu user.
+func ListUserStorages(db *sql.DB, userID int64) ([]UserStorage, error) {
+	if db == nil {
+		return nil, errors.New("store: ListUserStorages: db nil")
+	}
+	rows, err := db.Query(
+		`SELECT `+userStorageCols+` FROM user_storages WHERE user_id = ? ORDER BY created_at ASC`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar BYO storage: %w", err)
+	}
+	defer rows.Close()
+	var out []UserStorage
+	for rows.Next() {
+		st, err := scanUserStorage(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan BYO storage: %w", err)
+		}
+		out = append(out, *st)
+	}
+	return out, rows.Err()
+}
+
+// GetUserStorage mengambil satu BYO storage milik userID (isolasi per akun).
+func GetUserStorage(db *sql.DB, userID int64, id string) (*UserStorage, error) {
+	if db == nil {
+		return nil, errors.New("store: GetUserStorage: db nil")
+	}
+	row := db.QueryRow(
+		`SELECT `+userStorageCols+` FROM user_storages WHERE id = ? AND user_id = ?`,
+		id, userID,
+	)
+	st, err := scanUserStorage(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrStorageNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: baca BYO storage %s: %w", id, err)
+	}
+	return st, nil
+}
+
+// MarkUserStorageVerified mencatat waktu verifikasi koneksi terakhir.
+func MarkUserStorageVerified(db *sql.DB, userID int64, id, status string) error {
+	if db == nil {
+		return errors.New("store: MarkUserStorageVerified: db nil")
+	}
+	now := time.Now().Unix()
+	res, err := db.Exec(
+		`UPDATE user_storages SET status = ?, last_verified_at = ?, updated_at = ?
+		 WHERE id = ? AND user_id = ?`,
+		status, now, now, id, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: verifikasi BYO storage %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrStorageNotFound
+	}
+	return nil
+}
+
+// DeleteUserStorage menghapus BYO storage milik user (cascade menghapus track terindeksnya).
+func DeleteUserStorage(db *sql.DB, userID int64, id string) error {
+	if db == nil {
+		return errors.New("store: DeleteUserStorage: db nil")
+	}
+	res, err := db.Exec(`DELETE FROM user_storages WHERE id = ? AND user_id = ?`, id, userID)
+	if err != nil {
+		return fmt.Errorf("store: hapus BYO storage %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrStorageNotFound
+	}
+	bumpTracksVersion()
+	return nil
+}
+
+const userStorageCols = `id, user_id, label, provider, endpoint, bucket, region, prefix,
+	access_key_enc, secret_key_enc, status, last_verified_at, created_at, updated_at`
+
+func scanUserStorage(s scanner) (*UserStorage, error) {
+	var (
+		st           UserStorage
+		lastVerified sql.NullInt64
+	)
+	if err := s.Scan(
+		&st.ID, &st.UserID, &st.Label, &st.Provider, &st.Endpoint, &st.Bucket,
+		&st.Region, &st.Prefix, &st.AccessKeyEnc, &st.SecretKeyEnc, &st.Status,
+		&lastVerified, &st.CreatedAt, &st.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if lastVerified.Valid {
+		v := lastVerified.Int64
+		st.LastVerifiedAt = &v
+	}
+	return &st, nil
+}
+
+// ---- Token OpenSubsonic (App Password terenkripsi per user) ---------------
+
+// SubsonicToken adalah kredensial khusus OpenSubsonic untuk satu akun.
+type SubsonicToken struct {
+	UserID     int64
+	Username   string
+	SecretEnc  []byte
+	CreatedAt  int64
+	LastUsedAt *int64
+}
+
+// UpsertSubsonicToken menyimpan atau mengganti App Password OpenSubsonic terenkripsi.
+func UpsertSubsonicToken(db *sql.DB, userID int64, username string, secretEnc []byte) error {
+	if db == nil {
+		return errors.New("store: UpsertSubsonicToken: db nil")
+	}
+	username = strings.TrimSpace(username)
+	if userID <= 0 || username == "" || len(secretEnc) == 0 {
+		return fmt.Errorf("%w: token subsonic tidak lengkap", ErrInvalid)
+	}
+	now := time.Now().Unix()
+	_, err := db.Exec(`
+		INSERT INTO subsonic_tokens (user_id, username, secret_enc, created_at, last_used_at)
+		VALUES (?, ?, ?, ?, NULL)
+		ON CONFLICT(user_id) DO UPDATE SET
+			username = excluded.username,
+			secret_enc = excluded.secret_enc,
+			created_at = excluded.created_at,
+			last_used_at = NULL`,
+		userID, username, secretEnc, now,
+	)
+	if err != nil {
+		return fmt.Errorf("store: simpan subsonic token: %w", err)
+	}
+	return nil
+}
+
+// GetSubsonicTokenByUsername mengambil token Subsonic lewat username (case-insensitive).
+func GetSubsonicTokenByUsername(db *sql.DB, username string) (*SubsonicToken, error) {
+	if db == nil {
+		return nil, errors.New("store: GetSubsonicTokenByUsername: db nil")
+	}
+	row := db.QueryRow(
+		`SELECT user_id, username, secret_enc, created_at, last_used_at FROM subsonic_tokens WHERE username = ?`,
+		strings.TrimSpace(username),
+	)
+	return scanSubsonicToken(row)
+}
+
+// GetSubsonicTokenByUser mengambil token Subsonic milik userID.
+func GetSubsonicTokenByUser(db *sql.DB, userID int64) (*SubsonicToken, error) {
+	if db == nil {
+		return nil, errors.New("store: GetSubsonicTokenByUser: db nil")
+	}
+	row := db.QueryRow(
+		`SELECT user_id, username, secret_enc, created_at, last_used_at FROM subsonic_tokens WHERE user_id = ?`,
+		userID,
+	)
+	return scanSubsonicToken(row)
+}
+
+// DeleteSubsonicToken mencabut akses OpenSubsonic milik userID.
+func DeleteSubsonicToken(db *sql.DB, userID int64) error {
+	if db == nil {
+		return errors.New("store: DeleteSubsonicToken: db nil")
+	}
+	_, err := db.Exec(`DELETE FROM subsonic_tokens WHERE user_id = ?`, userID)
+	return err
+}
+
+// TouchSubsonicToken mencatat waktu pemakaian terakhir.
+func TouchSubsonicToken(db *sql.DB, userID int64) {
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec(`UPDATE subsonic_tokens SET last_used_at = ? WHERE user_id = ?`, time.Now().Unix(), userID)
+}
+
+func scanSubsonicToken(s scanner) (*SubsonicToken, error) {
+	var (
+		t        SubsonicToken
+		lastUsed sql.NullInt64
+	)
+	if err := s.Scan(&t.UserID, &t.Username, &t.SecretEnc, &t.CreatedAt, &lastUsed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrTokenNotFound
+		}
+		return nil, fmt.Errorf("store: scan subsonic token: %w", err)
+	}
+	if lastUsed.Valid {
+		v := lastUsed.Int64
+		t.LastUsedAt = &v
+	}
+	return &t, nil
+}
+
+// ---- Token API Native (Bearer token untuk klien Rust banksal-player) ------
+
+// APITokenPrefix adalah awalan token Bearer native player.
+const APITokenPrefix = "bks_pat_"
+
+// APIToken adalah satu baris tabel api_tokens (token mentah hanya tampil saat dibuat).
+type APIToken struct {
+	ID         string
+	UserID     int64
+	Name       string
+	Scopes     string
+	CreatedAt  int64
+	LastUsedAt *int64
+	RevokedAt  *int64
+}
+
+// CreateAPIToken menerbitkan Bearer token baru untuk userID dan mengembalikan
+// (record, plainToken).
+func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, string, error) {
+	if db == nil {
+		return nil, "", errors.New("store: CreateAPIToken: db nil")
+	}
+	name = strings.TrimSpace(name)
+	if userID <= 0 || name == "" {
+		return nil, "", fmt.Errorf("%w: nama token wajib diisi", ErrInvalid)
+	}
+	if strings.TrimSpace(scopes) == "" {
+		scopes = "player"
+	}
+	id, err := newHexID(16)
+	if err != nil {
+		return nil, "", err
+	}
+	rawSecret, err := newHexID(24)
+	if err != nil {
+		return nil, "", err
+	}
+	plain := APITokenPrefix + rawSecret
+	sum := sha256.Sum256([]byte(plain))
+	hash := hex.EncodeToString(sum[:])
+	now := time.Now().Unix()
+
+	_, err = db.Exec(
+		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		id, userID, name, hash, scopes, now,
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("store: simpan api token: %w", err)
+	}
+	return &APIToken{
+		ID:        id,
+		UserID:    userID,
+		Name:      name,
+		Scopes:    scopes,
+		CreatedAt: now,
+	}, plain, nil
+}
+
+// FindAPIToken memverifikasi Bearer token aktif lewat SHA-256.
+func FindAPIToken(db *sql.DB, plain string) (*APIToken, error) {
+	if db == nil {
+		return nil, errors.New("store: FindAPIToken: db nil")
+	}
+	plain = strings.TrimSpace(plain)
+	if plain == "" {
+		return nil, ErrTokenNotFound
+	}
+	sum := sha256.Sum256([]byte(plain))
+	hash := hex.EncodeToString(sum[:])
+	var (
+		t        APIToken
+		lastUsed sql.NullInt64
+		revoked  sql.NullInt64
+	)
+	err := db.QueryRow(
+		`SELECT id, user_id, name, scopes, created_at, last_used_at, revoked_at
+		 FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL`,
+		hash,
+	).Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &lastUsed, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrTokenNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: cari api token: %w", err)
+	}
+	if lastUsed.Valid {
+		v := lastUsed.Int64
+		t.LastUsedAt = &v
+	}
+	if revoked.Valid {
+		v := revoked.Int64
+		t.RevokedAt = &v
+	}
+	return &t, nil
+}
+
+// RevokeAPIToken mencabut satu token API milik userID.
+func RevokeAPIToken(db *sql.DB, userID int64, id string) error {
+	if db == nil {
+		return errors.New("store: RevokeAPIToken: db nil")
+	}
+	res, err := db.Exec(
+		`UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+		time.Now().Unix(), id, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: cabut api token %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrTokenNotFound
+	}
+	return nil
+}
+
+func newHexID(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("store: baca byte acak: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}

@@ -382,6 +382,11 @@ func readIlstData(t *Tags, b *budget, typ string, payload, end int64) error {
 		t.AlbumArtist = cleanText(decodeIlstText(dataType, buf), 300)
 	case "\xa9day":
 		t.Year = atoiTag(decodeIlstText(dataType, buf))
+	case "\xa9lyr":
+		txt, synced := CleanLyrics(decodeIlstText(dataType, buf))
+		if txt != "" && (synced || t.Lyrics == "") {
+			t.Lyrics, t.LyricsSynced = txt, synced
+		}
 	case "trkn":
 		t.TrackNo = beUint16At(buf, 2)
 	case "disk":

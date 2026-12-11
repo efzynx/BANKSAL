@@ -225,10 +225,10 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [x] Pastikan seluruh tes Go & endpoint kompatibilitas BitChord Addon (`:8081`) tetap hijau.
 
 ### Fase 1 — Fondasi Skema Hybrid, Lirik & Keamanan Enkripsi
-- [ ] Migrasi SQLite ke skema v7: tambah kolom `tier`, `storage_quota_bytes`, `storage_used_bytes`, `byo_storage_enabled`, `byo_expires_at` pada `users`; `scope`, `owner_user_id`, `storage_id`, `lyrics_text`, `lyrics_synced` pada `tracks`; buat tabel `user_storages`, `playlists`, `playlist_tracks`, `favorites`, `play_history`, `subsonic_tokens`, `api_tokens`.
-- [ ] Tambah paket enkripsi `internal/crypto` (AES-256-GCM dengan AAD berbasis `BANKSAL_ENCRYPTION_KEY`) dan validasi endpoint anti-SSRF untuk BYO R2.
-- [ ] Perluas ekstraktor metadata (`internal/audio` & `internal/library`) untuk membaca tag lirik tertanam (`LYRICS`/`UNSYNCEDLYRICS` FLAC & `©lyr` MP4) serta file `.lrc` pendamping.
-- [ ] Tambah unit test menyeluruh untuk isolasi query Global vs Personal (memastikan user A tidak pernah bisa melihat/memutar track milik user B).
+- [x] Migrasi SQLite ke skema v7: tambah kolom `tier`, `storage_quota_bytes`, `storage_used_bytes`, `byo_storage_enabled`, `byo_expires_at` pada `users`; `scope`, `owner_user_id`, `storage_id`, `lyrics_text`, `lyrics_synced` pada `tracks`; buat tabel `user_storages`, `playlists`, `playlist_tracks`, `favorites`, `play_history`, `subsonic_tokens`, `api_tokens`.
+- [x] Tambah paket enkripsi `internal/secretbox` (AES-256-GCM dengan AAD berbasis `BANKSAL_ENCRYPTION_KEY`) dan validasi endpoint anti-SSRF untuk BYO R2.
+- [x] Perluas ekstraktor metadata (`internal/library`) untuk membaca tag lirik tertanam (`LYRICS`/`UNSYNCEDLYRICS`/`SYNCEDLYRICS` FLAC & `©lyr` MP4) serta file `.lrc` pendamping.
+- [x] Tambah unit test menyeluruh untuk isolasi query Global vs Personal (memastikan user A tidak pernah bisa melihat/memutar track milik user B).
 
 ### Fase 2 — Backend API Player Mandiri, Vault Pribadi & BYO R2
 - [ ] Implementasi endpoint `/api/v1/library/*` (albums, artists, tracks, stream presigned, lyrics) dengan filter `scope=all|global|personal`.

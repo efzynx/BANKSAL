@@ -715,6 +715,13 @@ func readOne(fullPath, key string) (store.Track, *store.Cover, bool, error) {
 	if err != nil {
 		return store.Track{}, nil, false, err
 	}
+	if !tags.LyricsSynced {
+		if lrcText, lrcSynced, ok := ReadSidecarLRC(fullPath); ok {
+			if lrcSynced || tags.Lyrics == "" {
+				tags.Lyrics, tags.LyricsSynced = lrcText, lrcSynced
+			}
+		}
+	}
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -754,23 +761,25 @@ func trackFromTags(nameForTitle, key string, size int64, tags Tags, hash string)
 	}
 
 	return store.Track{
-		Path:        key,
-		Title:       title,
-		Artist:      artist,
-		Album:       tags.Album,
-		AlbumArtist: tags.AlbumArtist,
-		TrackNo:     tags.TrackNo,
-		DiscNo:      tags.DiscNo,
-		Year:        tags.Year,
-		DurationMS:  tags.DurationMS,
-		Codec:       tags.Codec,
-		SampleRate:  tags.SampleRate,
-		BitDepth:    tags.BitDepth,
-		Channels:    tags.Channels,
-		Bitrate:     bitrate,
-		SizeBytes:   size,
-		ContentHash: hash,
-		ISRC:        tags.ISRC,
+		Path:         key,
+		Title:        title,
+		Artist:       artist,
+		Album:        tags.Album,
+		AlbumArtist:  tags.AlbumArtist,
+		TrackNo:      tags.TrackNo,
+		DiscNo:       tags.DiscNo,
+		Year:         tags.Year,
+		DurationMS:   tags.DurationMS,
+		Codec:        tags.Codec,
+		SampleRate:   tags.SampleRate,
+		BitDepth:     tags.BitDepth,
+		Channels:     tags.Channels,
+		Bitrate:      bitrate,
+		SizeBytes:    size,
+		ContentHash:  hash,
+		ISRC:         tags.ISRC,
+		LyricsText:   tags.Lyrics,
+		LyricsSynced: tags.LyricsSynced,
 	}
 }
 

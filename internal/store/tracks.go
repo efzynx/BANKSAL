@@ -12,31 +12,76 @@ import (
 	"unicode"
 )
 
-// Track adalah satu baris tabel tracks: metadata hasil baca tag plus ukuran dan
-// hash isi berkas. `Path` adalah kunci objek di storage (relatif terhadap akar
-// pustaka), bukan path absolut.
+// Scope track di pustaka Hybrid BANKSAL v2.
+const (
+	// TrackScopeGlobal adalah katalog bersama yang dikelola admin.
+	TrackScopeGlobal = "global"
+	// TrackScopePersonal adalah Vault Pribadi terisolasi milik satu akun.
+	TrackScopePersonal = "personal"
+)
+
+// ScopeFilter memilih cakupan pembacaan katalog untuk satu pengguna.
+type ScopeFilter string
+
+const (
+	ScopeAll      ScopeFilter = "all"
+	ScopeGlobal   ScopeFilter = "global"
+	ScopePersonal ScopeFilter = "personal"
+)
+
+// NormalizeScope mengubah input query menjadi ScopeFilter yang sah.
+func NormalizeScope(raw string) ScopeFilter {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(ScopeGlobal):
+		return ScopeGlobal
+	case string(ScopePersonal):
+		return ScopePersonal
+	default:
+		return ScopeAll
+	}
+}
+
+// Track adalah satu baris tabel tracks: metadata hasil baca tag plus ukuran,
+// hash isi berkas, kepemilikan pustaka (global vs personal/BYO), dan lirik.
 type Track struct {
-	ID          string
-	Path        string
-	Title       string
-	Artist      string
-	Album       string
-	AlbumArtist string
-	TrackNo     int
-	DiscNo      int
-	Year        int
-	DurationMS  int64
-	Codec       string
-	SampleRate  int
-	BitDepth    int
-	Channels    int
-	Bitrate     int64
-	SizeBytes   int64
-	ContentHash string
-	CoverHash   string
-	ISRC        string
-	AddedAt     int64
-	UpdatedAt   int64
+	ID           string
+	Path         string
+	Title        string
+	Artist       string
+	Album        string
+	AlbumArtist  string
+	TrackNo      int
+	DiscNo       int
+	Year         int
+	DurationMS   int64
+	Codec        string
+	SampleRate   int
+	BitDepth     int
+	Channels     int
+	Bitrate      int64
+	SizeBytes    int64
+	ContentHash  string
+	CoverHash    string
+	ISRC         string
+	Scope        string
+	OwnerUserID  *int64
+	StorageID    *string
+	LyricsText   string
+	LyricsSynced bool
+	AddedAt      int64
+	UpdatedAt    int64
+}
+
+// TrackVisibleTo melaporkan apakah viewerUserID berhak melihat/memutar track t.
+// Track global terbuka untuk semua akun sah; track personal hanya untuk pemiliknya.
+func TrackVisibleTo(t *Track, viewerUserID int64) bool {
+	if t == nil {
+		return false
+	}
+	if t.Scope == "" || t.Scope == TrackScopeGlobal {
+		return true
+	}
+	return t.Scope == TrackScopePersonal && t.OwnerUserID != nil && viewerUserID > 0 && *t.OwnerUserID == viewerUserID
 }
 
 // Cover adalah gambar sampul terdeduplikasi yang disimpan berdasarkan sha256
@@ -134,6 +179,35 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 	if strings.TrimSpace(t.Path) == "" {
 		return 0, fmt.Errorf("%w: path kosong", ErrInvalid)
 	}
+	scope := strings.TrimSpace(t.Scope)
+	if scope == "" {
+		scope = TrackScopeGlobal
+	}
+	switch scope {
+	case TrackScopeGlobal:
+		t.OwnerUserID = nil
+		t.StorageID = nil
+	case TrackScopePersonal:
+		if t.OwnerUserID == nil || *t.OwnerUserID <= 0 {
+			return 0, fmt.Errorf("%w: track personal wajib memiliki owner_user_id", ErrInvalid)
+		}
+	default:
+		return 0, fmt.Errorf("%w: scope track %q tidak dikenal", ErrInvalid, scope)
+	}
+	t.Scope = scope
+
+	storageKey := ""
+	if t.StorageID != nil {
+		storageKey = strings.TrimSpace(*t.StorageID)
+		if storageKey == "" {
+			t.StorageID = nil
+		}
+	}
+	var ownerKey int64
+	if t.OwnerUserID != nil {
+		ownerKey = *t.OwnerUserID
+	}
+
 	now := time.Now().Unix()
 
 	tx, err := db.Begin()
@@ -143,20 +217,31 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 	defer tx.Rollback()
 
 	var (
-		existingID string
-		oldHash    sql.NullString
-		oldCover   string
-		oldISRC    string
+		existingID    string
+		oldHash       sql.NullString
+		oldCover      string
+		oldISRC       string
+		oldLyrics     string
+		oldLyricsSync int
+		existingOwner sql.NullInt64
+		existingScope string
 	)
 	err = tx.QueryRow(
-		`SELECT id, content_hash, COALESCE(cover_hash, ''), COALESCE(isrc, '') FROM tracks WHERE path = ?`,
-		t.Path,
-	).Scan(&existingID, &oldHash, &oldCover, &oldISRC)
+		`SELECT id, content_hash, COALESCE(cover_hash, ''), COALESCE(isrc, ''),
+		        COALESCE(lyrics_text, ''), lyrics_synced, owner_user_id, scope
+		 FROM tracks
+		 WHERE COALESCE(storage_id, '') = ? AND path = ?`,
+		storageKey, t.Path,
+	).Scan(&existingID, &oldHash, &oldCover, &oldISRC, &oldLyrics, &oldLyricsSync, &existingOwner, &existingScope)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if t.ContentHash != "" {
 			var other string
-			switch err := tx.QueryRow(`SELECT id FROM tracks WHERE content_hash = ?`, t.ContentHash).Scan(&other); {
+			switch err := tx.QueryRow(
+				`SELECT id FROM tracks
+				 WHERE scope = ? AND COALESCE(owner_user_id, 0) = ? AND COALESCE(storage_id, '') = ? AND content_hash = ?`,
+				t.Scope, ownerKey, storageKey, t.ContentHash,
+			).Scan(&other); {
 			case err == nil:
 				_ = tx.Rollback()
 				return TrackDuplicate, nil
@@ -174,13 +259,15 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 		_, err = tx.Exec(`INSERT INTO tracks
 			(id, path, title, artist, album, album_artist, track_no, disc_no, year,
 			 duration_ms, codec, sample_rate, bit_depth, channels, bitrate,
-			 size_bytes, content_hash, cover_hash, isrc, added_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 size_bytes, content_hash, cover_hash, isrc, scope, owner_user_id,
+			 storage_id, lyrics_text, lyrics_synced, added_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, t.Path, t.Title, t.Artist, nullText(t.Album), nullText(t.AlbumArtist),
 			nullInt(t.TrackNo), nullInt(t.DiscNo), nullInt(t.Year),
 			t.DurationMS, t.Codec, nullInt(t.SampleRate), nullInt(t.BitDepth),
 			nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash),
-			nullText(t.CoverHash), nullText(t.ISRC), now, now)
+			nullText(t.CoverHash), nullText(t.ISRC), t.Scope, t.OwnerUserID,
+			t.StorageID, nullText(t.LyricsText), boolInt(t.LyricsSynced), now, now)
 		if err != nil {
 			return 0, fmt.Errorf("store: simpan track %s: %w", t.Path, err)
 		}
@@ -194,8 +281,14 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 		return 0, fmt.Errorf("store: cari track %s: %w", t.Path, err)
 	}
 
+	// Tolak menimpa track milik scope/owner berbeda pada path yang sama.
+	if existingScope != t.Scope || (existingOwner.Valid && existingOwner.Int64 != ownerKey) || (!existingOwner.Valid && ownerKey != 0) {
+		return 0, fmt.Errorf("%w: path %q sudah dimiliki scope/akun lain", ErrInvalid, t.Path)
+	}
+
 	if oldHash.Valid && t.ContentHash != "" && oldHash.String == t.ContentHash &&
-		oldCover == strings.TrimSpace(t.CoverHash) && oldISRC == strings.TrimSpace(t.ISRC) {
+		oldCover == strings.TrimSpace(t.CoverHash) && oldISRC == strings.TrimSpace(t.ISRC) &&
+		oldLyrics == strings.TrimSpace(t.LyricsText) && (oldLyricsSync != 0) == t.LyricsSynced {
 		_ = tx.Rollback()
 		return TrackUnchanged, nil
 	}
@@ -203,13 +296,15 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 			title = ?, artist = ?, album = ?, album_artist = ?, track_no = ?,
 			disc_no = ?, year = ?, duration_ms = ?, codec = ?, sample_rate = ?,
 			bit_depth = ?, channels = ?, bitrate = ?, size_bytes = ?,
-			content_hash = ?, cover_hash = ?, isrc = ?, updated_at = ?
+			content_hash = ?, cover_hash = ?, isrc = ?, lyrics_text = ?,
+			lyrics_synced = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, t.Artist, nullText(t.Album), nullText(t.AlbumArtist),
 		nullInt(t.TrackNo), nullInt(t.DiscNo), nullInt(t.Year),
 		t.DurationMS, t.Codec, nullInt(t.SampleRate), nullInt(t.BitDepth),
 		nullInt(t.Channels), t.Bitrate, t.SizeBytes, nullText(t.ContentHash),
-		nullText(t.CoverHash), nullText(t.ISRC), now,
+		nullText(t.CoverHash), nullText(t.ISRC), nullText(t.LyricsText),
+		boolInt(t.LyricsSynced), now,
 		existingID)
 	if err != nil {
 		return 0, fmt.Errorf("store: perbarui track %s: %w", t.Path, err)
@@ -221,7 +316,7 @@ func UpsertTrack(db *sql.DB, t Track) (UpsertOutcome, error) {
 	return TrackUpdated, nil
 }
 
-// GetTrack mencari satu track lewat id.
+// GetTrack mencari satu track lewat id tanpa filter pemilik (untuk internal/admin).
 func GetTrack(db *sql.DB, id string) (*Track, error) {
 	if db == nil {
 		return nil, errors.New("store: GetTrack: db nil")
@@ -240,12 +335,45 @@ func GetTrack(db *sql.DB, id string) (*Track, error) {
 	return t, nil
 }
 
-// SearchTracks mencari lewat indeks FTS5. Setiap kata menjadi frasa prefix
-// ("tulus"*) yang dirangkai AND, jadi "kelana tul" menemukan Kelana Tulus.
-// Query tanpa huruf/angka menghasilkan daftar kosong, bukan error.
+// GetGlobalTrack mencari satu track dengan syarat scope = 'global'. Dipakai
+// antarmuka Addon eksternal agar track Vault Pribadi tidak pernah bocor.
+func GetGlobalTrack(db *sql.DB, id string) (*Track, error) {
+	t, err := GetTrack(db, id)
+	if err != nil {
+		return nil, err
+	}
+	if t.Scope != TrackScopeGlobal {
+		return nil, ErrTrackNotFound
+	}
+	return t, nil
+}
+
+// GetTrackVisible mencari satu track dan menegakkan isolasi pustaka: mengembalikan
+// ErrTrackNotFound bila track berada di Vault Pribadi milik user lain.
+func GetTrackVisible(db *sql.DB, id string, viewerUserID int64) (*Track, error) {
+	t, err := GetTrack(db, id)
+	if err != nil {
+		return nil, err
+	}
+	if !TrackVisibleTo(t, viewerUserID) {
+		return nil, ErrTrackNotFound
+	}
+	return t, nil
+}
+
+// SearchTracks mencari katalog GLOBAL lewat FTS5 (dipakai antarmuka addon dan
+// pemanggil lama). Tidak pernah mengembalikan track Vault Pribadi.
 func SearchTracks(db *sql.DB, q string, limit int) ([]Track, error) {
+	return SearchTracksScoped(db, 0, ScopeGlobal, q, limit)
+}
+
+// SearchTracksScoped mencari katalog FTS5 dengan isolasi ketat per akun:
+//   - ScopeGlobal: hanya katalog global
+//   - ScopePersonal: hanya Vault Pribadi milik viewerUserID
+//   - ScopeAll: katalog global + Vault Pribadi milik viewerUserID
+func SearchTracksScoped(db *sql.DB, viewerUserID int64, scope ScopeFilter, q string, limit int) ([]Track, error) {
 	if db == nil {
-		return nil, errors.New("store: SearchTracks: db nil")
+		return nil, errors.New("store: SearchTracksScoped: db nil")
 	}
 	match := ftsQuery(q)
 	if match == "" {
@@ -254,11 +382,17 @@ func SearchTracks(db *sql.DB, q string, limit int) ([]Track, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 15
 	}
+	whereScope, scopeArgs := scopeWhereClause("tracks", viewerUserID, scope)
+	args := make([]any, 0, 2+len(scopeArgs))
+	args = append(args, match)
+	args = append(args, scopeArgs...)
+	args = append(args, limit)
+
 	rows, err := db.Query(`SELECT `+trackColumnsQualified+`
 		FROM tracks_fts JOIN tracks ON tracks.rowid = tracks_fts.rowid
-		WHERE tracks_fts MATCH ?
+		WHERE tracks_fts MATCH ? AND `+whereScope+`
 		ORDER BY bm25(tracks_fts), tracks.title COLLATE NOCASE
-		LIMIT ?`, match, limit)
+		LIMIT ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: cari track %q: %w", q, err)
 	}
@@ -278,13 +412,121 @@ func SearchTracks(db *sql.DB, q string, limit int) ([]Track, error) {
 	return out, nil
 }
 
-// CountTracks melaporkan jumlah track di katalog.
+// TrackListOpts mengatur filter penjelajahan pustaka untuk player.
+type TrackListOpts struct {
+	Scope     ScopeFilter
+	Artist    string
+	Album     string
+	StorageID string
+	Limit     int
+	Offset    int
+}
+
+// ListTracksScoped mengembalikan daftar track yang boleh dilihat viewerUserID
+// beserta total cocoknya (untuk paginasi).
+func ListTracksScoped(db *sql.DB, viewerUserID int64, opts TrackListOpts) ([]Track, int, error) {
+	if db == nil {
+		return nil, 0, errors.New("store: ListTracksScoped: db nil")
+	}
+	whereScope, args := scopeWhereClause("tracks", viewerUserID, opts.Scope)
+	conds := []string{whereScope}
+	if a := strings.TrimSpace(opts.Artist); a != "" {
+		conds = append(conds, "(tracks.artist = ? COLLATE NOCASE OR COALESCE(tracks.album_artist, '') = ? COLLATE NOCASE)")
+		args = append(args, a, a)
+	}
+	if alb := strings.TrimSpace(opts.Album); alb != "" {
+		conds = append(conds, "COALESCE(tracks.album, '') = ? COLLATE NOCASE")
+		args = append(args, alb)
+	}
+	if st := strings.TrimSpace(opts.StorageID); st != "" {
+		conds = append(conds, "tracks.storage_id = ?")
+		args = append(args, st)
+	}
+	whereSQL := " WHERE " + strings.Join(conds, " AND ")
+
+	var total int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tracks`+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("store: hitung track scoped: %w", err)
+	}
+
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 500 {
+		limit = 500
+	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	qArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := db.Query(
+		`SELECT `+trackColumnsQualified+` FROM tracks`+whereSQL+`
+		 ORDER BY COALESCE(tracks.album, '') COLLATE NOCASE, tracks.disc_no, tracks.track_no, tracks.title COLLATE NOCASE
+		 LIMIT ? OFFSET ?`, qArgs...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: daftar track scoped: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Track, 0, limit)
+	for rows.Next() {
+		t, err := scanTrack(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("store: scan track scoped: %w", err)
+		}
+		out = append(out, *t)
+	}
+	return out, total, rows.Err()
+}
+
+// DeleteTrackByIDForOwner menghapus satu track Vault Pribadi milik ownerUserID.
+// Mengembalikan ErrTrackNotFound bila track global atau milik akun lain.
+func DeleteTrackByIDForOwner(db *sql.DB, id string, ownerUserID int64) error {
+	if db == nil {
+		return errors.New("store: DeleteTrackByIDForOwner: db nil")
+	}
+	res, err := db.Exec(
+		`DELETE FROM tracks WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`,
+		id, ownerUserID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: hapus track personal %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrTrackNotFound
+	}
+	bumpTracksVersion()
+	return nil
+}
+
+// scopeWhereClause menyusun klausa isolasi SQL yang pasti aman untuk satu user.
+func scopeWhereClause(table string, viewerUserID int64, scope ScopeFilter) (string, []any) {
+	switch scope {
+	case ScopeGlobal:
+		return table + ".scope = 'global'", nil
+	case ScopePersonal:
+		if viewerUserID <= 0 {
+			return "1 = 0", nil
+		}
+		return "(" + table + ".scope = 'personal' AND " + table + ".owner_user_id = ?)", []any{viewerUserID}
+	default: // ScopeAll
+		if viewerUserID <= 0 {
+			return table + ".scope = 'global'", nil
+		}
+		return "(" + table + ".scope = 'global' OR (" + table + ".scope = 'personal' AND " + table + ".owner_user_id = ?))", []any{viewerUserID}
+	}
+}
+
+// CountTracks melaporkan jumlah track GLOBAL di katalog.
 func CountTracks(db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, errors.New("store: CountTracks: db nil")
 	}
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM tracks`).Scan(&n); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tracks WHERE scope = 'global'`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: hitung track: %w", err)
 	}
 	return n, nil
@@ -402,7 +644,9 @@ func ftsQuery(q string) string {
 const trackColumns = `id, path, title, artist, COALESCE(album, ''), COALESCE(album_artist, ''),
 	track_no, disc_no, year, COALESCE(duration_ms, 0), codec, COALESCE(sample_rate, 0),
 	COALESCE(bit_depth, 0), COALESCE(channels, 0), COALESCE(bitrate, 0), size_bytes,
-	COALESCE(content_hash, ''), COALESCE(cover_hash, ''), COALESCE(isrc, ''), added_at, updated_at`
+	COALESCE(content_hash, ''), COALESCE(cover_hash, ''), COALESCE(isrc, ''),
+	scope, owner_user_id, storage_id, COALESCE(lyrics_text, ''), lyrics_synced,
+	added_at, updated_at`
 
 // trackColumnsQualified adalah trackColumns dengan prefix tabel, dipakai query
 // yang menggabungkan tracks dengan indeks FTS (keduanya punya kolom title).
@@ -412,23 +656,38 @@ const trackColumnsQualified = `tracks.id, tracks.path, tracks.title, tracks.arti
 	COALESCE(tracks.sample_rate, 0), COALESCE(tracks.bit_depth, 0),
 	COALESCE(tracks.channels, 0), COALESCE(tracks.bitrate, 0), tracks.size_bytes,
 	COALESCE(tracks.content_hash, ''), COALESCE(tracks.cover_hash, ''), COALESCE(tracks.isrc, ''),
-	tracks.added_at, tracks.updated_at`
+	tracks.scope, tracks.owner_user_id, tracks.storage_id, COALESCE(tracks.lyrics_text, ''),
+	tracks.lyrics_synced, tracks.added_at, tracks.updated_at`
 
 // scanTrack memetakan satu baris (dengan urutan trackColumns) ke Track.
 func scanTrack(s scanner) (*Track, error) {
 	var (
 		t                     Track
 		trackNo, discNo, year sql.NullInt64
+		ownerID               sql.NullInt64
+		storageID             sql.NullString
+		lyricsSynced          int
 	)
 	if err := s.Scan(
 		&t.ID, &t.Path, &t.Title, &t.Artist, &t.Album, &t.AlbumArtist,
 		&trackNo, &discNo, &year, &t.DurationMS, &t.Codec, &t.SampleRate,
 		&t.BitDepth, &t.Channels, &t.Bitrate, &t.SizeBytes,
-		&t.ContentHash, &t.CoverHash, &t.ISRC, &t.AddedAt, &t.UpdatedAt,
+		&t.ContentHash, &t.CoverHash, &t.ISRC,
+		&t.Scope, &ownerID, &storageID, &t.LyricsText, &lyricsSynced,
+		&t.AddedAt, &t.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
 	t.TrackNo, t.DiscNo, t.Year = int(trackNo.Int64), int(discNo.Int64), int(year.Int64)
+	if ownerID.Valid {
+		v := ownerID.Int64
+		t.OwnerUserID = &v
+	}
+	if storageID.Valid {
+		v := storageID.String
+		t.StorageID = &v
+	}
+	t.LyricsSynced = lyricsSynced != 0
 	return &t, nil
 }
 
