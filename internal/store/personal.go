@@ -240,6 +240,50 @@ func RemovePlaylistTrack(db *sql.DB, userID int64, playlistID string, position i
 	return tx.Commit()
 }
 
+// ReplacePlaylistTracks mengganti seluruh isi track pada playlist milik userID
+// dengan urutan trackIDs baru (dipakai OpenSubsonic createPlaylist?playlistId=...).
+// Track yang tidak terlihat oleh userID diabaikan secara diam-diam.
+func ReplacePlaylistTracks(db *sql.DB, userID int64, playlistID string, trackIDs []string) error {
+	if db == nil {
+		return errors.New("store: ReplacePlaylistTracks: db nil")
+	}
+	if _, err := GetPlaylist(db, userID, playlistID); err != nil {
+		return err
+	}
+	visible := make([]string, 0, len(trackIDs))
+	for _, tid := range trackIDs {
+		tid = strings.TrimSpace(tid)
+		if tid == "" {
+			continue
+		}
+		if _, err := GetTrackVisible(db, tid, userID); err == nil {
+			visible = append(visible, tid)
+		}
+	}
+	now := time.Now().Unix()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM playlist_tracks WHERE playlist_id = ?`, playlistID); err != nil {
+		return err
+	}
+	for i, tid := range visible {
+		if _, err := tx.Exec(
+			`INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)`,
+			playlistID, tid, i, now,
+		); err != nil {
+			return fmt.Errorf("store: ganti track playlist: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE playlists SET updated_at = ? WHERE id = ?`, now, playlistID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ListPlaylistTracks mengembalikan seluruh track di playlist milik userID sesuai
 // urutan position, tetap memfilter isolasi keamanan track.
 func ListPlaylistTracks(db *sql.DB, userID int64, playlistID string) ([]Track, error) {

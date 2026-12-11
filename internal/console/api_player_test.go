@@ -465,4 +465,50 @@ func TestAPIVaultUploadQuotaAndBYOR2(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Dandelion") {
 		t.Fatalf("track BYO belum muncul = %d %s", resp.StatusCode, body)
 	}
+
+	// 6. Integrasi penuh OpenSubsonic (/rest/*) dengan Subsonic App Password & BYO R2 stream 302.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/subsonic-token", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat subsonic token = %d %s", resp.StatusCode, body)
+	}
+	var subTokResp struct {
+		AppPassword string `json:"app_password"`
+	}
+	_ = json.Unmarshal([]byte(body), &subTokResp)
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	srResp, err := noRedirect.Get(h.srv.URL + "/rest/search3.view?u=alice&p=" + subTokResp.AppPassword + "&query=%22%22&f=json")
+	if err != nil {
+		t.Fatalf("GET /rest/search3.view: %v", err)
+	}
+	srBytes, _ := io.ReadAll(srResp.Body)
+	srResp.Body.Close()
+	if srResp.StatusCode != http.StatusOK || !strings.Contains(string(srBytes), `"Dandelion"`) {
+		t.Fatalf("search3 BYO track gagal: %d %s", srResp.StatusCode, string(srBytes))
+	}
+	var srParsed struct {
+		Subsonic struct {
+			SearchResult3 struct {
+				Song []struct {
+					ID string `json:"id"`
+				} `json:"song"`
+			} `json:"searchResult3"`
+		} `json:"subsonic-response"`
+	}
+	_ = json.Unmarshal(srBytes, &srParsed)
+	if len(srParsed.Subsonic.SearchResult3.Song) == 0 {
+		t.Fatalf("tidak ada track pada searchResult3: %s", string(srBytes))
+	}
+	byoTrackID := srParsed.Subsonic.SearchResult3.Song[0].ID
+
+	stResp, err := noRedirect.Get(h.srv.URL + "/rest/stream.view?u=alice&p=" + subTokResp.AppPassword + "&id=" + byoTrackID)
+	if err != nil {
+		t.Fatalf("GET /rest/stream.view: %v", err)
+	}
+	stResp.Body.Close()
+	if stResp.StatusCode != http.StatusFound || !strings.Contains(stResp.Header.Get("Location"), "BYO/Dandelion.flac") {
+		t.Fatalf("stream BYO via OpenSubsonic = %d loc=%q, mau 302 ke BYO/Dandelion.flac", stResp.StatusCode, stResp.Header.Get("Location"))
+	}
 }

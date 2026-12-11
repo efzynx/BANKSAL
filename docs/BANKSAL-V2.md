@@ -239,8 +239,8 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [x] Dokumentasikan kontrak API dalam `docs/openapi.yaml` (sebagai fondasi repo `banksal-player`).
 
 ### Fase 3 — Kompatibilitas OpenSubsonic (`/rest/*`)
-- [ ] Bangun paket `internal/subsonic` dengan dukungan respons JSON & XML (`f=json|xml`), autentikasi via `subsonic_tokens` (`u`+`t`/`s`, `p`, `apiKey`).
-- [ ] Implementasi endpoint inti (`ping`, `getLicense`, `getOpenSubsonicExtensions`, `getMusicFolders`, `getArtists`, `getArtist`, `getAlbum`, `getSong`, `getAlbumList2`, `search3`, `stream` 302 presigned, `getCoverArt`, `getLyricsBySongId`, `getPlaylists` CRUD, `getStarred2`/`star`/`unstar`, `scrobble`).
+- [x] Bangun paket `internal/subsonic` dengan dukungan respons JSON & XML (`f=json|xml`), autentikasi via `subsonic_tokens` (`u`+`t`/`s`, `p`, `apiKey`).
+- [x] Implementasi endpoint inti (`ping`, `getLicense`, `getOpenSubsonicExtensions`, `getMusicFolders`, `getArtists`, `getArtist`, `getAlbum`, `getSong`, `getAlbumList2`, `search3`, `stream` 302 presigned, `getCoverArt`, `getLyricsBySongId`, `getPlaylists` CRUD, `getStarred2`/`star`/`unstar`, `scrobble`).
 - [ ] Uji langsung menggunakan klien nyata (Symfonium / Feishin / Amperfy) dengan kombinasi katalog Global + Vault Pribadi + BYO R2.
 
 ### Fase 4 — Desain Sistem Baru & Web Player + PWA (Svelte 5)

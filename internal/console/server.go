@@ -20,6 +20,7 @@ import (
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
+	"github.com/efzynx/banksal/internal/subsonic"
 )
 
 // Version adalah versi build yang dilaporkan /healthz, /api/v1/session, dan
@@ -219,6 +220,13 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 
 	api.HandleFunc("/{path...}", s.handleNotFound)
 	mux.Handle("/api/v1/", s.apiCORS(api))
+
+	// ---- OpenSubsonic API (/rest/*) --------------------------------------
+	mux.Handle("/rest/", subsonic.New(db, cfg, subsonic.Options{
+		ResolveStore: s.resolveTrackStore,
+		Version:      Version,
+		Now:          s.now,
+	}))
 
 	// ---- fallback 404 JSON -----------------------------------------------
 	mux.HandleFunc("/{path...}", s.handleNotFound)
