@@ -5,9 +5,9 @@
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
-  import { api, ApiError, type ApiUserDetail } from '../lib/api';
+  import { api, ApiError, type ApiUserDetail, type UserTier } from '../lib/api';
   import { showToast } from '../lib/toast.svelte';
-  import { rp } from '../lib/format';
+  import { formatBytes, gb, rp } from '../lib/format';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -30,8 +30,24 @@
   let confirmOpen = $state(false);
   let actionBusy = $state(false);
 
+  // Form kuota Vault, Tier, & Unlock BYO R2 (BANKSAL v2)
+  let quotaUserId = $state<string>('');
+  let quotaTier = $state<UserTier>('free');
+  let quotaGB = $state<number>(1);
+  let quotaBYO = $state<boolean>(false);
+  let quotaSaving = $state(false);
+  let quotaError = $state('');
+
   let otherUsers = $derived(users.filter((u) => !u.is_self));
   let selectedUser = $derived(otherUsers.find((u) => String(u.id) === targetId) ?? null);
+
+  function syncQuotaForm(u: ApiUserDetail | undefined) {
+    if (!u) return;
+    quotaUserId = String(u.id);
+    quotaTier = u.tier ?? 'free';
+    quotaGB = Math.max(0, Math.round(((u.storage_quota_bytes ?? 1073741824) / (1024 * 1024 * 1024)) * 10) / 10);
+    quotaBYO = Boolean(u.byo_storage_enabled);
+  }
 
   async function load() {
     loading = true;
@@ -44,10 +60,33 @@
       if (firstOther && !res.users.some((u) => !u.is_self && String(u.id) === targetId)) {
         targetId = String(firstOther.id);
       }
+      const existingQuota = res.users.find((u) => String(u.id) === quotaUserId) ?? res.users[0];
+      syncQuotaForm(existingQuota);
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar pengguna.';
     } finally {
       loading = false;
+    }
+  }
+
+  async function handleQuotaSave(event: SubmitEvent) {
+    event.preventDefault();
+    const uid = Number(quotaUserId);
+    if (!uid || quotaSaving) return;
+    quotaSaving = true;
+    quotaError = '';
+    try {
+      await api.patchUserQuota(uid, {
+        tier: quotaTier,
+        storage_quota_gb: quotaGB,
+        byo_storage_enabled: quotaBYO,
+      });
+      showToast('Kuota Vault & status BYO R2 berhasil diperbarui.', 'success');
+      await load();
+    } catch (err) {
+      quotaError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui kuota.';
+    } finally {
+      quotaSaving = false;
     }
   }
 
@@ -202,8 +241,9 @@
             <th scope="col">Username</th>
             <th scope="col">Nama</th>
             <th scope="col">Role</th>
+            <th scope="col">Tier & Vault</th>
+            <th scope="col">BYO R2</th>
             <th scope="col">Status</th>
-            <th scope="col">Login terakhir</th>
             <th scope="col">Key</th>
           </tr>
         </thead>
@@ -219,13 +259,20 @@
                 <span class="t-body-md" class:accent-ink={u.role === 'owner'}>{u.role_text}</span>
               </td>
               <td>
+                <span class="t-body-md nowrap">
+                  {(u.tier ?? 'free').toUpperCase()} · {formatBytes(u.storage_used_bytes ?? 0)} / {gb(u.storage_quota_bytes ?? 1073741824)} GB
+                </span>
+              </td>
+              <td>
+                <Badge label={u.byo_active ? 'Aktif' : 'Terkunci'} tone={u.byo_active ? 'success' : 'neutral'} small />
+              </td>
+              <td>
                 {#if u.disabled}
                   <Badge label="Nonaktif" tone="error" />
                 {:else}
                   <Badge label="Aktif" tone="success" />
                 {/if}
               </td>
-              <td><span class="t-body-md">{u.last_login}</span></td>
               <td><span class="t-body-md nowrap">{rp(u.active_keys)} / {rp(u.key_count)}</span></td>
             </tr>
           {/each}
@@ -256,6 +303,87 @@
           </li>
         {/each}
       </ul>
+    </section>
+
+    <section class="card card--roomy" id="kuota-user" aria-labelledby="kuota-user-title">
+      <div class="card__head">
+        <div class="card__title-group">
+          <span class="icon-tile"><Icon name="tune" size={18} /></span>
+          <div class="card__text">
+            <h2 class="t-title-lg" id="kuota-user-title">Atur Tier, Kuota Vault & Unlock BYO R2</h2>
+            <p class="t-body-md muted">
+              Sesuaikan batas penyimpanan Vault Pribadi (GB) dan aktifkan akses Bring Your Own Cloudflare R2 per pengguna.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <form class="stack gap-16" onsubmit={handleQuotaSave} novalidate>
+        {#if quotaError}
+          <Alert kind="error" text={quotaError} />
+        {/if}
+
+        <div class="field__row">
+          <div class="field">
+            <label class="field__label" for="quota-user">Akun</label>
+            <div class="select-wrap">
+              <select
+                class="select"
+                id="quota-user"
+                value={quotaUserId}
+                onchange={(e) => {
+                  const found = users.find((u) => String(u.id) === (e.currentTarget as HTMLSelectElement).value);
+                  syncQuotaForm(found);
+                }}
+              >
+                {#each users as u (u.id)}
+                  <option value={String(u.id)}>
+                    {u.username} — {u.display} ({(u.tier ?? 'free').toUpperCase()})
+                  </option>
+                {/each}
+              </select>
+              <Icon name="expand_more" size={15} />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="quota-tier">Tier</label>
+            <div class="select-wrap">
+              <select class="select" id="quota-tier" bind:value={quotaTier}>
+                <option value="free">Free (Bawaan 1 GB)</option>
+                <option value="pro">Pro</option>
+                <option value="vvip">VVIP</option>
+              </select>
+              <Icon name="expand_more" size={15} />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="quota-gb">Kuota Vault (GB)</label>
+            <input
+              class="input"
+              id="quota-gb"
+              type="number"
+              min={0}
+              max={1024}
+              step={0.5}
+              bind:value={quotaGB}
+            />
+          </div>
+        </div>
+
+        <label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;">
+          <input type="checkbox" bind:checked={quotaBYO} />
+          <span class="t-body-md">Aktifkan akses Bring Your Own Cloudflare R2 (BYO R2) untuk akun ini</span>
+        </label>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn--primary" disabled={quotaSaving}>
+            <Icon name="check" size={15} />
+            <span>{quotaSaving ? 'Menyimpan...' : 'Simpan Kuota & BYO'}</span>
+          </button>
+        </div>
+      </form>
     </section>
 
     <section class="card card--roomy" id="buat-user" aria-labelledby="buat-user-title">

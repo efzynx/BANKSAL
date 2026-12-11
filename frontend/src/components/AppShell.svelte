@@ -1,19 +1,38 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
-  import { session, isOwner, dashboardPath, signOut } from '../lib/session.svelte';
+  import { session, isOwner, signOut } from '../lib/session.svelte';
   import { storageJob, resetStorageJobStore } from '../lib/storageJob.svelte';
   import {
     storageUpload,
     storageUploadProgress,
     resetStorageUploadStore,
   } from '../lib/storageUpload.svelte';
+  import { resetPlayer } from '../lib/player.svelte';
+  import { themeState, toggleTheme } from '../lib/theme.svelte';
+  import { offlineState } from '../lib/offline.svelte';
+  import { pct } from '../lib/format';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
+  export type ShellNav = 'player' | 'saya' | 'admin';
+  export type ShellActive =
+    | 'player'
+    | 'now'
+    | 'koleksi'
+    | 'vault'
+    | 'offline'
+    | 'saya'
+    | 'saya_key'
+    | 'ringkasan'
+    | 'keys'
+    | 'pengguna'
+    | 'storage'
+    | 'pengaturan';
+
   interface Props {
-    nav: 'saya' | 'admin';
-    active: 'saya' | 'saya_key' | 'ringkasan' | 'keys' | 'pengguna' | 'storage' | 'pengaturan';
+    nav: ShellNav;
+    active: ShellActive;
     children: Snippet;
   }
 
@@ -21,9 +40,15 @@
   let loggingOut = $state(false);
 
   let owner = $derived(isOwner());
-  let home = $derived(dashboardPath());
   let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
   let uploadProg = $derived(storageUpload.running ? storageUploadProgress() : null);
+  let offlineCount = $derived(Object.keys(offlineState.items).length);
+
+  let quotaPct = $derived(
+    pct(session.user?.storage_used_bytes ?? 0, session.user?.storage_quota_bytes ?? 1),
+  );
+  const RING_CIRC = 2 * Math.PI * 18;
+  let ringOffset = $derived(RING_CIRC - (RING_CIRC * quotaPct) / 100);
 
   async function handleLogout() {
     if (loggingOut) return;
@@ -31,6 +56,7 @@
     try {
       resetStorageJobStore();
       resetStorageUploadStore();
+      resetPlayer();
       await signOut();
       showToast('Sesi diakhiri.', 'info');
       navigate('/masuk', { replace: true });
@@ -42,172 +68,267 @@
 
 <a class="skip-link" href="#main">Lewati ke konten</a>
 
-<div class="shell">
-  <header class="header wrap">
-    <a class="brand" href={home} aria-label="BANKSAL, ke beranda" onclick={(e) => linkClick(e, home)}>
-      <span class="brand__mark"><Icon name="graphic_eq" filled size={18} /></span>
-      <span class="brand__name">BANKSAL</span>
+<div class="spatial-app">
+  <!-- Desktop Spatial Icon Rail (74px) -->
+  <aside class="spatial-rail" aria-label="Navigasi utama">
+    <a
+      class="rail-brand"
+      href="/player"
+      title="BANKSAL · Pemutar Lossless"
+      aria-label="BANKSAL, ke beranda pemutar"
+      onclick={(e) => linkClick(e, '/player')}
+    >
+      <Icon name="graphic_eq" filled size={20} />
     </a>
 
-    <nav class="nav" aria-label="Navigasi utama">
-      {#if session.user}
-        <a
-          class="nav__item"
-          href="/saya"
-          aria-current={nav === 'saya' ? 'page' : undefined}
-          onclick={(e) => linkClick(e, '/saya')}
-        >
-          <Icon name="graphic_eq" filled={nav === 'saya'} size={15} />
-          <span>Saya</span>
-        </a>
-      {/if}
+    <nav class="rail-nav" aria-label="Menu utama">
+      <a
+        class="rail-btn"
+        href="/player"
+        title="Jelajah Pustaka"
+        aria-label="Jelajah Pustaka"
+        aria-current={active === 'player' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/player')}
+      >
+        <Icon name="library_music" size={20} />
+      </a>
+      <a
+        class="rail-btn"
+        href="/now"
+        title="Now Playing Deck"
+        aria-label="Now Playing Deck"
+        aria-current={active === 'now' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/now')}
+      >
+        <Icon name="album" size={20} />
+      </a>
+      <a
+        class="rail-btn"
+        href="/koleksi"
+        title="Playlist, Favorit & Riwayat"
+        aria-label="Playlist, Favorit & Riwayat"
+        aria-current={active === 'koleksi' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/koleksi')}
+      >
+        <Icon name="queue_music" size={20} />
+      </a>
+      <a
+        class="rail-btn"
+        href="/vault"
+        title="Vault Pribadi, BYO R2 & OpenSubsonic"
+        aria-label="Vault Pribadi & BYO R2"
+        aria-current={active === 'vault' || active === 'saya' || active === 'saya_key' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/vault')}
+      >
+        <Icon name="cloud" size={20} />
+      </a>
+      <a
+        class="rail-btn"
+        href="/offline"
+        title="Pustaka Offline PWA"
+        aria-label="Pustaka Offline PWA"
+        aria-current={active === 'offline' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/offline')}
+      >
+        <Icon name="offline_pin" size={20} />
+        {#if offlineCount > 0}
+          <span class="rail-btn__badge" aria-hidden="true"></span>
+        {/if}
+      </a>
+
       {#if owner}
+        <span class="rail-sep" aria-hidden="true"></span>
         <a
-          class="nav__item"
+          class="rail-btn"
           href="/admin"
+          title="Panel Admin"
+          aria-label="Panel Admin"
           aria-current={nav === 'admin' ? 'page' : undefined}
           onclick={(e) => linkClick(e, '/admin')}
         >
-          <Icon name="admin_panel_settings" filled={nav === 'admin'} size={15} />
-          <span>Admin Panel</span>
+          <Icon name="admin_panel_settings" filled={nav === 'admin'} size={20} />
         </a>
       {/if}
     </nav>
 
-    <div class="header__right">
-      {#if owner && uploadProg && active !== 'storage'}
-        <a
-          class="pill pill--job"
-          href="/admin/storage"
-          title="Unggah audio berjalan di latar belakang — klik untuk melihat progres"
-          onclick={(e) => linkClick(e, '/admin/storage')}
-        >
-          <span class="pill__dot"></span>
-          <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
-        </a>
-      {/if}
-      {#if owner && runningJob && active !== 'storage'}
-        <a
-          class="pill pill--job"
-          href="/admin/storage"
-          title="Job penyimpanan berjalan di latar belakang — klik untuk melihat progres"
-          onclick={(e) => linkClick(e, '/admin/storage')}
-        >
-          <span class="pill__dot"></span>
-          <span>
-            {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
-          </span>
-        </a>
-      {/if}
-      <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
-        <span
-          class="pill__dot"
-          style={session.healthy ? undefined : 'background:var(--error)'}
-        ></span>
-        <span>Addon API v{session.server.version}</span>
-      </span>
-      {#if session.user}
-        <button
-          type="button"
-          class="pill pill--icon"
-          disabled={loggingOut}
-          onclick={handleLogout}
-        >
-          <Icon name="logout" size={13} />
-          <span>Keluar</span>
-        </button>
-      {/if}
-    </div>
-  </header>
+    <div class="rail-foot">
+      <a
+        href="/vault"
+        class="quota-ring"
+        title={`Kuota Vault terpakai ${quotaPct}%`}
+        aria-label={`Kuota Vault terpakai ${quotaPct}%`}
+        onclick={(e) => linkClick(e, '/vault')}
+      >
+        <svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true">
+          <circle class="quota-ring__track" cx="21" cy="21" r="18" />
+          <circle
+            class="quota-ring__fill"
+            cx="21"
+            cy="21"
+            r="18"
+            stroke-dasharray={RING_CIRC}
+            stroke-dashoffset={ringOffset}
+          />
+        </svg>
+        <span>{quotaPct}%</span>
+      </a>
 
-  <header class="header header--mobile wrap">
-    <a class="brand" href={home} aria-label="BANKSAL, ke beranda" onclick={(e) => linkClick(e, home)}>
-      <span class="brand__mark"><Icon name="graphic_eq" filled size={16} /></span>
-      <span class="brand__name">BANKSAL</span>
-    </a>
-    <div class="header__right">
-      {#if owner && uploadProg && active !== 'storage'}
-        <a
-          class="pill pill--job"
-          href="/admin/storage"
-          title="Unggah audio berjalan di latar belakang — klik untuk melihat progres"
-          onclick={(e) => linkClick(e, '/admin/storage')}
-        >
-          <span class="pill__dot"></span>
-          <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
-        </a>
-      {/if}
-      {#if owner && runningJob && active !== 'storage'}
-        <a
-          class="pill pill--job"
-          href="/admin/storage"
-          title="Job penyimpanan berjalan di latar belakang — klik untuk melihat progres"
-          onclick={(e) => linkClick(e, '/admin/storage')}
-        >
-          <span class="pill__dot"></span>
-          <span>
-            {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
-          </span>
-        </a>
-      {/if}
-      <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
-        <span
-          class="pill__dot pill__dot--sm"
-          style={session.healthy ? undefined : 'background:var(--error)'}
-        ></span>
-        <span>API v{session.server.version}</span>
-      </span>
+      <button
+        type="button"
+        class="rail-btn"
+        title={themeState.resolved === 'dark' ? 'Beralih ke tema Terang Retro Sage' : 'Beralih ke tema Gelap Hi-Fi'}
+        aria-label={themeState.resolved === 'dark' ? 'Beralih ke tema terang' : 'Beralih ke tema gelap'}
+        onclick={toggleTheme}
+      >
+        <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={19} />
+      </button>
+
       {#if session.user}
         <button
           type="button"
-          class="pill pill--icon"
+          class="rail-btn"
+          title="Keluar dari akun"
           aria-label="Keluar"
           disabled={loggingOut}
           onclick={handleLogout}
         >
-          <Icon name="logout" size={13} />
+          <Icon name="logout" size={18} />
         </button>
       {/if}
     </div>
-  </header>
+  </aside>
 
-  <main class="main wrap" id="main">
-    {@render children()}
-  </main>
+  <div class="spatial-main">
+    <header class="spatial-topbar">
+      <a
+        class="spatial-topbar__brand"
+        href="/player"
+        aria-label="BANKSAL, ke pemutar"
+        onclick={(e) => linkClick(e, '/player')}
+      >
+        <span class="brand__mark"><Icon name="graphic_eq" filled size={16} /></span>
+        <span>BANKSAL</span>
+      </a>
 
-  <footer class="footer wrap">
-    <div class="rule"></div>
-    <div class="footer__row">
-      <span>BANKSAL · Personal Lossless Vault</span>
-      <span>
-        <span class="footer__dot" aria-hidden="true"></span>
-        {session.uptime ? `Aktif ${session.uptime}` : `Mode ${session.server.library_mode}`}
-      </span>
-    </div>
-  </footer>
+      <div class="spatial-topbar__actions">
+        {#if owner && uploadProg && active !== 'storage'}
+          <a
+            class="pill pill--job"
+            href="/admin/storage"
+            onclick={(e) => linkClick(e, '/admin/storage')}
+          >
+            <span class="pill__dot"></span>
+            <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
+          </a>
+        {/if}
+        {#if owner && runningJob && active !== 'storage'}
+          <a
+            class="pill pill--job"
+            href="/admin/storage"
+            onclick={(e) => linkClick(e, '/admin/storage')}
+          >
+            <span class="pill__dot"></span>
+            <span>
+              {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
+            </span>
+          </a>
+        {/if}
+
+        <button
+          type="button"
+          class="pill pill--icon"
+          aria-label={themeState.resolved === 'dark' ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
+          onclick={toggleTheme}
+        >
+          <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={14} />
+          <span>{themeState.resolved === 'dark' ? 'Terang' : 'Gelap'}</span>
+        </button>
+
+        <span class="pill" title={session.healthy ? 'Server BANKSAL terhubung' : 'Server tidak terjangkau'}>
+          <span
+            class="pill__dot"
+            style={session.healthy ? undefined : 'background:var(--error)'}
+          ></span>
+          <span>BANKSAL v{session.server.version}</span>
+        </span>
+
+        {#if session.user}
+          <button
+            type="button"
+            class="pill pill--icon"
+            disabled={loggingOut}
+            onclick={handleLogout}
+          >
+            <Icon name="logout" size={13} />
+            <span>Keluar</span>
+          </button>
+        {/if}
+      </div>
+    </header>
+
+    <main id="main" class="spatial-content">
+      {@render children()}
+    </main>
+  </div>
 </div>
 
-<nav class="dock" aria-label="Navigasi bawah">
-  {#if session.user}
-    <a
-      class="dock__item"
-      href="/saya"
-      aria-current={nav === 'saya' ? 'page' : undefined}
-      onclick={(e) => linkClick(e, '/saya')}
-    >
-      <Icon name="graphic_eq" filled={nav === 'saya'} size={15} />
-      <span>Saya</span>
-    </a>
-  {/if}
+<!-- Mobile Physical Keycap Dock (< 900px) -->
+<nav class="keycap-dock" aria-label="Navigasi bawah">
+  <a
+    class="keycap-btn"
+    href="/player"
+    aria-current={active === 'player' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/player')}
+  >
+    <Icon name="library_music" size={18} />
+    <span>Jelajah</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/now"
+    aria-current={active === 'now' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/now')}
+  >
+    <Icon name="album" size={18} />
+    <span>Player</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/koleksi"
+    aria-current={active === 'koleksi' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/koleksi')}
+  >
+    <Icon name="queue_music" size={18} />
+    <span>Koleksi</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/vault"
+    aria-current={active === 'vault' || active === 'saya' || active === 'saya_key' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/vault')}
+  >
+    <Icon name="cloud" size={18} />
+    <span>Vault</span>
+  </a>
   {#if owner}
     <a
-      class="dock__item"
+      class="keycap-btn"
       href="/admin"
       aria-current={nav === 'admin' ? 'page' : undefined}
       onclick={(e) => linkClick(e, '/admin')}
     >
-      <Icon name="admin_panel_settings" filled={nav === 'admin'} size={15} />
+      <Icon name="admin_panel_settings" size={18} />
       <span>Admin</span>
+    </a>
+  {:else}
+    <a
+      class="keycap-btn"
+      href="/offline"
+      aria-current={active === 'offline' ? 'page' : undefined}
+      onclick={(e) => linkClick(e, '/offline')}
+    >
+      <Icon name="offline_pin" size={18} />
+      <span>Offline</span>
     </a>
   {/if}
 </nav>

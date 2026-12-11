@@ -2,11 +2,19 @@
 // agar cookie sesi SameSite=Strict ikut terkirim lintas subdomain, dan selalu
 // menyertakan X-CSRF-Token untuk semua mutasi.
 
+export type UserTier = 'free' | 'pro' | 'vvip';
+export type LibraryScope = 'all' | 'global' | 'personal';
+
 export interface ApiUser {
   id: number;
   username: string;
   display: string;
   role: 'owner' | 'member';
+  tier?: UserTier;
+  storage_quota_bytes?: number;
+  storage_used_bytes?: number;
+  byo_storage_enabled?: boolean;
+  byo_active?: boolean;
 }
 
 export interface ApiServerInfo {
@@ -113,6 +121,12 @@ export interface ApiUserDetail {
   role: 'owner' | 'member';
   role_text: string;
   initial: string;
+  tier?: UserTier;
+  storage_quota_bytes?: number;
+  storage_used_bytes?: number;
+  byo_storage_enabled?: boolean;
+  byo_active?: boolean;
+  byo_expires_at?: number | null;
   disabled: boolean;
   created_at: number;
   created: string;
@@ -329,6 +343,155 @@ export interface ApiOrganizeStartResponse {
   job?: ApiIndexJob;
   already_organized?: boolean;
   message?: string;
+}
+
+// ---- BANKSAL v2 Player Mandiri, Koleksi, Vault Pribadi & BYO R2 -----------
+
+export interface ApiPlayerTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist?: string;
+  track_no?: number;
+  disc_no?: number;
+  year?: number;
+  duration_ms: number;
+  duration: number;
+  codec: string;
+  container: string;
+  quality: string;
+  sample_rate?: number;
+  bit_depth?: number;
+  channels?: number;
+  bitrate?: number;
+  size_bytes: number;
+  isrc?: string;
+  cover_hash?: string;
+  cover_url?: string;
+  scope: 'global' | 'personal';
+  storage_id?: string | null;
+  has_lyrics: boolean;
+  lyrics_synced: boolean;
+  favorite: boolean;
+  added_at: number;
+}
+
+export interface ApiAlbumSummary {
+  album: string;
+  artist: string;
+  year?: number;
+  cover_hash?: string;
+  cover_url?: string;
+  track_count: number;
+  duration_ms: number;
+  scope: string;
+  added_at: number;
+}
+
+export interface ApiArtistSummary {
+  artist: string;
+  album_count: number;
+  track_count: number;
+  cover_hash?: string;
+  cover_url?: string;
+}
+
+export interface ApiStreamResponse {
+  track_id: string;
+  url: string;
+  direct: boolean;
+  expires_in: number;
+  codec: string;
+  container: string;
+  quality: string;
+  mime_type: string;
+  sample_rate?: number;
+  bit_depth?: number;
+  channels?: number;
+  bitrate?: number;
+  size_bytes: number;
+  scope: string;
+}
+
+export interface ApiLyricLine {
+  time_ms: number;
+  text: string;
+}
+
+export interface ApiLyricsResponse {
+  track_id: string;
+  synced: boolean;
+  text: string;
+  lines: ApiLyricLine[];
+}
+
+export interface ApiPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  cover_hash?: string;
+  cover_url?: string;
+  track_count: number;
+  duration_ms: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ApiHistoryItem {
+  id: number;
+  played_at: number;
+  duration_played_ms: number;
+  source_client: string;
+  track: ApiPlayerTrack;
+}
+
+export interface ApiSubsonicTokenStatus {
+  configured: boolean;
+  username: string;
+  created_at?: number;
+  last_used_at?: number | null;
+}
+
+export interface ApiPersonalToken {
+  id: string;
+  name: string;
+  scopes: string;
+  created_at: number;
+  last_used_at?: number | null;
+  revoked_at?: number | null;
+}
+
+export interface ApiVaultQuota {
+  tier: UserTier;
+  quota_bytes: number;
+  used_bytes: number;
+  remaining_bytes: number;
+  byo_enabled: boolean;
+  byo_active: boolean;
+  byo_expires_at?: number | null;
+}
+
+export interface ApiBYOStorage {
+  id: string;
+  label: string;
+  provider: string;
+  endpoint: string;
+  bucket: string;
+  region: string;
+  prefix: string;
+  status: string;
+  last_verified_at?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ApiUserQuotaPatch {
+  tier?: UserTier;
+  storage_quota_bytes?: number;
+  storage_quota_gb?: number;
+  byo_storage_enabled?: boolean;
+  byo_expires_at?: number | null;
 }
 
 export class ApiError extends Error {
@@ -684,4 +847,256 @@ export const api = {
     request<ApiOrganizeStartResponse>('POST', '/api/v1/storage/organize', {
       prefix: prefix || '',
     }),
+
+  // ---- BANKSAL v2 Native Player API ---------------------------------------
+
+  listLibraryAlbums: (params?: {
+    scope?: LibraryScope;
+    q?: string;
+    sort?: 'recent' | 'name' | 'artist' | 'year';
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope) sp.set('scope', params.scope);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.sort) sp.set('sort', params.sort);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ albums: ApiAlbumSummary[]; total: number; scope: LibraryScope }>(
+      'GET',
+      `/api/v1/library/albums${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listLibraryArtists: (params?: {
+    scope?: LibraryScope;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope) sp.set('scope', params.scope);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ artists: ApiArtistSummary[]; total: number; scope: LibraryScope }>(
+      'GET',
+      `/api/v1/library/artists${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listLibraryTracks: (params?: {
+    scope?: LibraryScope;
+    q?: string;
+    artist?: string;
+    album?: string;
+    storage_id?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope) sp.set('scope', params.scope);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.artist) sp.set('artist', params.artist);
+    if (params?.album) sp.set('album', params.album);
+    if (params?.storage_id) sp.set('storage_id', params.storage_id);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ tracks: ApiPlayerTrack[]; total: number; scope: LibraryScope }>(
+      'GET',
+      `/api/v1/library/tracks${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getTrackStream: (trackId: string) =>
+    request<ApiStreamResponse>('GET', `/api/v1/library/tracks/${encodeURIComponent(trackId)}/stream`),
+
+  getTrackLyrics: (trackId: string) =>
+    request<ApiLyricsResponse>('GET', `/api/v1/library/tracks/${encodeURIComponent(trackId)}/lyrics`),
+
+  // ---- Koleksi Personal: Playlist, Favorit, Riwayat -----------------------
+
+  listPlaylists: () => request<{ playlists: ApiPlaylist[] }>('GET', '/api/v1/playlists'),
+
+  createPlaylist: (input: { name: string; description?: string }) =>
+    request<{ playlist: ApiPlaylist }>('POST', '/api/v1/playlists', input),
+
+  getPlaylist: (id: string) =>
+    request<{ playlist: ApiPlaylist; tracks: ApiPlayerTrack[] }>(
+      'GET',
+      `/api/v1/playlists/${encodeURIComponent(id)}`,
+    ),
+
+  patchPlaylist: (id: string, input: { name: string; description?: string }) =>
+    request<{ playlist: ApiPlaylist }>('PATCH', `/api/v1/playlists/${encodeURIComponent(id)}`, input),
+
+  deletePlaylist: (id: string) =>
+    request<{ deleted: boolean }>('DELETE', `/api/v1/playlists/${encodeURIComponent(id)}`),
+
+  addPlaylistTrack: (playlistId: string, trackId: string) =>
+    request<{ added: boolean }>(
+      'POST',
+      `/api/v1/playlists/${encodeURIComponent(playlistId)}/tracks`,
+      { track_id: trackId },
+    ),
+
+  removePlaylistTrack: (playlistId: string, position: number) =>
+    request<{ removed: boolean }>(
+      'DELETE',
+      `/api/v1/playlists/${encodeURIComponent(playlistId)}/tracks/${position}`,
+    ),
+
+  listFavorites: (limit = 200) =>
+    request<{ tracks: ApiPlayerTrack[] }>('GET', `/api/v1/favorites?limit=${limit}`),
+
+  addFavorite: (trackId: string) =>
+    request<{ favorite: boolean }>('PUT', `/api/v1/favorites/${encodeURIComponent(trackId)}`),
+
+  removeFavorite: (trackId: string) =>
+    request<{ favorite: boolean }>('DELETE', `/api/v1/favorites/${encodeURIComponent(trackId)}`),
+
+  listHistory: (limit = 50) =>
+    request<{ history: ApiHistoryItem[] }>('GET', `/api/v1/history?limit=${limit}`),
+
+  recordHistory: (trackId: string, durationPlayedMS: number, sourceClient = 'web') =>
+    request<{ recorded: boolean }>('POST', '/api/v1/history', {
+      track_id: trackId,
+      duration_played_ms: Math.round(durationPlayedMS),
+      source_client: sourceClient,
+    }),
+
+  // ---- Kredensial OpenSubsonic & Token API Native -------------------------
+
+  getSubsonicToken: () => request<ApiSubsonicTokenStatus>('GET', '/api/v1/me/subsonic-token'),
+
+  createSubsonicToken: () =>
+    request<{ username: string; app_password: string }>('POST', '/api/v1/me/subsonic-token'),
+
+  deleteSubsonicToken: () => request<{ deleted: boolean }>('DELETE', '/api/v1/me/subsonic-token'),
+
+  listApiTokens: () => request<{ tokens: ApiPersonalToken[] }>('GET', '/api/v1/me/tokens'),
+
+  createApiToken: (name: string, scopes = 'player') =>
+    request<{ token: ApiPersonalToken; plain: string }>('POST', '/api/v1/me/tokens', {
+      name,
+      scopes,
+    }),
+
+  revokeApiToken: (id: string) =>
+    request<{ revoked: boolean }>('DELETE', `/api/v1/me/tokens/${encodeURIComponent(id)}`),
+
+  // ---- Vault Pribadi & BYO R2 ---------------------------------------------
+
+  getVaultQuota: () => request<ApiVaultQuota>('GET', '/api/v1/me/vault/quota'),
+
+  listVaultTracks: (params?: { storage_id?: string; limit?: number; offset?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.storage_id) sp.set('storage_id', params.storage_id);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    if (params?.offset) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<{ tracks: ApiPlayerTrack[]; total: number }>(
+      'GET',
+      `/api/v1/me/vault/tracks${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  initVaultUpload: (input: { filename: string; size_bytes: number; storage_id?: string }) =>
+    request<ApiUploadInitResponse>('POST', '/api/v1/me/vault/uploads', input),
+
+  uploadVaultChunk: (
+    uploadId: string,
+    offset: number,
+    chunk: Blob,
+    opts?: { onProgress?: (loaded: number) => void; signal?: AbortSignal },
+  ): Promise<ApiUploadChunkResponse> => {
+    const url = `${apiBase()}/api/v1/me/vault/uploads/${encodeURIComponent(uploadId)}?offset=${offset}`;
+    const token = csrfGetter();
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/octet-stream',
+    };
+    if (token) headers['X-CSRF-Token'] = token;
+
+    return fetch(url, {
+      method: 'PUT',
+      credentials: 'include',
+      headers,
+      body: chunk,
+      signal: opts?.signal,
+    }).then(async (resp) => {
+      if (opts?.onProgress) opts.onProgress(chunk.size);
+      const payload = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      if (resp.status === 401) unauthorizedHandler?.();
+      if (!resp.ok) {
+        throw new ApiError({
+          status: resp.status,
+          code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
+          detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+        });
+      }
+      return payload as unknown as ApiUploadChunkResponse;
+    });
+  },
+
+  completeVaultUpload: (uploadId: string) =>
+    request<{ key: string; outcome: string; track: ApiPlayerTrack; used_bytes: number }>(
+      'POST',
+      `/api/v1/me/vault/uploads/${encodeURIComponent(uploadId)}/complete`,
+    ),
+
+  cancelVaultUpload: (uploadId: string) =>
+    request<{ canceled: boolean }>(
+      'DELETE',
+      `/api/v1/me/vault/uploads/${encodeURIComponent(uploadId)}`,
+    ),
+
+  deleteVaultTracks: (trackIds: string[]) =>
+    request<{ deleted: string[]; used_bytes: number }>('POST', '/api/v1/me/vault/delete', {
+      track_ids: trackIds,
+    }),
+
+  listBYOStorages: () =>
+    request<{ byo_active: boolean; storages: ApiBYOStorage[] }>('GET', '/api/v1/me/byo-storage'),
+
+  putBYOStorage: (input: {
+    id?: string;
+    label: string;
+    endpoint: string;
+    bucket: string;
+    region?: string;
+    prefix?: string;
+    access_key: string;
+    secret_key: string;
+  }) => request<{ storage: ApiBYOStorage }>('PUT', '/api/v1/me/byo-storage', input),
+
+  deleteBYOStorage: (id: string) =>
+    request<{ deleted: boolean }>('DELETE', `/api/v1/me/byo-storage/${encodeURIComponent(id)}`),
+
+  testBYOStorage: (id: string) =>
+    request<{ status: string; ok: boolean }>(
+      'POST',
+      `/api/v1/me/byo-storage/${encodeURIComponent(id)}/test`,
+    ),
+
+  syncBYOStorage: (id: string) =>
+    request<{ job_id: string; job: ApiIndexJob }>(
+      'POST',
+      `/api/v1/me/byo-storage/${encodeURIComponent(id)}/sync`,
+    ),
+
+  getBYOJob: (id: string) =>
+    request<ApiIndexJob>('GET', `/api/v1/me/byo-storage/jobs/${encodeURIComponent(id)}`),
+
+  cancelBYOJob: (id: string) =>
+    request<ApiIndexJob>('POST', `/api/v1/me/byo-storage/jobs/${encodeURIComponent(id)}/cancel`),
+
+  // ---- Admin Kuota & BYO Unlock -------------------------------------------
+
+  patchUserQuota: (id: number, patch: ApiUserQuotaPatch) =>
+    request<{ user: ApiUserDetail }>('PATCH', `/api/v1/users/${id}/quota`, patch),
 };

@@ -1,0 +1,773 @@
+<script lang="ts">
+  import AppShell from '../components/AppShell.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Badge from '../components/Badge.svelte';
+  import Alert from '../components/Alert.svelte';
+  import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import {
+    api,
+    apiBase,
+    ApiError,
+    type ApiBYOStorage,
+    type ApiIndexJob,
+    type ApiPersonalToken,
+    type ApiPlayerTrack,
+    type ApiSubsonicTokenStatus,
+    type ApiVaultQuota,
+  } from '../lib/api';
+  import { formatAudioBadge, formatBytes, formatDuration, pct } from '../lib/format';
+  import { playTrack } from '../lib/player.svelte';
+  import { themeState, setThemePreference, type ThemePreference } from '../lib/theme.svelte';
+  import { loadSession } from '../lib/session.svelte';
+  import { navigate } from '../lib/router.svelte';
+  import { showToast } from '../lib/toast.svelte';
+
+  type VaultTab = 'vault' | 'byo' | 'clients';
+  let tab = $state<VaultTab>('vault');
+
+  let loading = $state(true);
+  let errorMsg = $state('');
+
+  // Vault state
+  let quota = $state<ApiVaultQuota | null>(null);
+  let vaultTracks = $state<ApiPlayerTrack[]>([]);
+  let dragOver = $state(false);
+  let uploading = $state(false);
+  let uploadProgress = $state<{ file: string; percent: number } | null>(null);
+  let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
+
+  // BYO R2 state
+  let byoActive = $state(false);
+  let byoStorages = $state<ApiBYOStorage[]>([]);
+  let byoLabel = $state('');
+  let byoEndpoint = $state('');
+  let byoBucket = $state('');
+  let byoRegion = $state('auto');
+  let byoPrefix = $state('');
+  let byoAccessKey = $state('');
+  let byoSecretKey = $state('');
+  let byoSaving = $state(false);
+  let byoTestingId = $state('');
+  let byoJob = $state<ApiIndexJob | null>(null);
+  let byoPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Clients & Credentials state
+  let subsonic = $state<ApiSubsonicTokenStatus | null>(null);
+  let revealedSubPass = $state('');
+  let subBusy = $state(false);
+  let apiTokens = $state<ApiPersonalToken[]>([]);
+  let newTokenName = $state('');
+  let revealedApiToken = $state('');
+  let tokenBusy = $state(false);
+
+  let usedPct = $derived(
+    quota ? pct(quota.used_bytes, Math.max(1, quota.quota_bytes)) : 0,
+  );
+  let subsonicServerUrl = $derived(
+    apiBase() || (typeof window !== 'undefined' ? window.location.origin : ''),
+  );
+
+  async function loadAll() {
+    loading = true;
+    errorMsg = '';
+    try {
+      const [qRes, tRes, bRes, sRes, tokRes] = await Promise.all([
+        api.getVaultQuota(),
+        api.listVaultTracks({ limit: 200 }),
+        api.listBYOStorages(),
+        api.getSubsonicToken(),
+        api.listApiTokens(),
+      ]);
+      quota = qRes;
+      vaultTracks = tRes.tracks ?? [];
+      byoActive = bRes.byo_active;
+      byoStorages = bRes.storages ?? [];
+      subsonic = sRes;
+      apiTokens = tokRes.tokens ?? [];
+    } catch (err) {
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void loadAll();
+    return () => {
+      if (byoPollTimer) {
+        clearInterval(byoPollTimer);
+        byoPollTimer = null;
+      }
+    };
+  });
+
+  async function uploadFiles(files: FileList | File[]) {
+    const list = Array.from(files).filter((f) =>
+      /\.(flac|m4a|mp4|mp3|ogg|opus|wav)$/i.test(f.name),
+    );
+    if (list.length === 0) {
+      showToast('Pilih berkas audio yang didukung (FLAC, M4A, MP3, Opus, OGG, WAV).', 'warning');
+      return;
+    }
+    uploading = true;
+    let okCount = 0;
+    try {
+      for (const file of list) {
+        uploadProgress = { file: file.name, percent: 0 };
+        const init = await api.initVaultUpload({
+          filename: file.name,
+          size_bytes: file.size,
+        });
+        const chunkSize = init.chunk_size || 16 * 1024 * 1024;
+        let offset = 0;
+        try {
+          while (offset < file.size) {
+            const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
+            await api.uploadVaultChunk(init.upload_id, offset, slice);
+            offset += slice.size;
+            uploadProgress = {
+              file: file.name,
+              percent: Math.min(99, Math.round((offset * 100) / Math.max(1, file.size))),
+            };
+          }
+          await api.completeVaultUpload(init.upload_id);
+          uploadProgress = { file: file.name, percent: 100 };
+          okCount++;
+        } catch (err) {
+          void api.cancelVaultUpload(init.upload_id).catch(() => {});
+          throw err;
+        }
+      }
+      showToast(`${okCount} berkas berhasil diunggah & diindeks ke Vault Pribadi.`, 'success');
+      await loadAll();
+      void loadSession();
+    } catch (err) {
+      showToast(
+        err instanceof ApiError ? err.detail || err.message : 'Unggahan ke Vault gagal.',
+        'error',
+      );
+    } finally {
+      uploading = false;
+      uploadProgress = null;
+    }
+  }
+
+  function onDrop(ev: DragEvent) {
+    ev.preventDefault();
+    dragOver = false;
+    if (ev.dataTransfer?.files?.length) {
+      void uploadFiles(ev.dataTransfer.files);
+    }
+  }
+
+  function onFilePick(ev: Event) {
+    const inp = ev.currentTarget as HTMLInputElement;
+    if (inp.files?.length) {
+      void uploadFiles(inp.files);
+      inp.value = '';
+    }
+  }
+
+  async function confirmDeleteVaultTrack() {
+    if (!deleteTrackTarget) return;
+    const id = deleteTrackTarget.id;
+    deleteTrackTarget = null;
+    try {
+      await api.deleteVaultTracks([id]);
+      showToast('Track pribadi dihapus & kuota diperbarui.', 'info');
+      await loadAll();
+      void loadSession();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track.', 'error');
+    }
+  }
+
+  async function handleSaveBYO(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (byoSaving) return;
+    byoSaving = true;
+    try {
+      await api.putBYOStorage({
+        label: byoLabel.trim() || byoBucket.trim(),
+        endpoint: byoEndpoint.trim(),
+        bucket: byoBucket.trim(),
+        region: byoRegion.trim() || 'auto',
+        prefix: byoPrefix.trim(),
+        access_key: byoAccessKey.trim(),
+        secret_key: byoSecretKey.trim(),
+      });
+      byoLabel = '';
+      byoEndpoint = '';
+      byoBucket = '';
+      byoPrefix = '';
+      byoAccessKey = '';
+      byoSecretKey = '';
+      showToast('Kredensial BYO R2 disimpan terenkripsi AES-256-GCM.', 'success');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan BYO R2.', 'error');
+    } finally {
+      byoSaving = false;
+    }
+  }
+
+  async function handleTestBYO(id: string) {
+    byoTestingId = id;
+    try {
+      await api.testBYOStorage(id);
+      showToast('Koneksi ke bucket BYO R2 berhasil diverifikasi.', 'success');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Koneksi BYO R2 gagal.', 'error');
+    } finally {
+      byoTestingId = '';
+    }
+  }
+
+  async function handleSyncBYO(id: string) {
+    try {
+      const res = await api.syncBYOStorage(id);
+      byoJob = res.job;
+      showToast('Sinkronisasi bucket BYO R2 dimulai.', 'info');
+      if (byoPollTimer) clearInterval(byoPollTimer);
+      byoPollTimer = setInterval(async () => {
+        if (!byoJob) return;
+        try {
+          const latest = await api.getBYOJob(byoJob.id);
+          byoJob = latest;
+          if (latest.status !== 'running') {
+            if (byoPollTimer) clearInterval(byoPollTimer);
+            byoPollTimer = null;
+            showToast(`Sinkronisasi BYO selesai (${latest.ok} berhasil).`, 'success');
+            await loadAll();
+          }
+        } catch {
+          if (byoPollTimer) clearInterval(byoPollTimer);
+          byoPollTimer = null;
+        }
+      }, 1500);
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal memulai sync BYO.', 'error');
+    }
+  }
+
+  async function handleCancelBYOJob() {
+    if (!byoJob) return;
+    try {
+      byoJob = await api.cancelBYOJob(byoJob.id);
+      showToast('Permintaan pembatalan sync BYO dikirim.', 'info');
+    } catch {
+      showToast('Gagal membatalkan sync BYO.', 'error');
+    }
+  }
+
+  async function handleDeleteBYO(id: string) {
+    try {
+      await api.deleteBYOStorage(id);
+      showToast('Koneksi BYO R2 dihapus.', 'info');
+      await loadAll();
+    } catch {
+      showToast('Gagal menghapus konfigurasi BYO R2.', 'error');
+    }
+  }
+
+  async function handleGenerateSubsonic() {
+    subBusy = true;
+    try {
+      const res = await api.createSubsonicToken();
+      revealedSubPass = res.app_password;
+      showToast('App Password OpenSubsonic baru dibuat. Salin sekarang!', 'success');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membuat App Password.', 'error');
+    } finally {
+      subBusy = false;
+    }
+  }
+
+  async function handleDeleteSubsonic() {
+    subBusy = true;
+    try {
+      await api.deleteSubsonicToken();
+      revealedSubPass = '';
+      showToast('Akses OpenSubsonic dicabut.', 'info');
+      await loadAll();
+    } finally {
+      subBusy = false;
+    }
+  }
+
+  async function handleCreateApiToken(ev: SubmitEvent) {
+    ev.preventDefault();
+    const name = newTokenName.trim();
+    if (!name || tokenBusy) return;
+    tokenBusy = true;
+    try {
+      const res = await api.createApiToken(name);
+      revealedApiToken = res.plain;
+      newTokenName = '';
+      showToast('Token API Native dibuat. Simpan sekarang — tidak tampil dua kali.', 'success');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membuat token.', 'error');
+    } finally {
+      tokenBusy = false;
+    }
+  }
+
+  async function handleRevokeApiToken(id: string) {
+    try {
+      await api.revokeApiToken(id);
+      showToast('Token dicabut.', 'info');
+      await loadAll();
+    } catch {
+      showToast('Gagal mencabut token.', 'error');
+    }
+  }
+
+  async function copyText(val: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast(`${label} disalin ke papan klip.`, 'success');
+    } catch {
+      showToast('Gagal menyalin otomatis.', 'warning');
+    }
+  }
+
+  function selectTheme(pref: ThemePreference) {
+    setThemePreference(pref);
+  }
+</script>
+
+<AppShell nav="saya" active="vault">
+  <div class="page-head">
+    <div class="page-head__text">
+      <h1 class="t-display-md">Vault Pribadi & Klien</h1>
+      <p class="t-body-md muted">
+        Kelola koleksi FLAC pribadimu, hubungkan bucket BYO Cloudflare R2, dan buat kredensial OpenSubsonic.
+      </p>
+    </div>
+    <button type="button" class="btn btn--secondary" onclick={() => navigate('/saya/key')}>
+      <Icon name="vpn_key" size={15} />
+      <span>Addon Key Legacy</span>
+    </button>
+  </div>
+
+  <div class="scope-strip">
+    <div class="tactile-segment" role="group" aria-label="Menu Vault">
+      <button
+        type="button"
+        class="tactile-segment__btn tactile-segment__btn--vault"
+        aria-pressed={tab === 'vault'}
+        onclick={() => (tab = 'vault')}
+      >
+        <Icon name="cloud" size={15} />
+        <span>Vault Pribadi</span>
+      </button>
+      <button
+        type="button"
+        class="tactile-segment__btn"
+        aria-pressed={tab === 'byo'}
+        onclick={() => (tab = 'byo')}
+      >
+        <Icon name="folder" size={15} />
+        <span>BYO R2</span>
+      </button>
+      <button
+        type="button"
+        class="tactile-segment__btn"
+        aria-pressed={tab === 'clients'}
+        onclick={() => (tab = 'clients')}
+      >
+        <Icon name="radio" size={15} />
+        <span>OpenSubsonic & Tema</span>
+      </button>
+    </div>
+  </div>
+
+  {#if errorMsg}
+    <Alert kind="error" text={errorMsg} />
+  {/if}
+
+  {#if loading}
+    <div class="loading-shell">Memuat informasi Vault...</div>
+  {:else if tab === 'vault'}
+    <section class="card" style="margin-bottom:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <span class="t-label-sm muted">Kuota Vault Server</span>
+          <div style="display:flex;align-items:baseline;gap:10px;margin-top:4px;">
+            <strong class="t-headline-md">{formatBytes(quota?.used_bytes ?? 0)}</strong>
+            <span class="t-body-md muted">dari {formatBytes(quota?.quota_bytes ?? 0)}</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <Badge label={`Tier ${(quota?.tier ?? 'free').toUpperCase()}`} tone={quota?.tier === 'free' ? 'neutral' : 'success'} />
+          <Badge label={byoActive ? 'BYO R2 Aktif' : 'BYO R2 Terkunci'} tone={byoActive ? 'success' : 'neutral'} />
+        </div>
+      </div>
+      <div class="quota-meter" aria-label={`Pemakaian kuota ${usedPct}%`}>
+        <div class="quota-meter__bar" style={`width:${usedPct}%`}></div>
+      </div>
+    </section>
+
+    <section class="card" style="margin-bottom:20px;">
+      <label
+        class="vault-dropzone"
+        class:vault-dropzone--drag={dragOver}
+        ondragover={(e) => { e.preventDefault(); dragOver = true; }}
+        ondragleave={() => (dragOver = false)}
+        ondrop={onDrop}
+      >
+        <input
+          type="file"
+          multiple
+          accept=".flac,.m4a,.mp4,.mp3,.ogg,.opus,.wav,audio/*"
+          style="display:none;"
+          disabled={uploading}
+          onchange={onFilePick}
+        />
+        <span class="tactile-round">
+          <Icon name="upload" size={20} />
+        </span>
+        <strong class="t-title-md">
+          {uploading && uploadProgress
+            ? `Mengunggah ${uploadProgress.file} (${uploadProgress.percent}%)`
+            : 'Tarik & lepas file FLAC di sini, atau klik untuk memilih'}
+        </strong>
+        <p class="t-label-sm muted">
+          Diunggah bertahap (16 MiB/chunk), diorganisasi otomatis per Artis/Album, dan terisolasi penuh untuk akunmu saja.
+        </p>
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg">Track Vault Pribadi ({vaultTracks.length})</h2>
+          <p class="t-body-md muted">Hanya terlihat dan bisa diputar oleh akunmu.</p>
+        </div>
+      </div>
+      {#if vaultTracks.length === 0}
+        <p class="muted">Belum ada file pribadi. Unggah lagu lossless pertamamu di atas.</p>
+      {:else}
+        <div class="track-list">
+          {#each vaultTracks as t (t.id)}
+            <div class="track-row" style="grid-template-columns:minmax(0,1fr) auto auto auto;">
+              <button type="button" class="track-row__meta" onclick={() => void playTrack(t, vaultTracks)}>
+                <div class="track-row__title">{t.title}</div>
+                <div class="track-row__sub">
+                  {t.artist}{t.album ? ` · ${t.album}` : ''} · {formatBytes(t.size_bytes)}
+                </div>
+              </button>
+              <span class="spec-pill spec-pill--vault track-row__spec-col">
+                {t.storage_id ? 'BYO R2' : formatAudioBadge(t)}
+              </span>
+              <span class="track-row__dur">{formatDuration(t.duration)}</span>
+              <div class="track-row__actions">
+                <button
+                  type="button"
+                  class="tactile-icon-btn"
+                  aria-label={`Putar ${t.title}`}
+                  onclick={() => void playTrack(t, vaultTracks)}
+                >
+                  <Icon name="play" size={16} />
+                </button>
+                <button
+                  type="button"
+                  class="tactile-icon-btn"
+                  aria-label={`Hapus ${t.title}`}
+                  onclick={() => (deleteTrackTarget = t)}
+                >
+                  <Icon name="delete" size={16} />
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {:else if tab === 'byo'}
+    {#if !byoActive}
+      <Alert
+        kind="warning"
+        text="Fitur Bring Your Own Cloudflare R2 (BYO R2) belum diaktifkan pada akunmu. Hubungi admin untuk mengaktifkan unlock BYO R2."
+      />
+    {/if}
+
+    <div class="portal-split" style="margin-top:16px;">
+      <section class="card">
+        <div class="card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg">Bucket BYO R2 Tersambung</h2>
+            <p class="t-body-md muted">
+              Kredensial dienkripsi AES-256-GCM; audio di-stream langsung dari bucket R2 milikmu.
+            </p>
+          </div>
+        </div>
+
+        {#if byoJob}
+          <div class="card" style="padding:14px;margin-bottom:14px;background:var(--lowest);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong class="t-label-lg">
+                Sync BYO: {byoJob.status === 'running' ? `${byoJob.percent ?? 0}%` : byoJob.status}
+              </strong>
+              {#if byoJob.status === 'running'}
+                <button type="button" class="btn btn--secondary" style="padding:4px 10px;font-size:12px;" onclick={handleCancelBYOJob}>
+                  Batalkan
+                </button>
+              {/if}
+            </div>
+            <p class="t-label-sm muted" style="margin-top:4px;">
+              {byoJob.done} dari {byoJob.total} berkas · {byoJob.ok} berhasil · {byoJob.failed} gagal
+            </p>
+          </div>
+        {/if}
+
+        {#if byoStorages.length === 0}
+          <p class="muted">Belum ada bucket BYO R2 yang terhubung.</p>
+        {:else}
+          <div class="track-list">
+            {#each byoStorages as st (st.id)}
+              <div class="card" style="padding:14px;background:var(--lowest);">
+                <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
+                  <div>
+                    <strong class="t-title-md">{st.label}</strong>
+                    <p class="t-label-sm muted">{st.bucket}{st.prefix ? ` / ${st.prefix}` : ''}</p>
+                    <p class="t-label-sm muted" style="font-family:var(--font-mono);font-size:11px;">{st.endpoint}</p>
+                  </div>
+                  <Badge label={st.status} tone={st.status === 'verified' ? 'success' : 'neutral'} />
+                </div>
+                <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                  <button
+                    type="button"
+                    class="btn btn--secondary"
+                    style="padding:7px 12px;font-size:12.5px;"
+                    disabled={!byoActive || byoTestingId === st.id}
+                    onclick={() => void handleTestBYO(st.id)}
+                  >
+                    {byoTestingId === st.id ? 'Menguji...' : 'Uji Koneksi'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--primary"
+                    style="padding:7px 12px;font-size:12.5px;"
+                    disabled={!byoActive}
+                    onclick={() => void handleSyncBYO(st.id)}
+                  >
+                    <Icon name="refresh" size={14} />
+                    <span>Indeks Bucket</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--danger"
+                    style="padding:7px 12px;font-size:12.5px;margin-left:auto;"
+                    onclick={() => void handleDeleteBYO(st.id)}
+                  >
+                    Hapus
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+
+      <section class="card">
+        <div class="card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg">Hubungkan Bucket R2 Baru</h2>
+            <p class="t-body-md muted">Gunakan token R2 dengan hak baca/tulis pada satu bucket khusus.</p>
+          </div>
+        </div>
+        <form onsubmit={handleSaveBYO} class="stack">
+          <label class="field">
+            <span class="field__label">Label</span>
+            <input type="text" class="input" placeholder="Mis. R2 Lossless Pribadi" bind:value={byoLabel} disabled={!byoActive} />
+          </label>
+          <label class="field">
+            <span class="field__label">Endpoint S3 R2 (HTTPS)</span>
+            <input type="url" class="input" placeholder="https://<account_id>.r2.cloudflarestorage.com" bind:value={byoEndpoint} required disabled={!byoActive} />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <label class="field">
+              <span class="field__label">Nama Bucket</span>
+              <input type="text" class="input" placeholder="music-flac" bind:value={byoBucket} required disabled={!byoActive} />
+            </label>
+            <label class="field">
+              <span class="field__label">Prefix folder (opsional)</span>
+              <input type="text" class="input" placeholder="FLAC" bind:value={byoPrefix} disabled={!byoActive} />
+            </label>
+          </div>
+          <label class="field">
+            <span class="field__label">Access Key ID</span>
+            <input type="text" class="input" bind:value={byoAccessKey} required disabled={!byoActive} />
+          </label>
+          <label class="field">
+            <span class="field__label">Secret Access Key</span>
+            <input type="password" class="input" bind:value={byoSecretKey} required disabled={!byoActive} />
+          </label>
+          <button type="submit" class="btn btn--primary" disabled={!byoActive || byoSaving}>
+            {byoSaving ? 'Menyimpan terenkripsi...' : 'Simpan Koneksi BYO R2'}
+          </button>
+        </form>
+      </section>
+    </div>
+  {:else}
+    <!-- Tab OpenSubsonic, Native API Tokens & Pengaturan Tema 3-status -->
+    <div class="portal-split">
+      <section class="card">
+        <div class="card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg">OpenSubsonic (Symfonium / Feishin / Amperfy)</h2>
+            <p class="t-body-md muted">
+              Gunakan App Password khusus di bawah ini (bukan kata sandi login web) untuk masuk dari klien OpenSubsonic.
+            </p>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div>
+            <span class="t-label-sm muted">URL Server OpenSubsonic</span>
+            <div class="credential-box" style="margin-top:4px;">
+              <span>{subsonicServerUrl}</span>
+              <button type="button" class="tactile-icon-btn" aria-label="Salin URL server" onclick={() => void copyText(subsonicServerUrl, 'URL Server')}>
+                <Icon name="content_copy" size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <span class="t-label-sm muted">Username</span>
+            <div class="credential-box" style="margin-top:4px;">
+              <span>{subsonic?.username ?? '-'}</span>
+              <button type="button" class="tactile-icon-btn" aria-label="Salin username" onclick={() => void copyText(subsonic?.username ?? '', 'Username')}>
+                <Icon name="content_copy" size={15} />
+              </button>
+            </div>
+          </div>
+
+          {#if revealedSubPass}
+            <Alert kind="success" text="Simpan App Password ini sekarang. Setelah keluar halaman, sandi tidak akan ditampilkan lagi." />
+            <div class="credential-box">
+              <span>{revealedSubPass}</span>
+              <button type="button" class="tactile-icon-btn" aria-label="Salin App Password" onclick={() => void copyText(revealedSubPass, 'App Password')}>
+                <Icon name="content_copy" size={15} />
+              </button>
+            </div>
+          {/if}
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn--primary" disabled={subBusy} onclick={() => void handleGenerateSubsonic()}>
+              <Icon name="key" size={15} />
+              <span>{subsonic?.configured ? 'Putar Ulang App Password' : 'Buat App Password'}</span>
+            </button>
+            {#if subsonic?.configured}
+              <button type="button" class="btn btn--danger" disabled={subBusy} onclick={() => void handleDeleteSubsonic()}>
+                Cabut Akses
+              </button>
+            {/if}
+          </div>
+        </div>
+      </section>
+
+      <div class="stack">
+        <section class="card">
+          <div class="card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg">Tema Tampilan</h2>
+              <p class="t-body-md muted">
+                Pilih Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, atau ikuti sistem.
+              </p>
+            </div>
+          </div>
+          <div class="tactile-segment" role="group" aria-label="Preferensi tema tampilan">
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={themeState.preference === 'system'}
+              onclick={() => selectTheme('system')}
+            >
+              <span>Sistem ({themeState.resolved === 'dark' ? 'Gelap' : 'Terang'})</span>
+            </button>
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={themeState.preference === 'dark'}
+              onclick={() => selectTheme('dark')}
+            >
+              <Icon name="dark_mode" size={14} />
+              <span>Gelap Hi-Fi</span>
+            </button>
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={themeState.preference === 'light'}
+              onclick={() => selectTheme('light')}
+            >
+              <Icon name="light_mode" size={14} />
+              <span>Retro Sage</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg">Token API Native (`bks_pat_*`)</h2>
+              <p class="t-body-md muted">
+                Dipakai oleh aplikasi native <code>banksal-player</code> dan autentikasi <code>apiKey</code> OpenSubsonic.
+              </p>
+            </div>
+          </div>
+
+          {#if revealedApiToken}
+            <div class="credential-box" style="margin-bottom:12px;">
+              <span>{revealedApiToken}</span>
+              <button type="button" class="tactile-icon-btn" aria-label="Salin token" onclick={() => void copyText(revealedApiToken, 'Token API')}>
+                <Icon name="content_copy" size={15} />
+              </button>
+            </div>
+          {/if}
+
+          <form onsubmit={handleCreateApiToken} style="display:flex;gap:8px;margin-bottom:12px;">
+            <input type="text" class="input" placeholder="Nama perangkat (mis. Laptop Linux)" bind:value={newTokenName} required />
+            <button type="submit" class="btn btn--primary" disabled={tokenBusy || !newTokenName.trim()}>
+              Buat
+            </button>
+          </form>
+
+          {#if apiTokens.length > 0}
+            <div class="track-list">
+              {#each apiTokens as tok (tok.id)}
+                <div class="track-row" style="grid-template-columns:minmax(0,1fr) auto;">
+                  <div class="track-row__meta">
+                    <div class="track-row__title">{tok.name}</div>
+                    <div class="track-row__sub">
+                      {tok.revoked_at ? 'Dicabut' : 'Aktif'} · scope: {tok.scopes}
+                    </div>
+                  </div>
+                  {#if !tok.revoked_at}
+                    <button type="button" class="btn btn--secondary" style="padding:5px 10px;font-size:12px;" onclick={() => void handleRevokeApiToken(tok.id)}>
+                      Cabut
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      </div>
+    </div>
+  {/if}
+
+  <ConfirmDialog
+    open={Boolean(deleteTrackTarget)}
+    title="Hapus track pribadi?"
+    message={`Berkas "${deleteTrackTarget?.title ?? ''}" akan dihapus dari Vault Pribadi dan kuota penyimpanan akan dikembalikan.`}
+    confirmLabel="Hapus Permanen"
+    destructive
+    onConfirm={confirmDeleteVaultTrack}
+    onCancel={() => (deleteTrackTarget = null)}
+  />
+</AppShell>

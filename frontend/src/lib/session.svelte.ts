@@ -80,8 +80,7 @@ export function isOwner(): boolean {
 }
 
 export function dashboardPath(): string {
-  if (session.server.dashboard) return session.server.dashboard;
-  return isOwner() ? '/admin' : '/saya';
+  return '/player';
 }
 
 export function initSessionApi(onExpired: () => void) {

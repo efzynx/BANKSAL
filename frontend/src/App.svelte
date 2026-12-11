@@ -3,7 +3,15 @@
   import ToastHost from './components/ToastHost.svelte';
   import Alert from './components/Alert.svelte';
   import AppShell from './components/AppShell.svelte';
+  import PlayerBar from './components/PlayerBar.svelte';
+  import LyricsSheet from './components/LyricsSheet.svelte';
+  import QueueDrawer from './components/QueueDrawer.svelte';
   import LoginPage from './pages/LoginPage.svelte';
+  import PlayerPage from './pages/PlayerPage.svelte';
+  import NowPlayingPage from './pages/NowPlayingPage.svelte';
+  import CollectionsPage from './pages/CollectionsPage.svelte';
+  import VaultPage from './pages/VaultPage.svelte';
+  import OfflinePage from './pages/OfflinePage.svelte';
   import SayaPage from './pages/SayaPage.svelte';
   import SayaKeysPage from './pages/SayaKeysPage.svelte';
   import AdminDashboardPage from './pages/AdminDashboardPage.svelte';
@@ -20,12 +28,18 @@
   } from './lib/session.svelte';
   import { resumeStorageJob, resetStorageJobStore } from './lib/storageJob.svelte';
   import { resetStorageUploadStore } from './lib/storageUpload.svelte';
+  import { resetPlayer } from './lib/player.svelte';
   import { router, startRouter, navigate } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
 
   const PAGE_TITLES: Record<string, string> = {
     '/': 'Masuk · BANKSAL',
     '/masuk': 'Masuk · BANKSAL',
+    '/player': 'Pustaka Lossless · BANKSAL',
+    '/now': 'Now Playing · BANKSAL',
+    '/koleksi': 'Koleksi Pribadi · BANKSAL',
+    '/vault': 'Vault Pribadi & BYO R2 · BANKSAL',
+    '/offline': 'Pustaka Offline PWA · BANKSAL',
     '/saya': 'Ringkasan Saya · BANKSAL',
     '/saya/key': 'API Key Saya · BANKSAL',
     '/admin': 'Ringkasan Admin · BANKSAL',
@@ -40,6 +54,7 @@
     initSessionApi(() => {
       resetStorageJobStore();
       resetStorageUploadStore();
+      resetPlayer();
       showToast('Sesi berakhir. Masuk lagi untuk melanjutkan.', 'warning');
       navigate('/masuk', { replace: true });
     });
@@ -80,18 +95,28 @@
 {:else if !session.authenticated || path === '/' || path === '/masuk'}
   <LoginPage />
 {:else if adminRoute && !isOwner()}
-  <AppShell nav="saya" active="saya">
+  <AppShell nav="player" active="player">
     <div class="page-head">
       <div class="page-head__text">
         <h1 class="t-display-lg">Akses ditolak</h1>
         <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
       </div>
-      <button type="button" class="btn btn--secondary" onclick={() => navigate('/saya')}>
-        Kembali ke panel
+      <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+        Kembali ke pemutar
       </button>
     </div>
     <Alert kind="error" text="Halaman ini hanya untuk operator." />
   </AppShell>
+{:else if path === '/player'}
+  <PlayerPage />
+{:else if path === '/now'}
+  <NowPlayingPage />
+{:else if path === '/koleksi'}
+  <CollectionsPage />
+{:else if path === '/vault'}
+  <VaultPage />
+{:else if path === '/offline'}
+  <OfflinePage />
 {:else if path === '/saya'}
   <SayaPage />
 {:else if path === '/saya/key'}
@@ -107,17 +132,23 @@
 {:else if path === '/admin/storage'}
   <AdminStoragePage />
 {:else}
-  <AppShell nav={isOwner() ? 'admin' : 'saya'} active={isOwner() ? 'ringkasan' : 'saya'}>
+  <AppShell nav="player" active="player">
     <div class="page-head">
       <div class="page-head__text">
         <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
-        <p class="t-body-lg muted">Alamat ini bukan bagian dari konsol.</p>
+        <p class="t-body-lg muted">Alamat ini bukan bagian dari BANKSAL.</p>
       </div>
-      <button type="button" class="btn btn--secondary" onclick={() => navigate(dashboardPath())}>
-        Kembali ke panel
+      <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+        Kembali ke pemutar
       </button>
     </div>
   </AppShell>
+{/if}
+
+{#if session.authenticated && path !== '/masuk'}
+  <PlayerBar />
+  <LyricsSheet />
+  <QueueDrawer />
 {/if}
 
 <ToastHost />
