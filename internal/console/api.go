@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,3 +289,40 @@ func decodeAPIJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 func (s *server) views() *views {
 	return &views{db: s.db, cfg: s.cfg, now: s.now()}
 }
+
+// homePath adalah beranda sesuai peran: owner ke panel admin, member ke /saya.
+func (s *server) homePath(sess auth.Session) string {
+	if sess.IsOwner() {
+		return "/admin"
+	}
+	return "/saya"
+}
+
+// loginAttempt memverifikasi satu percobaan login dan mengembalikan akun yang
+// lolos (nil, false bila gagal). Username yang tidak ada tetap melewati satu
+// verifikasi argon2id terhadap hash tiruan agar waktu respons seragam.
+func (s *server) loginAttempt(_ http.ResponseWriter, _ *http.Request, username, password string) (*store.User, bool) {
+	u, err := store.UserByName(s.db, username)
+	if err != nil || u == nil || !u.Active() {
+		auth.VerifyPassword(s.dummyPHC, password)
+		return nil, false
+	}
+	if !auth.VerifyPassword(u.PasswordHash, password) {
+		return nil, false
+	}
+	return u, true
+}
+
+// freshenBudget menaikkan angka pemakaian ke snapshot limits bila snapshot
+// lebih baru (tidak pernah menjumlahkan: keduanya total hari itu).
+func (s *server) freshenBudget(day string, dst *int64) {
+	if dst == nil {
+		return
+	}
+	if used := s.budgetUsed(day); used > *dst {
+		*dst = used
+	}
+}
+
+// itoa64 memformat id akun untuk kunci rate limit.
+func itoa64(n int64) string { return strconv.FormatInt(n, 10) }

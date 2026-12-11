@@ -654,5 +654,6 @@ func objectTime(t time.Time) string {
 	if t.IsZero() {
 		return "—"
 	}
-	return t.In(config.WIB).Format("2 Jan 2006 15:04")
+	tt := t.In(config.WIB)
+	return fmt.Sprintf("%d %s %d, %02d:%02d", tt.Day(), monthID[int(tt.Month())-1], tt.Year(), tt.Hour(), tt.Minute())
 }

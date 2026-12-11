@@ -3,7 +3,6 @@ package console
 import (
 	"database/sql"
 	"fmt"
-	"html/template"
 	"math"
 	"net/http"
 	"net/url"
@@ -55,7 +54,6 @@ type Page struct {
 	KeyEdit    *KeyEditVM
 	Member     *MemberVM
 	Users      *UsersVM
-	Storage    *StorageVM
 	StatusCode int
 
 	// User adalah akun pemilik sesi (nama tampil + role) dan Owner adalah
@@ -1269,53 +1267,4 @@ func clampInt(n, lo, hi int) int {
 		return hi
 	}
 	return n
-}
-
-// funcMap adalah seluruh helper yang boleh dipanggil template.
-func funcMap() template.FuncMap {
-	return template.FuncMap{
-		"rp":          rp,
-		"rk":          rk,
-		"gb":          gb,
-		"mb":          mb,
-		"pct":         pct,
-		"dateID":      dateID,
-		"daysLeft":    daysLeft,
-		"statusLabel": statusLabel,
-		"maskKey":     maskKey,
-		"icon":        icon,
-		"iconFilled":  iconFilled,
-		"lower":       strings.ToLower,
-		"sub":         func(a, b int64) int64 { return a - b },
-		"add":         func(a, b int) int { return a + b },
-		"flash":       func(kind, text string) *Flash { return &Flash{Kind: kind, Text: text} },
-		"alertIcon":   alertIcon,
-		"badge":       func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone} },
-		"badgeSmall":  func(label, tone string) BadgeVM { return BadgeVM{Label: label, Tone: tone, Small: true} },
-		"revokeForm": func(k KeyRow, csrf string) RevokeVM {
-			return RevokeVM{ID: k.ID, CSRF: csrf, Revoked: k.Revoked}
-		},
-		"meter": func(label, value string, p int, tone string) MeterVM {
-			return MeterVM{Label: label, Value: value, Pct: p, Tone: tone}
-		},
-		"emptyState": func(title, text, icon string) EmptyVM { return EmptyVM{Title: title, Text: text, Icon: icon} },
-		"emptyStateAction": func(title, text, icon, label, href, btnIcon string) EmptyVM {
-			return EmptyVM{Title: title, Text: text, Icon: icon, Large: true,
-				ActionLabel: label, ActionHref: href, ActionIcon: btnIcon}
-		},
-	}
-}
-
-// alertIcon memilih ikon Material untuk tiap jenis pesan (02 Components).
-func alertIcon(kind string) string {
-	switch kind {
-	case "error":
-		return "error"
-	case "warning":
-		return "warning"
-	case "success":
-		return "check_circle"
-	default:
-		return "monitoring"
-	}
 }

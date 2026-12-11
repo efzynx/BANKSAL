@@ -1,7 +1,7 @@
 # Migrasi frontend ke SPA (Svelte 5 + Vite)
 
-Status: **fondasi API** sudah ada; UI lama (SSR + HTMX) tetap jalan. Dokumen ini
-mengikat supaya migrasi tidak berhenti di tengah dengan dua UI setengah jadi.
+Status: **selesai (fase 0–6)** — seluruh panel berjalan di SPA Svelte 5 (`frontend/`)
+dan UI SSR/HTMX lama (`web/`) sudah dihapus dari repo.
 
 ## Keputusan
 
@@ -120,6 +120,7 @@ setelah login wajib membawa header `X-CSRF-Token` yang nilainya sama dengan
 | GET | `/api/v1/events?limit=` | owner | event audit terakhir (default 50, label manusia + pelaku) |
 | GET | `/api/v1/storage?prefix=&status=&after=` | owner | daftar folder/objek R2 + status katalog + presigned download URL |
 | POST | `/api/v1/storage/index` | owner + CSRF | mulai job indeks asinkron (`keys` atau `mode:"belum"`) → `202 {job_id, job}`; 1 job aktif/sesi (`409`) |
+| GET | `/api/v1/storage/jobs` | owner | job aktif atau terbaru milik sesi (memulihkan progres lintas halaman / reload) |
 | GET | `/api/v1/storage/jobs/{id}` | owner | status progres job (`running`/`done`/`partial`/`failed`) + per item (`queued`/`running`/`ok`/`failed`), retensi 30 menit |
 
 Aturan otorisasi tidak berubah: member → 404 untuk key orang lain, owner-only
@@ -129,15 +130,14 @@ Aturan otorisasi tidak berubah: member → 404 untuk key orang lain, owner-only
 
 1. **API** ✅: session, `tracks`, `keys`, `users`, `settings`, `stats`, `events`,
    `storage` (list + indeks massal sebagai *job* dengan progres).
-2. **Frontend** (berikutnya): scaffold `frontend/` (Vite + Svelte 5), halaman login →
-   `/saya` → admin keys → pengguna → pengaturan → storage.
+2. **Frontend** ✅: scaffold `frontend/` (Vite + Svelte 5), semua 8 halaman +
+   komponen dialog/toast/tabel responsif + uji Vitest.
 3. **Job storage** ✅: `POST /api/v1/storage/index` mengembalikan `job_id`;
-   `GET /api/v1/storage/jobs/{id}` (polling 1 s) melaporkan per-berkas.
-   Ini yang menggantikan request HTTP menggantung pada indeks massal.
-4. **Switch**: satu rilis menukar `BANKSAL_PORTAL_ADDR` root ke SPA; UI SSR
-   tetap tersedia lewat flag sampai paritas terbukti.
-5. **Bersih-bersih**: hapus template HTMX, `web/static/app.js`, dan test
-   render HTML; ganti dengan test API + test komponen.
+   `GET /api/v1/storage/jobs` + `GET /api/v1/storage/jobs/{id}` (polling 1 s
+   di store global) tetap berjalan lintas halaman.
+4. **Switch & bersih-bersih** ✅: `banksal.…` melayani SPA di Vercel, `api.…`
+   lewat Cloudflare Tunnel/Caddy ke `:8080`, dan template HTMX/`web/` lama
+   sudah dihapus dari repo.
 
 ## Yang hilang dan harus diterima
 
