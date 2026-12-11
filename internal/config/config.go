@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/httpx"
+	"github.com/efzynx/banksal/internal/secretbox"
 )
 
 // WIB adalah zona Asia/Jakarta sebagai offset tetap (tanpa basis data tz).
@@ -61,6 +62,9 @@ type Config struct {
 	AdminPassword string // BANKSAL_ADMIN_PASSWORD — wajib tidak kosong
 	Insecure      bool   // BANKSAL_INSECURE — cookie tanpa Secure
 	MediaSecret   string // BANKSAL_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
+	// EncryptionKey adalah kunci master 32-byte (hex 64 / base64) untuk
+	// mengenkripsi kredensial BYO R2 dan token OpenSubsonic di SQLite.
+	EncryptionKey string // BANKSAL_ENCRYPTION_KEY
 	PublicBaseURL string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
 	// WebOrigins adalah origin frontend SPA yang boleh memanggil /api/v1/*
 	// dengan kredensial (BANKSAL_WEB_ORIGINS, dipisah koma). Kosong = tidak ada
@@ -182,6 +186,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		AdminPassword:     l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
 		Insecure:          l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
 		MediaSecret:       l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
+		EncryptionKey:     l.raw("BANKSAL_ENCRYPTION_KEY", ""),
 		PublicBaseURL:     l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
 		WebOrigins:        l.list("BANKSAL_WEB_ORIGINS"),
 		TrustedProxies:    l.list("TRUSTED_PROXIES"),
@@ -235,6 +240,11 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
 	if cfg.PublicBaseURL != "" {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
+	}
+	if cfg.EncryptionKey != "" {
+		if _, err := secretbox.ParseKey(cfg.EncryptionKey); err != nil {
+			problems = append(problems, "BANKSAL_ENCRYPTION_KEY: harus kunci 32 byte (64 karakter hex atau base64)")
+		}
 	}
 	if !validChoice(cfg.LogLevel, "debug", "info", "warn", "error") {
 		problems = append(problems, fmt.Sprintf("LOG_LEVEL: %q tidak dikenal (pilih debug|info|warn|error)", cfg.LogLevel))

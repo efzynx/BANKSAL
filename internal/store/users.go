@@ -44,17 +44,58 @@ var (
 	ErrUserExists = errors.New("store: username sudah dipakai")
 )
 
+// Tier adalah tingkat kuota penyimpanan Vault Pribadi milik akun.
+type Tier string
+
+const (
+	TierFree Tier = "free"
+	TierPro  Tier = "pro"
+	TierVVIP Tier = "vvip"
+
+	// DefaultFreeQuotaBytes adalah kuota bawaan akun gratis (1 GiB).
+	DefaultFreeQuotaBytes int64 = 1 << 30
+)
+
+// Valid melaporkan apakah t adalah tier yang dikenal.
+func (t Tier) Valid() bool {
+	return t == TierFree || t == TierPro || t == TierVVIP
+}
+
 // User adalah satu baris tabel users. PasswordHash adalah PHC argon2id dari
 // internal/auth; kata sandi mentahnya tidak pernah disimpan.
 type User struct {
-	ID           int64
-	Username     string
-	DisplayName  string
-	PasswordHash string
-	Role         Role
-	CreatedAt    int64
-	DisabledAt   *int64
-	LastLoginAt  *int64
+	ID                int64
+	Username          string
+	DisplayName       string
+	PasswordHash      string
+	Role              Role
+	Tier              Tier
+	StorageQuotaBytes int64
+	StorageUsedBytes  int64
+	BYOStorageEnabled bool
+	BYOExpiresAt      *int64
+	CreatedAt         int64
+	DisabledAt        *int64
+	LastLoginAt       *int64
+}
+
+// BYOActive melaporkan apakah akun berhak memakai BYO R2 pada waktu nowUnix.
+func (u *User) BYOActive(nowUnix int64) bool {
+	if u == nil || !u.BYOStorageEnabled {
+		return false
+	}
+	if u.BYOExpiresAt != nil && *u.BYOExpiresAt <= nowUnix {
+		return false
+	}
+	return true
+}
+
+// UserQuotaPatch adalah perubahan parsial kuota, tier, dan hak BYO oleh admin.
+type UserQuotaPatch struct {
+	Tier              *Tier
+	StorageQuotaBytes *int64
+	BYOStorageEnabled *bool
+	BYOExpiresAt      **int64 // nil = tidak diubah, pointer ke nil = hapus kedaluwarsa
 }
 
 // Active melaporkan apakah akun boleh login (belum dinonaktifkan).
@@ -124,12 +165,16 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 
 	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("%s (%s)", username, role))
 	return &User{
-		ID:           id,
-		Username:     username,
-		DisplayName:  display,
-		PasswordHash: hash,
-		Role:         role,
-		CreatedAt:    now,
+		ID:                id,
+		Username:          username,
+		DisplayName:       display,
+		PasswordHash:      hash,
+		Role:              role,
+		Tier:              TierFree,
+		StorageQuotaBytes: DefaultFreeQuotaBytes,
+		StorageUsedBytes:  0,
+		BYOStorageEnabled: false,
+		CreatedAt:         now,
 	}, nil
 }
 
@@ -302,24 +347,111 @@ func KeysByUser(db *sql.DB, userID int64) ([]*Key, error) {
 	return out, nil
 }
 
+// UpdateUserQuota memperbarui tier, batas kuota penyimpanan Vault Pribadi,
+// serta status unlock BYO R2 untuk satu akun (khusus aksi admin).
+func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
+	if db == nil {
+		return errors.New("store: UpdateUserQuota: db nil")
+	}
+	var (
+		sets []string
+		args []any
+	)
+	if patch.Tier != nil {
+		if !patch.Tier.Valid() {
+			return fmt.Errorf("%w: tier %q tidak dikenal", ErrInvalid, *patch.Tier)
+		}
+		sets = append(sets, "tier = ?")
+		args = append(args, string(*patch.Tier))
+	}
+	if patch.StorageQuotaBytes != nil {
+		if *patch.StorageQuotaBytes < 0 {
+			return fmt.Errorf("%w: storage_quota_bytes tidak boleh negatif", ErrInvalid)
+		}
+		sets = append(sets, "storage_quota_bytes = ?")
+		args = append(args, *patch.StorageQuotaBytes)
+	}
+	if patch.BYOStorageEnabled != nil {
+		sets = append(sets, "byo_storage_enabled = ?")
+		args = append(args, boolInt(*patch.BYOStorageEnabled))
+	}
+	if patch.BYOExpiresAt != nil {
+		if *patch.BYOExpiresAt == nil {
+			sets = append(sets, "byo_expires_at = NULL")
+		} else {
+			sets = append(sets, "byo_expires_at = ?")
+			args = append(args, **patch.BYOExpiresAt)
+		}
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	res, err := db.Exec(`UPDATE users SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
+		return fmt.Errorf("store: ubah kuota user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	LogEventUser(db, "user_quota", &id, nil, nil, usernameOf(db, id))
+	return nil
+}
+
+// RecalcUserStorageUsed menghitung ulang total byte Vault Pribadi milik user
+// pada storage utama server (storage_id IS NULL; BYO R2 tidak mengurangi kuota
+// bucket utama) dan menyimpannya ke users.storage_used_bytes.
+func RecalcUserStorageUsed(db *sql.DB, userID int64) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: RecalcUserStorageUsed: db nil")
+	}
+	var used int64
+	if err := db.QueryRow(
+		`SELECT COALESCE(SUM(size_bytes), 0) FROM tracks
+		 WHERE scope = 'personal' AND owner_user_id = ? AND storage_id IS NULL`,
+		userID,
+	).Scan(&used); err != nil {
+		return 0, fmt.Errorf("store: hitung pemakaian vault user #%d: %w", userID, err)
+	}
+	if _, err := db.Exec(`UPDATE users SET storage_used_bytes = ? WHERE id = ?`, used, userID); err != nil {
+		return 0, fmt.Errorf("store: simpan pemakaian vault user #%d: %w", userID, err)
+	}
+	return used, nil
+}
+
 // userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
-const userColumns = `id, username, display_name, password_hash, role, created_at, disabled_at, last_login_at`
+const userColumns = `id, username, display_name, password_hash, role, tier,
+	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at,
+	created_at, disabled_at, last_login_at`
 
 // scanUser memetakan satu baris users ke User.
 func scanUser(s scanner) (*User, error) {
 	var (
-		u        User
-		role     string
-		disabled sql.NullInt64
-		lastSeen sql.NullInt64
+		u          User
+		role       string
+		tier       string
+		byoEnabled int64
+		byoExpires sql.NullInt64
+		disabled   sql.NullInt64
+		lastSeen   sql.NullInt64
 	)
 	if err := s.Scan(
-		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role,
+		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier,
+		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires,
 		&u.CreatedAt, &disabled, &lastSeen,
 	); err != nil {
 		return nil, err
 	}
 	u.Role = Role(role)
+	u.Tier = Tier(tier)
+	if u.Tier == "" {
+		u.Tier = TierFree
+	}
+	u.BYOStorageEnabled = byoEnabled != 0
+	if byoExpires.Valid {
+		v := byoExpires.Int64
+		u.BYOExpiresAt = &v
+	}
 	if disabled.Valid {
 		v := disabled.Int64
 		u.DisabledAt = &v

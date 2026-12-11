@@ -34,16 +34,18 @@ const maxTagBytes = 4 << 20
 // Tags adalah metadata satu berkas audio. Field bertipe string boleh kosong;
 // importer mengisinya dari nama berkas/folder bila tag tidak ada.
 type Tags struct {
-	Title       string
-	Artist      string
-	Album       string
-	AlbumArtist string
-	TrackNo     int
-	DiscNo      int
-	Year        int
-	ISRC        string
-	CoverData   []byte
-	CoverMime   string
+	Title        string
+	Artist       string
+	Album        string
+	AlbumArtist  string
+	TrackNo      int
+	DiscNo       int
+	Year         int
+	ISRC         string
+	Lyrics       string
+	LyricsSynced bool
+	CoverData    []byte
+	CoverMime    string
 
 	Codec     string // CodecFLAC | CodecALAC | CodecAAC
 	Container string // ContainerFLAC | ContainerMP4

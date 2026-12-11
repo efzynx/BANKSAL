@@ -29,9 +29,10 @@ func (l *Library) Search(q string, limit int) ([]store.Track, error) {
 	return store.SearchTracks(l.db, q, limit)
 }
 
-// Get mengambil satu track lewat id.
+// Get mengambil satu track GLOBAL lewat id (dipakai antarmuka Addon eksternal
+// agar koleksi Vault Pribadi tidak pernah bocor lewat key addon).
 func (l *Library) Get(id string) (*store.Track, error) {
-	return store.GetTrack(l.db, id)
+	return store.GetGlobalTrack(l.db, id)
 }
 
 // Cover mengambil byte sampul berdasarkan hash sha256.

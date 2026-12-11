@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -187,6 +187,168 @@ CREATE TABLE covers (
 ALTER TABLE tracks ADD COLUMN cover_hash TEXT REFERENCES covers(hash);
 ALTER TABLE tracks ADD COLUMN isrc       TEXT;
 CREATE INDEX IF NOT EXISTS tracks_cover ON tracks(cover_hash);
+`,
+	// v7: fondasi BANKSAL v2 — pustaka hybrid (Global + Vault Pribadi terisolasi),
+	// tier & kuota storage per user, BYO R2 terenkripsi, lirik tertanam/LRC,
+	// playlist, favorit, riwayat putar, token OpenSubsonic, dan token API native.
+	`
+ALTER TABLE users ADD COLUMN tier                TEXT    NOT NULL DEFAULT 'free';
+ALTER TABLE users ADD COLUMN storage_quota_bytes INTEGER NOT NULL DEFAULT 1073741824;
+ALTER TABLE users ADD COLUMN storage_used_bytes  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN byo_storage_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN byo_expires_at      INTEGER;
+
+CREATE TABLE user_storages (
+  id               TEXT PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label            TEXT NOT NULL,
+  provider         TEXT NOT NULL DEFAULT 'r2',
+  endpoint         TEXT NOT NULL,
+  bucket           TEXT NOT NULL,
+  region           TEXT NOT NULL DEFAULT 'auto',
+  prefix           TEXT NOT NULL DEFAULT '',
+  access_key_enc   BLOB NOT NULL,
+  secret_key_enc   BLOB NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'active',
+  last_verified_at INTEGER,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX user_storages_user ON user_storages(user_id);
+
+DROP TRIGGER IF EXISTS tracks_ai;
+DROP TRIGGER IF EXISTS tracks_ad;
+DROP TRIGGER IF EXISTS tracks_au;
+
+CREATE TABLE tracks_v7 (
+  id            TEXT PRIMARY KEY,
+  path          TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  artist        TEXT NOT NULL,
+  album         TEXT,
+  album_artist  TEXT,
+  track_no      INTEGER,
+  disc_no       INTEGER,
+  year          INTEGER,
+  duration_ms   INTEGER,
+  codec         TEXT NOT NULL,
+  sample_rate   INTEGER,
+  bit_depth     INTEGER,
+  channels      INTEGER,
+  bitrate       INTEGER,
+  size_bytes    INTEGER NOT NULL,
+  content_hash  TEXT,
+  cover_hash    TEXT REFERENCES covers(hash),
+  isrc          TEXT,
+  scope         TEXT NOT NULL DEFAULT 'global',
+  owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  storage_id    TEXT REFERENCES user_storages(id) ON DELETE CASCADE,
+  lyrics_text   TEXT,
+  lyrics_synced INTEGER NOT NULL DEFAULT 0,
+  added_at      INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+
+INSERT INTO tracks_v7 (
+  rowid, id, path, title, artist, album, album_artist, track_no, disc_no, year,
+  duration_ms, codec, sample_rate, bit_depth, channels, bitrate, size_bytes,
+  content_hash, cover_hash, isrc, scope, owner_user_id, storage_id,
+  lyrics_text, lyrics_synced, added_at, updated_at
+)
+SELECT
+  rowid, id, path, title, artist, album, album_artist, track_no, disc_no, year,
+  duration_ms, codec, sample_rate, bit_depth, channels, bitrate, size_bytes,
+  content_hash, cover_hash, isrc, 'global', NULL, NULL,
+  NULL, 0, added_at, updated_at
+FROM tracks;
+
+DROP TABLE tracks;
+ALTER TABLE tracks_v7 RENAME TO tracks;
+
+CREATE INDEX tracks_artist       ON tracks(artist COLLATE NOCASE);
+CREATE INDEX tracks_added        ON tracks(added_at DESC);
+CREATE INDEX tracks_cover        ON tracks(cover_hash);
+CREATE INDEX tracks_scope_owner  ON tracks(scope, owner_user_id, added_at DESC);
+CREATE INDEX tracks_storage      ON tracks(storage_id);
+CREATE UNIQUE INDEX tracks_storage_path ON tracks(COALESCE(storage_id, ''), path);
+CREATE UNIQUE INDEX tracks_owner_hash   ON tracks(scope, COALESCE(owner_user_id, 0), COALESCE(storage_id, ''), content_hash) WHERE content_hash IS NOT NULL;
+
+CREATE TRIGGER tracks_ai AFTER INSERT ON tracks BEGIN
+  INSERT INTO tracks_fts(rowid, title, artist, album, album_artist)
+  VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
+END;
+
+CREATE TRIGGER tracks_ad AFTER DELETE ON tracks BEGIN
+  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, album_artist)
+  VALUES ('delete', old.rowid, old.title, old.artist, COALESCE(old.album,''), COALESCE(old.album_artist,''));
+END;
+
+CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
+  INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, album_artist)
+  VALUES ('delete', old.rowid, old.title, old.artist, COALESCE(old.album,''), COALESCE(old.album_artist,''));
+  INSERT INTO tracks_fts(rowid, title, artist, album, album_artist)
+  VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
+END;
+
+INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild');
+
+CREATE TABLE playlists (
+  id          TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  description TEXT,
+  cover_hash  TEXT REFERENCES covers(hash),
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX playlists_user ON playlists(user_id, updated_at DESC);
+
+CREATE TABLE playlist_tracks (
+  playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  track_id    TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  added_at    INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, position)
+);
+CREATE INDEX playlist_tracks_track ON playlist_tracks(track_id);
+
+CREATE TABLE favorites (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_id   TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, track_id)
+);
+CREATE INDEX favorites_user_time ON favorites(user_id, created_at DESC);
+
+CREATE TABLE play_history (
+  id                 INTEGER PRIMARY KEY,
+  user_id            INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_id           TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  played_at          INTEGER NOT NULL,
+  duration_played_ms INTEGER NOT NULL DEFAULT 0,
+  source_client      TEXT NOT NULL DEFAULT 'web'
+);
+CREATE INDEX play_history_user_time ON play_history(user_id, played_at DESC);
+
+CREATE TABLE subsonic_tokens (
+  user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  username     TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  secret_enc   BLOB NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+
+CREATE TABLE api_tokens (
+  id           TEXT PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  scopes       TEXT NOT NULL DEFAULT 'player',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at   INTEGER
+);
+CREATE INDEX api_tokens_user ON api_tokens(user_id);
 `,
 }
 

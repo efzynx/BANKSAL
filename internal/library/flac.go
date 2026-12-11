@@ -198,6 +198,25 @@ func applyVorbisTags(t *Tags, c map[string][]string) {
 		t.Year = y
 	}
 	t.ISRC = cleanText(first(c, "ISRC"), 32)
+	// Prioritaskan lirik sinkron (LRC) bila ada lebih dari satu tag lirik.
+	for _, key := range []string{"SYNCEDLYRICS", "LYRICS", "UNSYNCEDLYRICS"} {
+		for _, v := range c[key] {
+			txt, synced := CleanLyrics(v)
+			if txt == "" {
+				continue
+			}
+			if synced {
+				t.Lyrics, t.LyricsSynced = txt, true
+				break
+			}
+			if t.Lyrics == "" {
+				t.Lyrics = txt
+			}
+		}
+		if t.LyricsSynced {
+			break
+		}
+	}
 	// Beberapa tagger menaruh gambar sebagai METADATA_BLOCK_PICTURE (base64)
 	// di dalam VORBIS_COMMENT alih-alih blok tipe 6.
 	if len(t.CoverData) == 0 {
