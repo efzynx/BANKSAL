@@ -560,4 +560,137 @@ describe('AdminStoragePage', () => {
     expect(deletedBatches).toEqual([['Ariana Grande/bye.flac'], ['Ariana Grande/warm.flac']]);
     expect(await screen.findByText('Tidak ada objek')).toBeInTheDocument();
   });
+
+  it('menampilkan pratinjau Auto-sync folder lalu menjalankan job pemindahan R2', async () => {
+    const user = userEvent.setup();
+    let organizeStarted = false;
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ job: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.startsWith('/api/v1/storage/organize') && method === 'GET') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              total_tracks: 2,
+              already_organized: 0,
+              pending_count: 2,
+              pending: [
+                {
+                  track_id: 'trk-1',
+                  title: 'bye',
+                  artist: 'Ariana Grande',
+                  album: 'eternal sunshine',
+                  from: 'Ariana Grande - bye.flac',
+                  to: 'Ariana Grande/eternal sunshine/Ariana Grande - bye.flac',
+                },
+                {
+                  track_id: 'trk-2',
+                  title: 'warm',
+                  artist: 'Ariana Grande',
+                  album: 'eternal sunshine',
+                  from: 'Ariana Grande - warm.flac',
+                  to: 'Ariana Grande/eternal sunshine/Ariana Grande - warm.flac',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/storage/organize' && method === 'POST') {
+        organizeStarted = true;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: 'org-1',
+              job: {
+                id: 'org-1',
+                kind: 'organize',
+                status: 'done',
+                percent: 100,
+                total: 2,
+                done: 2,
+                ok: 2,
+                failed: 0,
+                created_at: 1733875200,
+                finished_at: 1733875202,
+                items: [
+                  {
+                    key: 'Ariana Grande - bye.flac',
+                    target_key: 'Ariana Grande/eternal sunshine/Ariana Grande - bye.flac',
+                    status: 'ok',
+                    percent: 100,
+                    outcome: 'dipindahkan',
+                  },
+                  {
+                    key: 'Ariana Grande - warm.flac',
+                    target_key: 'Ariana Grande/eternal sunshine/Ariana Grande - warm.flac',
+                    status: 'ok',
+                    percent: 100,
+                    outcome: 'dipindahkan',
+                  },
+                ],
+              },
+            }),
+            { status: 202, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            available: true,
+            bucket: 'bank-musik',
+            prefix: '',
+            status: '',
+            next: '',
+            truncated: false,
+            count_sudah: 2,
+            count_belum: 0,
+            segments: [],
+            folders: [],
+            objects: [
+              {
+                key: 'Ariana Grande - bye.flac',
+                name: 'Ariana Grande - bye.flac',
+                size: '21.8 MB',
+                size_bytes: 22858956,
+                modified: '11 Des 2026, 13:30',
+                download_url: '',
+                track_id: 'trk-1',
+                title: 'bye',
+                artist: 'Ariana Grande',
+                album: 'eternal sunshine',
+                meta_source: 'tag',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    render(AdminStoragePage);
+    expect(await screen.findAllByText('bye')).toHaveLength(2);
+
+    await user.click(screen.getByRole('button', { name: /Auto-sync folder/i }));
+    expect(await screen.findByText('Auto-sync folder Artis / Album')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Ariana Grande\/eternal sunshine\/Ariana Grande - bye\.flac/i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Mulai auto-sync \(2\)/i }));
+    expect(organizeStarted).toBe(true);
+    expect(await screen.findByText('Progres auto-sync folder')).toBeInTheDocument();
+    expect(screen.getByText('100%')).toBeInTheDocument();
+  });
 });

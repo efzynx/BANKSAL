@@ -7,6 +7,7 @@
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import ModalDialog from '../components/ModalDialog.svelte';
   import { showToast } from '../lib/toast.svelte';
   import {
     api,
@@ -14,12 +15,14 @@
     ApiError,
     type ApiIndexJob,
     type ApiIndexJobItem,
+    type ApiOrganizePreviewResponse,
     type ApiStorageObject,
     type ApiStorageResponse,
   } from '../lib/api';
   import {
     storageJob,
     startStorageJob,
+    startStorageOrganizeJob,
     cancelStorageJob,
     resumeStorageJob,
     dismissStorageJob,
@@ -50,6 +53,8 @@
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let deleteTargets = $state<ApiStorageObject[] | null>(null);
   let deleting = $state(false);
+  let organizePreview = $state<ApiOrganizePreviewResponse | null>(null);
+  let loadingOrganize = $state(false);
 
   let filteredObjects = $derived.by(() => {
     const list = data?.objects ?? [];
@@ -237,6 +242,26 @@
     }
   }
 
+  async function openOrganizePreview() {
+    if (loadingOrganize || jobRunning || startingJob) return;
+    loadingOrganize = true;
+    errorMsg = '';
+    try {
+      organizePreview = await api.previewStorageOrganize(prefix);
+    } catch (err) {
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memeriksa susunan folder.';
+    } finally {
+      loadingOrganize = false;
+    }
+  }
+
+  async function runOrganizeFromDialog() {
+    const started = await startStorageOrganizeJob(prefix);
+    if (started || !storageJob.error) {
+      organizePreview = null;
+    }
+  }
+
   function handleFilesSelected(list: FileList | File[] | null) {
     if (!list || list.length === 0) return;
     enqueueStorageUploads(Array.from(list), { prefix, autoOrganize });
@@ -346,7 +371,18 @@
       </p>
     </div>
     {#if data?.available}
-      <span class="pill">{data.bucket}</span>
+      <div class="row gap-8" style="align-items:center;flex-wrap:wrap">
+        <button
+          type="button"
+          class="btn btn--secondary btn--sm"
+          disabled={jobRunning || startingJob || loadingOrganize}
+          onclick={() => void openOrganizePreview()}
+        >
+          <Icon name="folder_open" size={15} />
+          <span>{loadingOrganize ? 'Memeriksa...' : 'Auto-sync folder'}</span>
+        </button>
+        <span class="pill">{data.bucket}</span>
+      </div>
     {/if}
   </div>
 
@@ -514,12 +550,15 @@
 
   {#if activeJob}
     {@const jb = jobBadge(activeJob.status)}
+    {@const isOrganizeJob = activeJob.kind === 'organize'}
     <section class="card card--roomy job-panel" aria-labelledby="job-progress-title" aria-live="polite">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="job-progress-title">Progres indeks katalog</h2>
+          <h2 class="t-title-lg" id="job-progress-title">
+            {isOrganizeJob ? 'Progres auto-sync folder' : 'Progres indeks katalog'}
+          </h2>
           <p class="t-body-md muted">
-            {activeJob.done} dari {activeJob.total} berkas diproses · {activeJob.ok} berhasil · {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0} · {activeJob.canceled} dibatalkan{/if}.
+            {activeJob.done} dari {activeJob.total} berkas {isOrganizeJob ? 'dipindahkan' : 'diproses'} · {activeJob.ok} berhasil · {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0} · {activeJob.canceled} dibatalkan{/if}.
             {#if jobRunning}Tetap berjalan walau kamu pindah halaman.{/if}
           </p>
         </div>
@@ -574,6 +613,9 @@
           <li class="job-item">
             <div class="job-item__info">
               <span class="job-item__key">{item.key}</span>
+              {#if item.target_key}
+                <span class="t-label-sm muted">→ {item.target_key}</span>
+              {/if}
               {#if item.error}
                 <span class="job-item__err">{item.error}</span>
               {:else if item.status === 'running' && item.bytes_total && item.bytes_total > 0}
@@ -581,7 +623,7 @@
                   Mengunduh {formatMB(item.bytes_done ?? 0)} / {formatMB(item.bytes_total)} ({item.percent ?? 0}%)
                 </span>
               {:else if item.outcome}
-                <span class="t-label-sm muted">Status katalog: {item.outcome}</span>
+                <span class="t-label-sm muted">Status: {item.outcome}</span>
               {/if}
             </div>
             <Badge label={b.label} tone={b.tone} small />
@@ -1011,4 +1053,65 @@
       if (!deleting) deleteTargets = null;
     }}
   />
+  <ModalDialog
+    open={Boolean(organizePreview)}
+    title="Auto-sync folder Artis / Album"
+    subtitle={organizePreview && organizePreview.pending_count > 0
+      ? `${organizePreview.pending_count} dari ${organizePreview.total_tracks} lagu terindeks belum masuk struktur folder Artis / Album.`
+      : 'Seluruh lagu terindeks sudah tersusun rapi di folder Artis / Album.'}
+    icon="folder_open"
+    size="md"
+    onClose={() => {
+      if (!startingJob) organizePreview = null;
+    }}
+  >
+    {#if organizePreview && organizePreview.pending_count > 0}
+      <p class="t-body-md muted" style="margin-bottom:12px">
+        Pemindahan dijalankan langsung di sisi Cloudflare R2 (tanpa mengunduh ulang lewat VPS). ID lagu &amp; sampul di BitChord tetap sama.
+      </p>
+      <ul class="job-items" style="max-height:240px;margin-bottom:16px">
+        {#each organizePreview.pending.slice(0, 12) as mv (mv.track_id)}
+          <li class="job-item">
+            <div class="job-item__info">
+              <span class="job-item__key">{mv.from}</span>
+              <span class="t-label-sm accent-ink">→ {mv.to}</span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+      {#if organizePreview.pending_count > 12}
+        <p class="t-label-sm muted" style="margin-bottom:12px">
+          … dan {organizePreview.pending_count - 12} berkas lainnya.
+        </p>
+      {/if}
+      <div class="modal__footer">
+        <button
+          type="button"
+          class="btn btn--secondary"
+          disabled={startingJob}
+          onclick={() => (organizePreview = null)}
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          disabled={startingJob}
+          onclick={() => void runOrganizeFromDialog()}
+        >
+          <Icon name="check" size={15} />
+          <span>{startingJob ? 'Memulai...' : `Mulai auto-sync (${organizePreview.pending_count})`}</span>
+        </button>
+      </div>
+    {:else if organizePreview}
+      <p class="t-body-md muted" style="margin-bottom:16px">
+        {organizePreview.already_organized} lagu sudah berada di folder yang sesuai.
+      </p>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--primary" onclick={() => (organizePreview = null)}>
+          Tutup
+        </button>
+      </div>
+    {/if}
+  </ModalDialog>
 </AppShell>

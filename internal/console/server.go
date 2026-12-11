@@ -158,6 +158,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	// Penjelajah storage R2, unggah audio ber-chunk, hapus objek, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
 	api.Handle("POST /api/v1/storage/delete", s.apiOwnerMutate(s.handleAPIStorageDelete))
+	api.Handle("GET /api/v1/storage/organize", s.apiOwnerGET(s.handleAPIStorageOrganizePreview))
+	api.Handle("POST /api/v1/storage/organize", s.apiOwnerMutate(s.handleAPIStorageOrganizeStart))
 	api.Handle("POST /api/v1/storage/index", s.apiOwnerMutate(s.handleAPIStorageIndexStart))
 	api.Handle("GET /api/v1/storage/jobs", s.apiOwnerGET(s.handleAPIStorageJobsCurrent))
 	api.Handle("GET /api/v1/storage/jobs/{id}", s.apiOwnerGET(s.handleAPIStorageJobGet))

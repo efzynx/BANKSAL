@@ -211,7 +211,7 @@ func (c *Client) Put(ctx context.Context, key string, r io.Reader, size int64, c
 	return nil
 }
 
-// Delete menghapus objek. Tidak ada di jalur addon; dipakai operasi manual.
+// Delete menghapus objek.
 func (c *Client) Delete(ctx context.Context, key string) error {
 	resp, err := c.do(ctx, http.MethodDelete, key, nil, 0, "", emptySHA256)
 	if err != nil {
@@ -220,6 +220,29 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 	defer drainClose(resp)
 	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound {
 		return statusError("DELETE", key, resp)
+	}
+	return nil
+}
+
+// Copy menyalin objek sisi server di dalam bucket yang sama (S3 CopyObject)
+// tanpa mengalirkan byte audio lewat server konsol.
+func (c *Client) Copy(ctx context.Context, srcKey, dstKey string) error {
+	extra := map[string]string{
+		"x-amz-copy-source": c.objectPath(srcKey),
+	}
+	resp, err := c.signedDoExtra(ctx, http.MethodPut, c.objectPath(dstKey), nil, nil, 0, "", emptySHA256, extra)
+	if err != nil {
+		return err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("r2: COPY %s -> %s: HTTP %d: %s", srcKey, dstKey, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	// Sesuai spesifikasi S3, CopyObject bisa mengembalikan HTTP 200 dengan
+	// elemen <Error> bila penyalinan gagal di tengah jalan.
+	if strings.Contains(string(body), "<Error>") {
+		return fmt.Errorf("r2: COPY %s -> %s gagal: %s", srcKey, dstKey, strings.TrimSpace(string(body)))
 	}
 	return nil
 }
@@ -330,6 +353,10 @@ func (c *Client) do(ctx context.Context, method, key string, body io.Reader, siz
 // tingkat bucket (ListObjectsV2) bisa menandatangani parameter yang dikirim,
 // bukan path objek.
 func (c *Client) signedDo(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
+	return c.signedDoExtra(ctx, method, path, query, body, size, contentType, payloadHash, nil)
+}
+
+func (c *Client) signedDoExtra(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string, extra map[string]string) (*http.Response, error) {
 	if payloadHash == "" {
 		payloadHash = emptySHA256
 	}
@@ -345,6 +372,9 @@ func (c *Client) signedDo(ctx context.Context, method, path string, query url.Va
 	}
 	if contentType != "" {
 		headers["content-type"] = contentType
+	}
+	for k, v := range extra {
+		headers[strings.ToLower(k)] = v
 	}
 
 	canonicalRequest := strings.Join([]string{

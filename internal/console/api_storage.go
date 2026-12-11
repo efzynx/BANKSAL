@@ -256,9 +256,10 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 
 // ---- job indeks asinkron --------------------------------------------------
 
-// apiIndexJobItem adalah status satu berkas dalam job indeks.
+// apiIndexJobItem adalah status satu berkas dalam job indeks atau auto-sync folder.
 type apiIndexJobItem struct {
 	Key        string `json:"key"`
+	TargetKey  string `json:"target_key,omitempty"`
 	Status     string `json:"status"` // queued | running | ok | failed | canceled
 	Percent    int    `json:"percent"`
 	BytesDone  int64  `json:"bytes_done,omitempty"`
@@ -268,10 +269,11 @@ type apiIndexJobItem struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// apiIndexJob adalah snapshot status satu job indeks yang aman diserialisasi.
+// apiIndexJob adalah snapshot status satu job storage (indeks / auto-sync) yang aman diserialisasi.
 type apiIndexJob struct {
 	ID         string            `json:"id"`
-	Status     string            `json:"status"` // running | done | partial | failed | canceled
+	Kind       string            `json:"kind,omitempty"` // index | organize
+	Status     string            `json:"status"`         // running | done | partial | failed | canceled
 	Percent    int               `json:"percent"`
 	Total      int               `json:"total"`
 	Done       int               `json:"done"`
@@ -285,6 +287,7 @@ type apiIndexJob struct {
 
 type indexJobRecord struct {
 	id            string
+	kind          string
 	sessionToken  string
 	userID        int64
 	prefix        string
@@ -343,8 +346,13 @@ func (j *indexJobRecord) snapshot() apiIndexJob {
 		}
 	}
 
+	kind := j.kind
+	if kind == "" {
+		kind = "index"
+	}
 	return apiIndexJob{
 		ID:         j.id,
+		Kind:       kind,
 		Status:     j.status,
 		Percent:    percent,
 		Total:      len(items),
@@ -410,6 +418,48 @@ func (m *indexJobManager) create(sessionToken string, userID int64, prefix strin
 	ctx, cancel := context.WithCancel(context.Background())
 	rec = &indexJobRecord{
 		id:           newIndexJobID(),
+		kind:         "index",
+		sessionToken: sessionToken,
+		userID:       userID,
+		prefix:       prefix,
+		status:       "running",
+		ctx:          ctx,
+		cancel:       cancel,
+		createdAt:    now,
+		items:        items,
+	}
+	m.jobs[rec.id] = rec
+	return rec, rec.snapshot(), ""
+}
+
+// createOrganize membuat job auto-sync folder dengan mutual exclusion yang sama
+// terhadap job indeks aktif pada sesi ini.
+func (m *indexJobManager) createOrganize(sessionToken string, userID int64, prefix string, moves []library.OrganizeMove) (rec *indexJobRecord, snap apiIndexJob, existingID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now()
+	m.sweepLocked(now)
+
+	for _, j := range m.jobs {
+		if j.sessionToken == sessionToken && j.active() {
+			return nil, apiIndexJob{}, j.id
+		}
+	}
+
+	items := make([]apiIndexJobItem, len(moves))
+	for i, mv := range moves {
+		items[i] = apiIndexJobItem{
+			Key:       mv.From,
+			TargetKey: mv.To,
+			TrackID:   mv.TrackID,
+			Status:    "queued",
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rec = &indexJobRecord{
+		id:           newIndexJobID(),
+		kind:         "organize",
 		sessionToken: sessionToken,
 		userID:       userID,
 		prefix:       prefix,
@@ -738,6 +788,167 @@ func (s *server) runIndexJob(rec *indexJobRecord) {
 	}
 	if failCount > 0 {
 		slog.Warn("console: api indeks job selesai dengan kegagalan",
+			"job_id", rec.id, "ok", okCount, "failed", failCount)
+	}
+}
+
+type apiOrganizeItem struct {
+	TrackID string `json:"track_id"`
+	Title   string `json:"title"`
+	Artist  string `json:"artist"`
+	Album   string `json:"album"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+}
+
+// handleAPIStorageOrganizePreview memindai track terindeks yang belum masuk ke
+// struktur folder <Artis>/<Album>/<nama> tanpa mengubah R2/DB.
+func (s *server) handleAPIStorageOrganizePreview(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	if s.blob == nil || !s.cfg.R2Configured() {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "storage unavailable",
+			Detail: "Auto-sync folder hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+		})
+		return
+	}
+	if _, ok := s.blob.(storage.Copier); !ok {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "storage copy unsupported",
+			Detail: "Storage aktif tidak mendukung pemindahan objek sisi server.",
+		})
+		return
+	}
+	prefix := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("prefix")), "/")
+	if strings.Contains(prefix, "..") {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid prefix"})
+		return
+	}
+	moves, total, alreadyOK, err := library.OrganizePlan(s.db, prefix)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "organize plan failed", Detail: err.Error()})
+		return
+	}
+
+	pending := make([]apiOrganizeItem, 0, len(moves))
+	for _, m := range moves {
+		pending = append(pending, apiOrganizeItem{
+			TrackID: m.TrackID,
+			Title:   m.Title,
+			Artist:  m.Artist,
+			Album:   m.Album,
+			From:    m.From,
+			To:      m.To,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total_tracks":      total,
+		"already_organized": alreadyOK,
+		"pending_count":     len(pending),
+		"pending":           pending,
+	})
+}
+
+// handleAPIStorageOrganizeStart memulai job asinkron auto-sync folder R2.
+func (s *server) handleAPIStorageOrganizeStart(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	if s.blob == nil || !s.cfg.R2Configured() {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "storage unavailable",
+			Detail: "Auto-sync folder hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+		})
+		return
+	}
+	if _, ok := s.blob.(storage.Copier); !ok {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage copy unsupported"})
+		return
+	}
+	if _, ok := s.blob.(storage.Deleter); !ok {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage delete unsupported"})
+		return
+	}
+
+	var body struct {
+		Prefix string `json:"prefix"`
+	}
+	if r.ContentLength > 0 {
+		if err := decodeAPIJSON(w, r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+			return
+		}
+	}
+	prefix := strings.TrimPrefix(strings.TrimSpace(body.Prefix), "/")
+	if strings.Contains(prefix, "..") {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid prefix"})
+		return
+	}
+
+	moves, total, alreadyOK, err := library.OrganizePlan(s.db, prefix)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "organize plan failed", Detail: err.Error()})
+		return
+	}
+	if len(moves) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":            "",
+			"already_organized": true,
+			"total_tracks":      total,
+			"already_count":     alreadyOK,
+			"message":           "Semua lagu terindeks sudah rapi di folder Artis / Album.",
+		})
+		return
+	}
+	if len(moves) > apiMaxIndexJobKeys {
+		moves = moves[:apiMaxIndexJobKeys]
+	}
+
+	rec, snap, existingID := s.jobs.createOrganize(sess.Token, sess.Identity.UserID, prefix, moves)
+	if existingID != "" {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  "job already running",
+			"detail": "Masih ada job penyimpanan yang berjalan di sesi ini. Tunggu selesai atau batalkan dulu.",
+			"job_id": existingID,
+		})
+		return
+	}
+
+	go s.runOrganizeJob(rec, moves)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": rec.id,
+		"job":    snap,
+	})
+}
+
+func (s *server) runOrganizeJob(rec *indexJobRecord, moves []library.OrganizeMove) {
+	for i, mv := range moves {
+		if !s.jobs.markRunning(rec, i) {
+			break
+		}
+		itemCtx, cancel := context.WithTimeout(rec.ctx, 60*time.Second)
+		err := library.MoveTrackObject(itemCtx, s.db, s.blob, mv)
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.Canceled) || rec.ctx.Err() != nil {
+				break
+			}
+			s.jobs.markItemDone(rec, i, "", mv.TrackID, err)
+			continue
+		}
+		s.jobs.markItemDone(rec, i, "dipindahkan", mv.TrackID, nil)
+	}
+
+	okCount, failCount, wasCanceled := s.jobs.finish(rec)
+	if okCount > 0 {
+		uid := rec.userID
+		detail := fmt.Sprintf("%d objek dirapikan ke folder Artis/Album", okCount)
+		if wasCanceled {
+			detail += " (dibatalkan)"
+		}
+		store.LogEventUser(s.db, "object_organize", &uid, nil, nil, detail)
+	}
+	if failCount > 0 {
+		slog.Warn("console: auto-sync folder selesai dengan kegagalan",
 			"job_id", rec.id, "ok", okCount, "failed", failCount)
 	}
 }

@@ -680,6 +680,8 @@ func eventLabel(kind string) (label, tone string) {
 		return "Objek dihapus", "error"
 	case "object_delete_bulk":
 		return "Hapus massal", "error"
+	case "object_organize":
+		return "Auto-sync folder", "success"
 	default:
 		return kind, "neutral"
 	}

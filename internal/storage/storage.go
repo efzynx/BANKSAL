@@ -72,3 +72,9 @@ type Browser interface {
 type Deleter interface {
 	Delete(ctx context.Context, key string) error
 }
+
+// Copier adalah storage yang mendukung salin objek sisi server tanpa mengunduh
+// ulang byte lewat server ini (S3/R2 CopyObject).
+type Copier interface {
+	Copy(ctx context.Context, srcKey, dstKey string) error
+}
