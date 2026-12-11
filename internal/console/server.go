@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
@@ -41,28 +42,34 @@ type healthFail struct {
 
 // server memegang sesi, rate limit, job storage, dan dependensi data API konsol.
 type server struct {
-	db       *sql.DB
-	cfg      *config.Config
-	lim      *limits.Limits
-	blob     storage.Store
-	jobs     *indexJobManager
-	uploads  *uploadManager
-	trusted  []*net.IPNet
-	ipSalt   string
-	sess     *auth.Manager
-	keys     *auth.WindowLimiter
-	login    *auth.LoginLimiter
-	status   *auth.WindowLimiter
-	dummyPHC string
-	now      func() time.Time
-	startAt  time.Time
+	db                *sql.DB
+	cfg               *config.Config
+	lim               *limits.Limits
+	blob              storage.Store
+	jobs              *indexJobManager
+	uploads           *uploadManager
+	vaultJobs         *indexJobManager
+	vaultUploads      *uploadManager
+	vaultUploadMetaMu sync.Mutex
+	vaultUploadMeta   map[string]vaultUploadMeta
+	byoClients        *byoClientCache
+	trusted           []*net.IPNet
+	ipSalt            string
+	sess              *auth.Manager
+	keys              *auth.WindowLimiter
+	login             *auth.LoginLimiter
+	status            *auth.WindowLimiter
+	dummyPHC          string
+	now               func() time.Time
+	startAt           time.Time
 }
 
 // Options adalah dependensi opsional konsol.
 type Options struct {
-	Limits  *limits.Limits
-	Storage storage.Store
-	Now     func() time.Time
+	Limits           *limits.Limits
+	Storage          storage.Store
+	BYOStorageFactor func(store.UserStorage, string, string) (storage.Store, error)
+	Now              func() time.Time
 }
 
 // New merakit http.Handler API konsol lengkap dengan sesi 12 jam, CSRF header,
@@ -84,20 +91,24 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 
 	sess := auth.NewManager(!cfg.Insecure)
 	s := &server{
-		db:       db,
-		cfg:      cfg,
-		lim:      opts.Limits,
-		blob:     opts.Storage,
-		jobs:     newIndexJobManager(opts.Now),
-		uploads:  newUploadManager(opts.Now),
-		trusted:  cfg.TrustedNets,
-		sess:     sess,
-		keys:     auth.NewWindowLimiter(),
-		login:    auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
-		status:   auth.NewWindowLimiter(),
-		dummyPHC: dummyPHC,
-		now:      time.Now,
-		startAt:  time.Now(),
+		db:              db,
+		cfg:             cfg,
+		lim:             opts.Limits,
+		blob:            opts.Storage,
+		jobs:            newIndexJobManager(opts.Now),
+		uploads:         newUploadManager(opts.Now),
+		vaultJobs:       newIndexJobManager(opts.Now),
+		vaultUploads:    newUploadManager(opts.Now),
+		vaultUploadMeta: make(map[string]vaultUploadMeta),
+		byoClients:      newBYOClientCache(opts.BYOStorageFactor),
+		trusted:         cfg.TrustedNets,
+		sess:            sess,
+		keys:            auth.NewWindowLimiter(),
+		login:           auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		status:          auth.NewWindowLimiter(),
+		dummyPHC:        dummyPHC,
+		now:             time.Now,
+		startAt:         time.Now(),
 	}
 	if opts.Now != nil {
 		s.now = opts.Now
@@ -137,10 +148,56 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("PATCH /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysPatch))
 	api.Handle("DELETE /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysDelete))
 
+	// BANKSAL v2 Player Mandiri (Hybrid Global + Vault Pribadi)
+	api.Handle("GET /api/v1/library/albums", s.apiUserGET(s.handleAPILibraryAlbums))
+	api.Handle("GET /api/v1/library/artists", s.apiUserGET(s.handleAPILibraryArtists))
+	api.Handle("GET /api/v1/library/tracks", s.apiUserGET(s.handleAPILibraryTracks))
+	api.Handle("GET /api/v1/library/tracks/{id}", s.apiUserGET(s.handleAPILibraryTrackGet))
+	api.Handle("GET /api/v1/library/tracks/{id}/stream", s.apiUserGET(s.handleAPILibraryTrackStream))
+	api.Handle("GET /api/v1/library/tracks/{id}/media", s.apiUserGET(s.handleAPILibraryTrackMedia))
+	api.Handle("GET /api/v1/library/tracks/{id}/lyrics", s.apiUserGET(s.handleAPILibraryTrackLyrics))
+
+	// Koleksi personal: Playlist, Favorit, Riwayat, Token Subsonic & API Native
+	api.Handle("GET /api/v1/playlists", s.apiUserGET(s.handleAPIPlaylistsList))
+	api.Handle("POST /api/v1/playlists", s.apiUserMutate(s.handleAPIPlaylistsCreate))
+	api.Handle("GET /api/v1/playlists/{id}", s.apiUserGET(s.handleAPIPlaylistGet))
+	api.Handle("PATCH /api/v1/playlists/{id}", s.apiUserMutate(s.handleAPIPlaylistPatch))
+	api.Handle("DELETE /api/v1/playlists/{id}", s.apiUserMutate(s.handleAPIPlaylistDelete))
+	api.Handle("POST /api/v1/playlists/{id}/tracks", s.apiUserMutate(s.handleAPIPlaylistTrackAdd))
+	api.Handle("DELETE /api/v1/playlists/{id}/tracks/{position}", s.apiUserMutate(s.handleAPIPlaylistTrackRemove))
+	api.Handle("GET /api/v1/favorites", s.apiUserGET(s.handleAPIFavoritesList))
+	api.Handle("PUT /api/v1/favorites/{trackId}", s.apiUserMutate(s.handleAPIFavoritePut))
+	api.Handle("DELETE /api/v1/favorites/{trackId}", s.apiUserMutate(s.handleAPIFavoriteDelete))
+	api.Handle("GET /api/v1/history", s.apiUserGET(s.handleAPIHistoryList))
+	api.Handle("POST /api/v1/history", s.apiUserMutate(s.handleAPIHistoryPost))
+	api.Handle("GET /api/v1/me/subsonic-token", s.apiUserGET(s.handleAPISubsonicTokenGet))
+	api.Handle("POST /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenCreate))
+	api.Handle("DELETE /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenDelete))
+	api.Handle("GET /api/v1/me/tokens", s.apiUserGET(s.handleAPITokensList))
+	api.Handle("POST /api/v1/me/tokens", s.apiUserMutate(s.handleAPITokensCreate))
+	api.Handle("DELETE /api/v1/me/tokens/{id}", s.apiUserMutate(s.handleAPITokensRevoke))
+
+	// Vault Pribadi & BYO R2 milik user
+	api.Handle("GET /api/v1/me/vault/quota", s.apiUserGET(s.handleAPIVaultQuota))
+	api.Handle("GET /api/v1/me/vault/tracks", s.apiUserGET(s.handleAPIVaultTracks))
+	api.Handle("POST /api/v1/me/vault/uploads", s.apiUserMutate(s.handleAPIVaultUploadInit))
+	api.Handle("PUT /api/v1/me/vault/uploads/{id}", s.apiUserMutate(s.handleAPIVaultUploadChunk))
+	api.Handle("POST /api/v1/me/vault/uploads/{id}/complete", s.apiUserMutate(s.handleAPIVaultUploadComplete))
+	api.Handle("DELETE /api/v1/me/vault/uploads/{id}", s.apiUserMutate(s.handleAPIVaultUploadCancel))
+	api.Handle("POST /api/v1/me/vault/delete", s.apiUserMutate(s.handleAPIVaultDelete))
+	api.Handle("GET /api/v1/me/byo-storage", s.apiUserGET(s.handleAPIBYOList))
+	api.Handle("PUT /api/v1/me/byo-storage", s.apiUserMutate(s.handleAPIBYOPut))
+	api.Handle("DELETE /api/v1/me/byo-storage/{id}", s.apiUserMutate(s.handleAPIBYODelete))
+	api.Handle("POST /api/v1/me/byo-storage/{id}/test", s.apiUserMutate(s.handleAPIBYOTest))
+	api.Handle("POST /api/v1/me/byo-storage/{id}/sync", s.apiUserMutate(s.handleAPIBYOSync))
+	api.Handle("GET /api/v1/me/byo-storage/jobs/{id}", s.apiUserGET(s.handleAPIBYOJobGet))
+	api.Handle("POST /api/v1/me/byo-storage/jobs/{id}/cancel", s.apiUserMutate(s.handleAPIBYOJobCancel))
+
 	// Pengguna, pengaturan, statistik, & event (owner-only)
 	api.Handle("GET /api/v1/users", s.apiOwnerGET(s.handleAPIUsersList))
 	api.Handle("POST /api/v1/users", s.apiOwnerMutate(s.handleAPIUsersCreate))
 	api.Handle("PATCH /api/v1/users/{id}", s.apiOwnerMutate(s.handleAPIUsersPatch))
+	api.Handle("PATCH /api/v1/users/{id}/quota", s.apiOwnerMutate(s.handleAPIUsersQuotaPatch))
 	api.Handle("GET /api/v1/settings", s.apiOwnerGET(s.handleAPISettingsGet))
 	api.Handle("PUT /api/v1/settings", s.apiOwnerMutate(s.handleAPISettingsPut))
 	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))

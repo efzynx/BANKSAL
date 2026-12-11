@@ -387,6 +387,51 @@ func FindAPIToken(db *sql.DB, plain string) (*APIToken, error) {
 	return &t, nil
 }
 
+// ListAPITokens mengembalikan daftar token API aktif & dicabut milik userID.
+func ListAPITokens(db *sql.DB, userID int64) ([]APIToken, error) {
+	if db == nil {
+		return nil, errors.New("store: ListAPITokens: db nil")
+	}
+	rows, err := db.Query(
+		`SELECT id, user_id, name, scopes, created_at, last_used_at, revoked_at
+		 FROM api_tokens WHERE user_id = ? ORDER BY created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar api token: %w", err)
+	}
+	defer rows.Close()
+	var out []APIToken
+	for rows.Next() {
+		var (
+			t        APIToken
+			lastUsed sql.NullInt64
+			revoked  sql.NullInt64
+		)
+		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &lastUsed, &revoked); err != nil {
+			return nil, fmt.Errorf("store: scan api token: %w", err)
+		}
+		if lastUsed.Valid {
+			v := lastUsed.Int64
+			t.LastUsedAt = &v
+		}
+		if revoked.Valid {
+			v := revoked.Int64
+			t.RevokedAt = &v
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// TouchAPIToken mencatat waktu terakhir token dipakai.
+func TouchAPIToken(db *sql.DB, id string) {
+	if db == nil || id == "" {
+		return
+	}
+	_, _ = db.Exec(`UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, time.Now().Unix(), id)
+}
+
 // RevokeAPIToken mencabut satu token API milik userID.
 func RevokeAPIToken(db *sql.DB, userID int64, id string) error {
 	if db == nil {

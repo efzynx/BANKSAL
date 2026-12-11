@@ -1,0 +1,468 @@
+package console_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/console"
+	"github.com/efzynx/banksal/internal/secretbox"
+	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// memR2Store adalah tiruan bucket R2 dalam memori yang memenuhi Store, Browser,
+// Deleter, dan Streamer untuk menguji Vault Pribadi dan BYO R2 tanpa jaringan.
+type memR2Store struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+}
+
+func newMemR2Store() *memR2Store {
+	return &memR2Store{objects: make(map[string][]byte)}
+}
+
+func (m *memR2Store) seed(key string, data []byte) {
+	m.mu.Lock()
+	m.objects[key] = append([]byte(nil), data...)
+	m.mu.Unlock()
+}
+
+func (m *memR2Store) Presign(_ context.Context, key string, _ time.Duration) (string, bool, error) {
+	return "https://r2.signed.example/" + key, true, nil
+}
+
+func (m *memR2Store) Open(_ context.Context, key string, _ int64) (io.ReadSeekCloser, error) {
+	m.mu.Lock()
+	data, ok := m.objects[key]
+	m.mu.Unlock()
+	if !ok {
+		return nil, storage.ErrNotExist
+	}
+	return &memReadSeekCloser{Reader: bytes.NewReader(data)}, nil
+}
+
+func (m *memR2Store) Stream(_ context.Context, key string) (io.ReadCloser, int64, error) {
+	m.mu.Lock()
+	data, ok := m.objects[key]
+	m.mu.Unlock()
+	if !ok {
+		return nil, 0, storage.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+}
+
+func (m *memR2Store) Head(_ context.Context, key string) (int64, error) {
+	m.mu.Lock()
+	data, ok := m.objects[key]
+	m.mu.Unlock()
+	if !ok {
+		return 0, storage.ErrNotExist
+	}
+	return int64(len(data)), nil
+}
+
+func (m *memR2Store) Put(_ context.Context, key string, r io.Reader, _ int64, _, _ string) error {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.objects[key] = raw
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *memR2Store) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	delete(m.objects, key)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *memR2Store) List(_ context.Context, prefix, _, _ string, max int) (storage.ListPage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keys := make([]string, 0, len(m.objects))
+	for k := range m.objects {
+		if prefix == "" || strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if max > 0 && len(keys) > max {
+		keys = keys[:max]
+	}
+	objs := make([]storage.ObjectInfo, 0, len(keys))
+	for _, k := range keys {
+		objs = append(objs, storage.ObjectInfo{
+			Key:          k,
+			Size:         int64(len(m.objects[k])),
+			LastModified: time.Now(),
+		})
+	}
+	return storage.ListPage{Objects: objs}, nil
+}
+
+type memReadSeekCloser struct{ *bytes.Reader }
+
+func (memReadSeekCloser) Close() error { return nil }
+
+func buildTestFLAC(t *testing.T, title, artist, album, lyrics string) []byte {
+	t.Helper()
+	comments := []string{
+		"TITLE=" + title,
+		"ARTIST=" + artist,
+		"ALBUM=" + album,
+	}
+	if lyrics != "" {
+		comments = append(comments, "LYRICS="+lyrics)
+	}
+	var vc bytes.Buffer
+	vendor := []byte("banksal-test")
+	_ = binary.Write(&vc, binary.LittleEndian, uint32(len(vendor)))
+	vc.Write(vendor)
+	_ = binary.Write(&vc, binary.LittleEndian, uint32(len(comments)))
+	for _, c := range comments {
+		_ = binary.Write(&vc, binary.LittleEndian, uint32(len(c)))
+		vc.WriteString(c)
+	}
+
+	var out bytes.Buffer
+	out.WriteString("fLaC")
+	si := make([]byte, 34)
+	packed := uint64(96000)<<44 | uint64(1)<<41 | uint64(23)<<36 | uint64(96000*180)
+	binary.BigEndian.PutUint64(si[10:18], packed)
+	out.Write([]byte{0x00, 0x00, 0x00, 34})
+	out.Write(si)
+
+	vcBytes := vc.Bytes()
+	out.Write([]byte{0x84, byte(len(vcBytes) >> 16), byte(len(vcBytes) >> 8), byte(len(vcBytes))})
+	out.Write(vcBytes)
+	out.Write(bytes.Repeat([]byte{0x55}, 4096))
+	return out.Bytes()
+}
+
+// TestAPIPlayerHybridAndPersonalCollections menguji endpoint player v2:
+// browse album/artis/track, filter scope, isolasi lintas user, stream/lyrics,
+// playlist/favorit/history, dan autentikasi Bearer token (klien native Rust).
+func TestAPIPlayerHybridAndPersonalCollections(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeMain := newMemR2Store()
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.EncryptionKey = encKey
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "main-bucket"
+	}, fakeMain)
+
+	alice := h.newMember("alice", "rahasia-alice-123")
+	bob := h.newMember("bob", "rahasia-bob-123")
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-g1", Path: "Global/Midnight.flac", Title: "Midnight Global",
+		Artist: "Nils Frahm", Album: "Spaces", Codec: "flac", SampleRate: 96000,
+		BitDepth: 24, Channels: 2, SizeBytes: 40 << 20, ContentHash: "h-g1",
+		LyricsText: "[00:02.50]Quiet piano\n[00:10.00]Deep echo", LyricsSynced: true,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-a1", Path: "vault/alice/Secret.flac", Title: "Midnight Secret Alice",
+		Artist: "Ariana Grande", Album: "eternal sunshine", Codec: "flac",
+		SampleRate: 96000, BitDepth: 24, Channels: 2, SizeBytes: 30 << 20,
+		ContentHash: "h-a1", Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-b1", Path: "vault/bob/Secret.flac", Title: "Midnight Secret Bob",
+		Artist: "Bill Evans", Album: "Blue Note", Codec: "flac",
+		SizeBytes: 25 << 20, ContentHash: "h-b1", Scope: store.TrackScopePersonal, OwnerUserID: &bob.ID,
+	})
+
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+	cBob := newAPIClient(t, h)
+	cBob.login("bob", "rahasia-bob-123")
+
+	// 1. Alice browse albums & artists & tracks (Global + Vault Alice, TIDAK boleh lihat Bob).
+	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/albums?scope=all", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "eternal sunshine") || !strings.Contains(body, "Spaces") || strings.Contains(body, "Blue Note") {
+		t.Fatalf("albums alice = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/artists?scope=personal", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Ariana Grande") || strings.Contains(body, "Nils Frahm") || strings.Contains(body, "Bill Evans") {
+		t.Fatalf("artists personal alice = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks?scope=all&q=Midnight", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "tr-g1") || !strings.Contains(body, "tr-a1") || strings.Contains(body, "tr-b1") {
+		t.Fatalf("search tracks alice bocor/kurang = %d %s", resp.StatusCode, body)
+	}
+
+	// 2. Alice stream track miliknya OK, tapi track Bob harus 404.
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-a1/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"direct":true`) {
+		t.Fatalf("stream tr-a1 = %d %s", resp.StatusCode, body)
+	}
+	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-b1/stream", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("alice stream track bob = %d, mau 404", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-b1/lyrics", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("alice lyrics track bob = %d, mau 404", resp.StatusCode)
+	}
+
+	// 3. Lyrics LRC parsing untuk tr-g1.
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-g1/lyrics", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"synced":true`) || !strings.Contains(body, `"time_ms":2500`) {
+		t.Fatalf("lyrics tr-g1 = %d %s", resp.StatusCode, body)
+	}
+
+	// 4. Playlist, Favorite, PlayHistory + isolasi lintas user.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/playlists", map[string]any{"name": "Mix Lossless"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create playlist = %d %s", resp.StatusCode, body)
+	}
+	var plResp struct {
+		Playlist struct {
+			ID string `json:"id"`
+		} `json:"playlist"`
+	}
+	_ = json.Unmarshal([]byte(body), &plResp)
+
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/playlists/"+plResp.Playlist.ID+"/tracks", map[string]any{"track_id": "tr-g1"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add global track to playlist = %d", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/playlists/"+plResp.Playlist.ID+"/tracks", map[string]any{"track_id": "tr-b1"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("add bob track to alice playlist = %d, mau 404", resp.StatusCode)
+	}
+	resp, _ = cBob.do(http.MethodGet, "/api/v1/playlists/"+plResp.Playlist.ID, nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob read alice playlist = %d, mau 404", resp.StatusCode)
+	}
+
+	resp, _ = cAlice.do(http.MethodPut, "/api/v1/favorites/tr-a1", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("favorite tr-a1 = %d", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/history", map[string]any{"track_id": "tr-a1", "duration_played_ms": 60000, "source_client": "pwa"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("record history = %d", resp.StatusCode)
+	}
+
+	// 5. Subsonic App Password + Native Bearer Token (tanpa cookie/CSRF).
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/subsonic-token", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"app_password"`) {
+		t.Fatalf("create subsonic token = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Rust Desktop"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create api token = %d %s", resp.StatusCode, body)
+	}
+	var tokResp struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal([]byte(body), &tokResp)
+	if !strings.HasPrefix(tokResp.Plain, store.APITokenPrefix) {
+		t.Fatalf("token plain = %q", tokResp.Plain)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/api/v1/playlists", strings.NewReader(`{"name":"Dari Rust"}`))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Plain)
+	req.Header.Set("Content-Type", "application/json")
+	rawResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("bearer request: %v", err)
+	}
+	rawResp.Body.Close()
+	if rawResp.StatusCode != http.StatusCreated {
+		t.Fatalf("bearer POST playlist = %d, mau 201", rawResp.StatusCode)
+	}
+}
+
+// TestAPIVaultUploadQuotaAndBYOR2 menguji alur penuh Vault Pribadi:
+// batas kuota GB, unggah chunked pribadi, hapus pribadi, unlock BYO R2 oleh Admin,
+// validasi anti-SSRF, tes koneksi, dan sync asinkron BYO R2.
+func TestAPIVaultUploadQuotaAndBYOR2(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeMain := newMemR2Store()
+	fakeBYO := newMemR2Store()
+	flacBytes := buildTestFLAC(t, "Dandelion", "Ariana Grande", "eternal sunshine", "[00:05.00]Hello")
+	fakeBYO.seed("BYO/Dandelion.flac", flacBytes)
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.EncryptionKey = encKey
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "main-bucket"
+	}, fakeMain)
+	h.srv.Config.Handler = console.NewWithOptions(h.db, h.cfg, console.Options{
+		Limits:  h.lim,
+		Storage: fakeMain,
+		BYOStorageFactor: func(_ store.UserStorage, _, _ string) (storage.Store, error) {
+			return fakeBYO, nil
+		},
+		Now: h.clock.Now,
+	})
+
+	alice := h.newMember("alice", "rahasia-alice-123")
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+
+	aliceID := strconv.FormatInt(alice.ID, 10)
+
+	// 1. Batasi kuota Alice ke 100 byte -> unggah FLAC harus ditolak 403.
+	resp, body := owner.do(http.MethodPatch, "/api/v1/users/"+aliceID+"/quota", map[string]any{
+		"tier":                "free",
+		"storage_quota_bytes": 100,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin patch quota = %d %s", resp.StatusCode, body)
+	}
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/me/vault/uploads", map[string]any{
+		"filename":   "Dandelion.flac",
+		"size_bytes": len(flacBytes),
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("upload melebihi kuota = %d, mau 403", resp.StatusCode)
+	}
+
+	// 2. Admin naikkan kuota Alice ke Pro 1 GB + unlock BYO R2.
+	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+aliceID+"/quota", map[string]any{
+		"tier":                "pro",
+		"storage_quota_gb":    1,
+		"byo_storage_enabled": true,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"tier":"pro"`) || !strings.Contains(body, `"byo_active":true`) {
+		t.Fatalf("upgrade pro + byo = %d %s", resp.StatusCode, body)
+	}
+
+	// 3. Alice unggah chunked ke Vault Pribadi -> tersimpan di vault/<id>/... & used_bytes naik.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/vault/uploads", map[string]any{
+		"filename":   "Dandelion.flac",
+		"size_bytes": len(flacBytes),
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("init vault upload = %d %s", resp.StatusCode, body)
+	}
+	var initResp struct {
+		UploadID string `json:"upload_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &initResp)
+
+	chunkReq, _ := http.NewRequest(http.MethodPut, h.srv.URL+"/api/v1/me/vault/uploads/"+initResp.UploadID+"?offset=0", bytes.NewReader(flacBytes))
+	chunkReq.Header.Set("X-CSRF-Token", cAlice.csrf)
+	chunkResp, err := cAlice.client.Do(chunkReq)
+	if err != nil {
+		t.Fatalf("PUT chunk: %v", err)
+	}
+	chunkResp.Body.Close()
+	if chunkResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT chunk = %d, mau 200", chunkResp.StatusCode)
+	}
+
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/vault/uploads/"+initResp.UploadID+"/complete", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"scope":"personal"`) || !strings.Contains(body, `"lyrics_synced":true`) {
+		t.Fatalf("complete vault upload = %d %s", resp.StatusCode, body)
+	}
+	var compResp struct {
+		Track struct {
+			ID string `json:"id"`
+		} `json:"track"`
+		UsedBytes int64 `json:"used_bytes"`
+	}
+	_ = json.Unmarshal([]byte(body), &compResp)
+	if compResp.UsedBytes != int64(len(flacBytes)) {
+		t.Fatalf("used_bytes = %d, mau %d", compResp.UsedBytes, len(flacBytes))
+	}
+
+	// 4. Hapus track pribadi -> used_bytes kembali 0.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/vault/delete", map[string]any{
+		"track_ids": []string{compResp.Track.ID},
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"used_bytes":0`) {
+		t.Fatalf("delete vault track = %d %s", resp.StatusCode, body)
+	}
+
+	// 5. BYO R2: tolak endpoint SSRF, terima endpoint R2 valid.
+	resp, _ = cAlice.do(http.MethodPut, "/api/v1/me/byo-storage", map[string]any{
+		"endpoint":   "https://169.254.169.254",
+		"bucket":     "bad",
+		"access_key": "ak",
+		"secret_key": "sk",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("endpoint SSRF = %d, mau 400", resp.StatusCode)
+	}
+
+	resp, body = cAlice.do(http.MethodPut, "/api/v1/me/byo-storage", map[string]any{
+		"label":      "R2 Alice",
+		"endpoint":   "https://acc999.r2.cloudflarestorage.com",
+		"bucket":     "alice-flac",
+		"access_key": "my-ak",
+		"secret_key": "my-sk",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, "my-sk") {
+		t.Fatalf("put byo = %d %s (secret tidak boleh bocor!)", resp.StatusCode, body)
+	}
+	var byoResp struct {
+		Storage struct {
+			ID string `json:"id"`
+		} `json:"storage"`
+	}
+	_ = json.Unmarshal([]byte(body), &byoResp)
+
+	// Uji koneksi BYO R2.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/byo-storage/"+byoResp.Storage.ID+"/test", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"verified"`) {
+		t.Fatalf("test byo = %d %s", resp.StatusCode, body)
+	}
+
+	// Sync asinkron BYO R2 -> poll sampai done -> track BYO masuk pustaka personal Alice.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/byo-storage/"+byoResp.Storage.ID+"/sync", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("sync byo = %d %s", resp.StatusCode, body)
+	}
+	var syncResp struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &syncResp)
+
+	done := false
+	for i := 0; i < 40; i++ {
+		_, jbody := cAlice.do(http.MethodGet, "/api/v1/me/byo-storage/jobs/"+syncResp.JobID, nil, nil)
+		if strings.Contains(jbody, `"status":"done"`) {
+			done = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !done {
+		t.Fatal("job sync BYO R2 tidak selesai tepat waktu")
+	}
+
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/me/vault/tracks?storage_id="+byoResp.Storage.ID, nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Dandelion") {
+		t.Fatalf("track BYO belum muncul = %d %s", resp.StatusCode, body)
+	}
+}
