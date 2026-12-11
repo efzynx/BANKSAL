@@ -175,7 +175,7 @@ func (s *server) handleAPIStorageUploadInit(w http.ResponseWriter, r *http.Reque
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Unggah web hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+			Detail: "Unggah web hanya tersedia saat R2 terkonfigurasi.",
 		})
 		return
 	}

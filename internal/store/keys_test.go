@@ -44,7 +44,7 @@ func testCfg() *config.Config {
 
 func intPtr(v int) *int { return &v }
 
-var keyPattern = regexp.MustCompile(`^bd_live_[a-z2-7]{26}$`)
+var keyPattern = regexp.MustCompile(`^bks_live_[a-z2-7]{26}$`)
 
 func TestNewKeyFormat(t *testing.T) {
 	seen := make(map[string]bool, 100)
@@ -56,8 +56,8 @@ func TestNewKeyFormat(t *testing.T) {
 		if !keyPattern.MatchString(plain) {
 			t.Fatalf("key %q tidak cocok %s", plain, keyPattern)
 		}
-		if len(plain) != 34 {
-			t.Fatalf("panjang key = %d, mau 34 (%q)", len(plain), plain)
+		if len(plain) != len(KeyPrefix)+keyLen {
+			t.Fatalf("panjang key = %d, mau %d (%q)", len(plain), len(KeyPrefix)+keyLen, plain)
 		}
 		if len(hint) != hintLen {
 			t.Fatalf("panjang hint = %d, mau %d", len(hint), hintLen)
@@ -69,6 +69,27 @@ func TestNewKeyFormat(t *testing.T) {
 			t.Fatalf("key duplikat: %q", plain)
 		}
 		seen[plain] = true
+	}
+}
+
+// TestLegacyBDLiveKeyStillAuthenticates memastikan key lama berprefix bd_live_
+// yang sudah ada di SQLite tetap ditemukan FindByKey setelah prefix baru bks_live_.
+func TestLegacyBDLiveKeyStillAuthenticates(t *testing.T) {
+	db := newTestDB(t)
+	legacyPlain := LegacyKeyPrefix + "abcdefghijklmnopqrstuvwxyz"
+	now := time.Now().Unix()
+	if _, err := db.Exec(
+		`INSERT INTO keys (hash, hint, note, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		HashKey(legacyPlain), "abcdef", "key lama", now, now+86400,
+	); err != nil {
+		t.Fatalf("insert legacy key: %v", err)
+	}
+	found, err := FindByKey(db, legacyPlain)
+	if err != nil {
+		t.Fatalf("FindByKey legacy: %v", err)
+	}
+	if found.Note != "key lama" || !Live(found, now) {
+		t.Fatalf("key legacy tidak cocok: %+v", found)
 	}
 }
 

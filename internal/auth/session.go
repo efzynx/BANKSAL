@@ -22,8 +22,11 @@ import (
 )
 
 const (
-	// CookieName adalah nama cookie sesi operator.
-	CookieName = "bd_session"
+	// CookieName adalah nama cookie sesi BANKSAL.
+	CookieName = "banksal_session"
+	// LegacyCookieName dipertahankan sementara agar sesi aktif sebelum upgrade
+	// tetap terbaca dan dibersihkan saat logout.
+	LegacyCookieName = "bd_session"
 	// SessionTTL adalah umur sesi: 12 jam, tidak diperpanjang otomatis.
 	SessionTTL = 12 * time.Hour
 	// SessionMaxAge adalah Max-Age cookie dalam detik (12 jam).
@@ -192,13 +195,18 @@ func (m *Manager) Get(r *http.Request) (Session, bool) {
 	if r == nil {
 		return Session{}, false
 	}
-	c, err := r.Cookie(CookieName)
-	if err != nil || c.Value == "" {
+	val := ""
+	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
+		val = c.Value
+	} else if c, err := r.Cookie(LegacyCookieName); err == nil && c.Value != "" {
+		val = c.Value
+	}
+	if val == "" {
 		return Session{}, false
 	}
 
 	m.mu.RLock()
-	e, ok := m.sessions[c.Value]
+	e, ok := m.sessions[val]
 	now := m.now()
 	m.mu.RUnlock()
 	if !ok {
@@ -207,13 +215,13 @@ func (m *Manager) Get(r *http.Request) (Session, bool) {
 	if !now.Before(e.expires) {
 		// Entri kedaluwarsa: buang supaya map tidak tumbuh selamanya.
 		m.mu.Lock()
-		if cur, still := m.sessions[c.Value]; still && !now.Before(cur.expires) {
-			delete(m.sessions, c.Value)
+		if cur, still := m.sessions[val]; still && !now.Before(cur.expires) {
+			delete(m.sessions, val)
 		}
 		m.mu.Unlock()
 		return Session{}, false
 	}
-	return Session{Token: c.Value, CSRF: e.csrf, Expires: e.expires, Identity: e.who}, true
+	return Session{Token: val, CSRF: e.csrf, Expires: e.expires, Identity: e.who}, true
 }
 
 // DestroyUser menghapus semua sesi milik satu akun dan mengembalikan jumlahnya.
@@ -240,10 +248,12 @@ func (m *Manager) DestroyUser(userID int64) int {
 // di request.
 func (m *Manager) Destroy(w http.ResponseWriter, r *http.Request) {
 	if r != nil {
-		if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
-			m.mu.Lock()
-			delete(m.sessions, c.Value)
-			m.mu.Unlock()
+		for _, name := range []string{CookieName, LegacyCookieName} {
+			if c, err := r.Cookie(name); err == nil && c.Value != "" {
+				m.mu.Lock()
+				delete(m.sessions, c.Value)
+				m.mu.Unlock()
+			}
 		}
 	}
 	if w == nil {
@@ -252,15 +262,17 @@ func (m *Manager) Destroy(w http.ResponseWriter, r *http.Request) {
 	m.mu.RLock()
 	secure := m.secure
 	m.mu.RUnlock()
-	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteStrictMode,
-	})
+	for _, name := range []string{CookieName, LegacyCookieName} {
+		http.SetCookie(w, &http.Cookie{
+			Name:     name,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
 }
 
 // CSRFToken mengembalikan token CSRF milik sesi.

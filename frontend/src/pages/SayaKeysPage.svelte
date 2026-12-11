@@ -138,7 +138,7 @@
           name="nama"
           type="text"
           bind:value={nameInput}
-          placeholder="Contoh: BitChord di laptop"
+          placeholder="Contoh: Player di laptop"
           autocomplete="off"
           maxlength={40}
           required
@@ -262,7 +262,7 @@
       <EmptyState
         icon="inbox"
         title="Belum ada key"
-        text="Buat key di form atas untuk memasang addon di BitChord."
+        text="Buat key di form atas untuk memasang addon di pemutar eksternal."
       />
     {/if}
   </section>

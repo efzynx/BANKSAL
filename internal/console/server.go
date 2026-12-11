@@ -19,7 +19,6 @@ import (
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
-	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // Version adalah versi build yang dilaporkan /healthz, /api/v1/session, dan
@@ -46,7 +45,6 @@ type server struct {
 	cfg      *config.Config
 	lim      *limits.Limits
 	blob     storage.Store
-	up       *upstream.Client
 	jobs     *indexJobManager
 	uploads  *uploadManager
 	trusted  []*net.IPNet
@@ -62,10 +60,9 @@ type server struct {
 
 // Options adalah dependensi opsional konsol.
 type Options struct {
-	Limits   *limits.Limits
-	Storage  storage.Store
-	Upstream *upstream.Client
-	Now      func() time.Time
+	Limits  *limits.Limits
+	Storage storage.Store
+	Now     func() time.Time
 }
 
 // New merakit http.Handler API konsol lengkap dengan sesi 12 jam, CSRF header,
@@ -85,18 +82,12 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		panic(fmt.Sprintf("console: hash tiruan: %v", err))
 	}
 
-	up := opts.Upstream
-	if up == nil && cfg.LibraryMode != config.LibraryLocal {
-		up = upstream.New(cfg)
-	}
-
 	sess := auth.NewManager(!cfg.Insecure)
 	s := &server{
 		db:       db,
 		cfg:      cfg,
 		lim:      opts.Limits,
 		blob:     opts.Storage,
-		up:       up,
 		jobs:     newIndexJobManager(opts.Now),
 		uploads:  newUploadManager(opts.Now),
 		trusted:  cfg.TrustedNets,

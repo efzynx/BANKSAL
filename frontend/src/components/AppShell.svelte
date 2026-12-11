@@ -178,7 +178,7 @@
   <footer class="footer wrap">
     <div class="rule"></div>
     <div class="footer__row">
-      <span>BANKSAL · BitChord Desktop Console</span>
+      <span>BANKSAL · Personal Lossless Vault</span>
       <span>
         <span class="footer__dot" aria-hidden="true"></span>
         {session.uptime ? `Aktif ${session.uptime}` : `Mode ${session.server.library_mode}`}

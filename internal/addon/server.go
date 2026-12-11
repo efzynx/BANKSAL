@@ -22,13 +22,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/efzynx/banksal/internal/addon/cache"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/httpx"
 	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/store"
-	"github.com/efzynx/banksal/internal/upstream"
 )
 
 const (
@@ -38,18 +36,10 @@ const (
 	searchMaxEntries = 256
 	// maxSearchTracks adalah plafon track per respons (§8.2).
 	maxSearchTracks = 15
-	// maxReleaseTitles adalah plafon judul album yang diambil (§8.2).
-	maxReleaseTitles = 8
-	// releaseWorkers adalah paralelisme pengambilan judul album (§8.2).
-	releaseWorkers = 4
-	// streamProbeWait adalah batas /stream menunggu probe (§8.3).
-	streamProbeWait = 2500 * time.Millisecond
 	// settingsTTL mengikuti cache settings store (1 detik, §4).
 	settingsTTL = time.Second
 	// mediaSlotRetryAfter adalah Retry-After saat slot stream penuh (§6.4).
 	mediaSlotRetryAfter = 5
-	// mediaTotalWait adalah batas menunggu ukuran file di /media.
-	mediaTotalWait = 10 * time.Second
 	// keyCacheTTL adalah umur maksimum hasil resolusi key di memori. Perubahan
 	// admin sudah terlihat lebih cepat lewat store.KeysVersion(); TTL hanya
 	// jaring pengaman bila ada jalur tulis yang belum menaikkan versi
@@ -58,7 +48,7 @@ const (
 	// keyCacheMax membatasi peta cache sehingga key acak tak dikenal tidak bisa
 	// menumbuhkannya tanpa batas.
 	keyCacheMax = 4096
-	// cachedTTL adalah umur cache hitungan track di disk untuk /healthz (§5.3).
+	// cachedTTL adalah umur cache hitungan track di katalog untuk /healthz (§5.3).
 	cachedTTL = 2 * time.Second
 )
 
@@ -67,27 +57,20 @@ const (
 // oleh NewServerWith. Version diisi main dari console.Version supaya manifest
 // dan healthz melaporkan versi yang sama tanpa addon mengimpor paket konsol.
 type Deps struct {
-	Limits   *limits.Limits
-	Cache    *cache.Manager
-	Upstream *upstream.Client
-	Version  string
-	// Library nil = LIBRARY_MODE=upstream (perilaku lama). Non-nil = katalog
-	// sendiri: /search membaca SQLite dan byte dari storage.
+	Limits  *limits.Limits
+	Version string
+	// Library adalah sumber katalog SQLite + byte storage (disk lokal / R2).
 	Library *library.Library
 }
 
-// Server memegang store, settings, limits, klien upstream, cache blok, cache
-// pencarian, dan manifest.
+// Server memegang store, settings, limits, pustaka lokal, cache pencarian,
+// dan manifest.
 type Server struct {
 	db     *sql.DB
 	cfg    *config.Config
 	mux    *http.ServeMux
 	limits *limits.Limits
-	up     *upstream.Client
-	cache  *cache.Manager
-	// lib non-nil berarti LIBRARY_MODE=local: /search dan /stream membaca
-	// katalog sendiri, bukan mem-proxy katalog upstream.
-	lib *library.Library
+	lib    *library.Library
 
 	secret []byte
 	ipSalt string
@@ -104,24 +87,17 @@ type Server struct {
 
 	searchMu sync.Mutex
 	searches map[string]searchEntry
-	// trackFormats memetakan trackID → container ("flac"/"mp4") supaya
-	// hintFor O(1) dan tidak memindai seluruh cache pencarian (§5.5). Refcount
-	// menjaga entri tetap ada selama masih dirujuk satu hasil pencarian.
-	trackFormats   map[string]string
-	trackFormatRef map[string]int
 
 	// keyCache menyimpan hasil resolusi sha256 → Key, supaya /media tidak
 	// melakukan SELECT per request (§5.2).
 	keyMu    sync.RWMutex
 	keyCache map[string]keyCacheEntry
 
-	// cachedMu membungkus hitungan track di disk; os.ReadDir hanya boleh
-	// berjalan sekali per cachedTTL (§5.3).
+	// cachedMu membungkus hitungan track di katalog untuk /healthz (§5.3).
 	cachedMu  sync.Mutex
 	cachedAt  time.Time
 	cachedVal int
 
-	ownsCache  bool
 	ownsLimits bool
 	closeOnce  sync.Once
 }
@@ -155,15 +131,13 @@ func NewServerWith(db *sql.DB, cfg *config.Config, deps Deps) *Server {
 		cfg = &config.Config{}
 	}
 	s := &Server{
-		db:             db,
-		cfg:            cfg,
-		trusted:        cfg.TrustedNets,
-		now:            time.Now,
-		version:        deps.Version,
-		searches:       make(map[string]searchEntry),
-		trackFormats:   make(map[string]string),
-		trackFormatRef: make(map[string]int),
-		keyCache:       make(map[string]keyCacheEntry),
+		db:       db,
+		cfg:      cfg,
+		trusted:  cfg.TrustedNets,
+		now:      time.Now,
+		version:  deps.Version,
+		searches: make(map[string]searchEntry),
+		keyCache: make(map[string]keyCacheEntry),
 	}
 	if s.version == "" {
 		s.version = "dev"
@@ -178,17 +152,6 @@ func NewServerWith(db *sql.DB, cfg *config.Config, deps Deps) *Server {
 	}
 
 	s.lib = deps.Library
-
-	s.up = deps.Upstream
-	if s.up == nil {
-		s.up = upstream.New(cfg)
-	}
-
-	s.cache = deps.Cache
-	if s.cache == nil {
-		s.cache = cache.NewWith(cfg.CacheDir, cfg, s.up)
-		s.ownsCache = true
-	}
 
 	s.limits = deps.Limits
 	if s.limits == nil {
@@ -227,15 +190,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// Close membebaskan cache dan limits yang dirakit server ini sendiri.
+// Close membebaskan limits yang dirakit server ini sendiri.
 func (s *Server) Close() {
 	if s == nil {
 		return
 	}
 	s.closeOnce.Do(func() {
-		if s.ownsCache && s.cache != nil {
-			s.cache.Close()
-		}
 		if s.ownsLimits && s.limits != nil {
 			s.limits.Close()
 		}
@@ -323,8 +283,8 @@ func (s *Server) ipHash(r *http.Request) string {
 	return store.HashIP(s.ipSalt, httpx.ClientIP(r, s.trusted))
 }
 
-// cachedTracks melaporkan jumlah track yang punya file audio di disk, di-cache
-// cachedTTL supaya /healthz tidak melakukan os.ReadDir per request (§5.3).
+// cachedTracks melaporkan jumlah track di katalog, di-cache cachedTTL supaya
+// /healthz tidak melakukan query per request (§5.3).
 func (s *Server) cachedTracks() int {
 	s.cachedMu.Lock()
 	defer s.cachedMu.Unlock()
@@ -333,14 +293,10 @@ func (s *Server) cachedTracks() int {
 		return s.cachedVal
 	}
 	v := 0
-	switch {
-	case s.lib != nil:
-		// Mode local: yang bermakna adalah jumlah track di katalog.
+	if s.lib != nil {
 		if n, err := s.lib.Count(); err == nil {
 			v = n
 		}
-	case s.cache != nil:
-		v = s.cache.Cached()
 	}
 	s.cachedAt, s.cachedVal = now, v
 	return v

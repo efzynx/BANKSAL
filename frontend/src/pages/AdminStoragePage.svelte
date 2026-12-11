@@ -1067,7 +1067,7 @@
   >
     {#if organizePreview && organizePreview.pending_count > 0}
       <p class="t-body-md muted" style="margin-bottom:12px">
-        Pemindahan dijalankan langsung di sisi Cloudflare R2 (tanpa mengunduh ulang lewat VPS). ID lagu &amp; sampul di BitChord tetap sama.
+        Pemindahan dijalankan langsung di sisi Cloudflare R2 (tanpa mengunduh ulang lewat VPS). ID lagu &amp; sampul tetap sama.
       </p>
       <ul class="job-items" style="max-height:240px;margin-bottom:16px">
         {#each organizePreview.pending.slice(0, 12) as mv (mv.track_id)}

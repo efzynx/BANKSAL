@@ -1196,9 +1196,9 @@ func statusLabel(s store.Status, unlimited bool) string {
 func maskKey(hint string) string {
 	hint = strings.TrimSpace(hint)
 	if hint == "" {
-		return "bd_live_…"
+		return store.KeyPrefix + "…"
 	}
-	return "bd_live_" + hint + "…"
+	return store.KeyPrefix + hint + "…"
 }
 
 // maskKeyCopy mengembalikan identifier yang bisa disalin: prefix + hint tanpa
@@ -1207,9 +1207,9 @@ func maskKey(hint string) string {
 func maskKeyCopy(hint string) string {
 	hint = strings.TrimSpace(hint)
 	if hint == "" {
-		return "bd_live_"
+		return store.KeyPrefix
 	}
-	return "bd_live_" + hint
+	return store.KeyPrefix + hint
 }
 
 // shortHash memendekkan ip_hash untuk ditampilkan (IP mentah tidak disimpan).

@@ -28,7 +28,7 @@ describe('api client', () => {
 
   it('mengirim X-CSRF-Token pada mutasi POST/PUT/PATCH/DELETE', async () => {
     fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ key: { id: 1 }, plain: 'bd_live_abc' }), {
+      new Response(JSON.stringify({ key: { id: 1 }, plain: 'bks_live_abc' }), {
         status: 201,
         headers: { 'Content-Type': 'application/json' },
       }),

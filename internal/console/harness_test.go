@@ -67,13 +67,12 @@ func newHarnessWith(t *testing.T, tweak func(*config.Config), storageOpt ...stor
 
 	cfg := &config.Config{
 		DBPath:            dir + "/bd.db",
-		CacheDir:          dir + "/cache",
 		AdminPassword:     testAdminPassword,
 		Insecure:          true,
 		MediaSecret:       strings.Repeat("k", 40),
-		BitchordAuthMode:  "log",
-		CatalogBase:       "https://catalog.test",
-		UpstreamUserAgent: "banksal-test",
+		AddonAuthMode:     "log",
+		LibraryMode:       config.LibraryLocal,
+		LibraryDir:        dir + "/music",
 		DailyTracksPerIP:  7,
 		DailyBudgetGB:     2,
 		MediaConcurrency:  2,
