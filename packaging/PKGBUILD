@@ -16,9 +16,9 @@ pkgname=banksal
 # `internal/console/server.go`. Default "dev" untuk build lokal; PKGBUILD
 # menanamkan nilai rilis lewat -ldflags -X, dan ./run.sh doctor memeriksa
 # keduanya supaya tidak bercabang (audit §4.3).
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
-pkgdesc="BitChord addon: proxy katalog + konsol admin dalam satu binary Go (tanpa Node)"
+pkgdesc="BANKSAL: pustaka & pemutar audio lossless pribadi (OpenSubsonic, Vault, BYO R2) dalam satu binary Go"
 arch=('x86_64' 'aarch64')
 url="https://github.com/efzynx/banksal"
 # Aplikasi dilisensikan GPL-3.0-only (lihat LICENSE di root repo). Font di

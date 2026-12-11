@@ -253,8 +253,9 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [x] Perbarui Panel Admin untuk mengatur Tier, Kuota GB, dan toggle unlock BYO R2 tiap pengguna.
 
 ### Fase 5 — Rilis v2.0 & Transisi Domain Mandiri
-- [ ] Migrasi ke domain mandiri BANKSAL (di luar `bitchord-desktop.my.id`), pembaruan CORS, CSP Vercel, dan rute Cloudflare Tunnel.
-- [ ] Perbarui `docs/DEPLOY.md`, `run.sh`, dan panduan backup/migrasi SQLite.
+- [x] Migrasi ke domain mandiri BANKSAL (di luar `bitchord-desktop.my.id`), pembaruan CORS, CSP Vercel, dan rute Cloudflare Tunnel (`scripts/set-domain.sh` + `docs/DEPLOY.md` §5).
+- [x] Perbarui `docs/DEPLOY.md`, `run.sh` (`backup`/`restore`/`doctor`), dan panduan backup/migrasi SQLite (`banksal backup`, `store.BackupTo`).
+- [x] Versi 2.0.0 (PKGBUILD, frontend), `CHANGELOG.md`, dan `README.md` v2.
 
 ### Fase 6 — Monetisasi & Billing Otomatis (Lanjutan)
 - [ ] Integrasi payment gateway (misal **Mayar** — QRIS, Virtual Account, langganan) + webhook terverifikasi untuk upgrade otomatis Tier Pro/VVIP (tambahan kuota GB) dan unlock BYO R2 (Rp 5.000/bulan) beserta perpanjangan & masa tenggang (*grace period* read-only jika kedaluwarsa).

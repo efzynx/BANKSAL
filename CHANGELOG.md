@@ -5,6 +5,40 @@ versi mengikuti `packaging/PKGBUILD`.
 
 ## [Unreleased]
 
+## [2.0.0] — BANKSAL v2 (Mandiri)
+
+Rilis besar: BANKSAL lepas dari BitChord dan menjadi pustaka + pemutar lossless
+mandiri. Panduan upgrade dari v1.x ada di `docs/DEPLOY.md` §9.
+
+### Ditambahkan
+- Web Player + PWA (Svelte 5): pustaka Global/Vault, Now Playing, lirik LRC,
+  antrean, playlist, favorit, riwayat, simpan offline, dua tema.
+- Vault Pribadi (kuota per akun) dan BYO Cloudflare R2 (terenkripsi AES-256-GCM,
+  anti-SSRF) dengan sinkronisasi berprogres dan pembatalan.
+- OpenSubsonic 1.16.1 (`/rest/*`, JSON/XML, App Password & `apiKey`).
+- Native API `/api/v1/library|playlists|favorites|history|me/*`, token `bks_pat_*`,
+  kontrak `docs/openapi.yaml`.
+- Admin: tier, kuota GB, dan unlock BYO R2 per akun.
+- `banksal backup --out`, `./run.sh backup|restore`, `banksal version`.
+- `scripts/set-domain.sh` untuk pindah ke domain mandiri (CSP Vercel + panduan).
+- `./run.sh doctor` memeriksa `BANKSAL_ENCRYPTION_KEY`, `BANKSAL_WEB_ORIGINS`,
+  URL publik, dan mode pustaka.
+
+### Diubah
+- Skema SQLite v7 (migrasi otomatis & transaksional).
+- Awalan key addon baru `bks_live_` (`bd_live_` lama tetap berlaku); cookie
+  `banksal_session`/`banksal_csrf` (cookie lama dibuang otomatis).
+- Env `BITCHORD_*` → `ADDON_*` (alias lama masih terbaca dengan peringatan).
+- Beranda pasca-login kini `/player`; Panel Admin di `/admin/*`.
+
+### Dihapus
+- Mode `LIBRARY_MODE=upstream`, `internal/upstream`, dan block cache.
+
+### Operator perlu tahu
+- Isi `BANKSAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) dan simpan terpisah.
+- Pasang CORS pada bucket R2 agar simpan offline berfungsi (`docs/DEPLOY.md` §6).
+- Pengguna perlu login ulang setelah upgrade/ganti domain.
+
 ### Rename: `bd-addon` → `banksal`
 
 Proyek pindah nama. Ini satu-satunya berkas di repo yang sengaja masih memuat

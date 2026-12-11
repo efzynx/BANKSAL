@@ -10,6 +10,8 @@
 #   ./run.sh stop
 #   ./run.sh restart
 #   ./run.sh doctor       # cek prasyarat: go, curl, systemd, linger, port, env
+#   ./run.sh backup [berkas.db]   # snapshot SQLite konsisten (aman saat layanan hidup)
+#   ./run.sh restore <berkas.db>  # pulihkan snapshot (layanan harus berhenti)
 #   ./run.sh install      # hanya build + pasang unit (tanpa menjalankan)
 #   ./run.sh uninstall    # stop + disable + hapus unit (data TIDAK dihapus)
 #   ./run.sh --foreground # tanpa systemd: loop auto-restart di latar depan
@@ -76,6 +78,8 @@ Perintah:
   status       status unit systemd + /healthz + PID
   logs         ikuti log (journalctl --user -u banksal -f)
   doctor       periksa prasyarat dan konfigurasi, cetak ringkasan
+  backup       snapshot SQLite ke ~/.local/share/banksal/backups/ (atau path sendiri)
+  restore      pulihkan snapshot SQLite (layanan harus berhenti dulu)
   uninstall    stop, disable, hapus unit; data dan env tetap
   --foreground jalankan di latar depan dengan loop auto-restart (tanpa systemd)
   dev          alias --foreground
@@ -541,6 +545,55 @@ cmd_uninstall() {
   fi
 }
 
+# Path DB absolut: BANKSAL_DB_PATH relatif dihitung dari DATA_DIR (WorkingDirectory unit).
+db_path() {
+  local p
+  p=$(env_get BANKSAL_DB_PATH "data/banksal.db")
+  p=${p:-data/banksal.db}
+  case $p in
+    /*) printf '%s' "$p" ;;
+    *)  printf '%s/%s' "$DATA_DIR" "$p" ;;
+  esac
+}
+
+cmd_backup() {
+  [ -x "$BIN_DST" ] || die "biner belum terpasang: jalankan ./run.sh install"
+  local dest=${1:-}
+  if [ -z "$dest" ]; then
+    dest="$DATA_DIR/backups/banksal-$(date '+%Y%m%d-%H%M%S').db"
+  fi
+  [ -f "$(db_path)" ] || die "database tidak ditemukan: $(db_path)"
+  mkdir -p "$(dirname -- "$dest")"
+  chmod 700 "$(dirname -- "$dest")" 2>/dev/null || true
+  "$BIN_DST" backup --db "$(db_path)" --out "$dest"
+  log "Ukuran: $(du -h "$dest" | cut -f1)"
+  log "Simpan juga .env dan BANKSAL_ENCRYPTION_KEY di tempat aman: tanpa kunci itu"
+  log "kredensial BYO R2 dan App Password OpenSubsonic di backup tidak bisa dibuka."
+}
+
+cmd_restore() {
+  local src=${1:-}
+  [ -n "$src" ] || die "pemakaian: ./run.sh restore <berkas.db>"
+  [ -f "$src" ] || die "berkas backup tidak ada: $src"
+  if [ "$(health_code)" = "200" ]; then
+    die "layanan masih berjalan. Jalankan ./run.sh stop dulu, lalu restore, lalu ./run.sh start"
+  fi
+  local dst
+  dst=$(db_path)
+  mkdir -p "$(dirname -- "$dst")"
+  if [ -f "$dst" ]; then
+    local safety="$dst.pre-restore-$(date '+%Y%m%d-%H%M%S')"
+    cp -p "$dst" "$safety"
+    log "Database lama diamankan: $safety"
+  fi
+  # WAL/SHM milik database lama tidak boleh dipakai ulang oleh snapshot baru.
+  rm -f "$dst-wal" "$dst-shm"
+  cp "$src" "$dst"
+  chmod 600 "$dst"
+  log "Pulih dari $src -> $dst"
+  log "Jalankan: ./run.sh start (migrasi skema otomatis berjalan saat boot)"
+}
+
 cmd_doctor() {
   local fail=0
   log "banksal doctor — $(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -614,6 +667,32 @@ cmd_doctor() {
   else
     log "[--]   env            belum ada — salin $ENV_EXAMPLE ke $REPO_ENV_FILE"
     fail=$((fail + 1))
+  fi
+
+  # produksi v2: kunci enkripsi, origin SPA, URL publik, mode pustaka
+  if [ -f "$ENV_FILE" ]; then
+    if [ -n "$(env_get BANKSAL_ENCRYPTION_KEY "")" ]; then
+      log "[ok]   enkripsi       BANKSAL_ENCRYPTION_KEY terisi (nilai tidak dicetak)"
+    else
+      log "[warn] enkripsi       BANKSAL_ENCRYPTION_KEY kosong — Vault BYO R2 & OpenSubsonic nonaktif (openssl rand -base64 32)"
+    fi
+    if [ -n "$(env_get BANKSAL_WEB_ORIGINS "")" ]; then
+      log "[ok]   web origins    $(env_get BANKSAL_WEB_ORIGINS "")"
+    else
+      log "[warn] web origins    BANKSAL_WEB_ORIGINS kosong — SPA di domain lain akan kena CORS (\"Server tidak terjangkau\")"
+    fi
+    if [ -z "$(env_get BANKSAL_PUBLIC_BASE_URL "")" ]; then
+      log "[warn] public url     BANKSAL_PUBLIC_BASE_URL kosong — isi di produksi agar link absolut pasti https"
+    fi
+    case $(env_get LIBRARY_MODE "local") in
+      local|"") ;;
+      *) log "[FAIL] LIBRARY_MODE   v2 hanya mendukung local (hapus baris LIBRARY_MODE)"; fail=$((fail + 1)) ;;
+    esac
+    if [ -f "$(db_path)" ]; then
+      log "[ok]   database       $(db_path)"
+    else
+      log "[--]   database       belum ada (dibuat saat boot pertama)"
+    fi
   fi
 
   # port
@@ -692,6 +771,8 @@ case $cmd in
   logs)               cmd_logs ;;
   uninstall)          cmd_uninstall "$@" ;;
   doctor)             cmd_doctor ;;
+  backup)             cmd_backup "$@" ;;
+  restore)            cmd_restore "$@" ;;
   --foreground|foreground|dev)
                       BUILT=0
                       run_foreground ;;

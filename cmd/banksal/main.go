@@ -57,10 +57,55 @@ func main() {
 		return
 	}
 
+	// Subcommand `backup` membuat snapshot SQLite konsisten (aman saat layanan hidup).
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		if err := runBackup(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "backup gagal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println(console.Version)
+		return
+	}
+
 	if err := run(); err != nil {
 		slog.Error("berhenti karena error", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+// runBackup menjalankan `banksal backup --out <berkas.db>`.
+func runBackup(args []string) error {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	out := fs.String("out", "", "berkas tujuan snapshot .db (wajib, belum boleh ada)")
+	dbPath := fs.String("db", "", "path database sumber (default: BANKSAL_DB_PATH dari env/.env)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" {
+		return errors.New("--out wajib diisi")
+	}
+	path := *dbPath
+	if path == "" {
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		path = cfg.DBPath
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := store.BackupTo(db, *out); err != nil {
+		return err
+	}
+	fmt.Printf("backup tersimpan: %s\n", *out)
+	return nil
 }
 
 // runImport menjalankan `banksal import --dir <path> [--dry-run] [--prune]`.
