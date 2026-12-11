@@ -157,6 +157,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("POST /api/v1/storage/index", s.apiOwnerMutate(s.handleAPIStorageIndexStart))
 	api.Handle("GET /api/v1/storage/jobs", s.apiOwnerGET(s.handleAPIStorageJobsCurrent))
 	api.Handle("GET /api/v1/storage/jobs/{id}", s.apiOwnerGET(s.handleAPIStorageJobGet))
+	api.Handle("POST /api/v1/storage/jobs/{id}/cancel", s.apiOwnerMutate(s.handleAPIStorageJobCancel))
 
 	api.HandleFunc("/{path...}", s.handleNotFound)
 	mux.Handle("/api/v1/", s.apiCORS(api))

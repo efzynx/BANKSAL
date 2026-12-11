@@ -5,14 +5,17 @@ import { showToast } from './toast.svelte';
 // mulus saat pengguna berpindah halaman SPA maupun setelah reload browser.
 
 const STORAGE_KEY = 'banksal_storage_job_id';
+const POLL_INTERVAL_MS = 500;
 
 export const storageJob = $state<{
   active: ApiIndexJob | null;
   starting: boolean;
+  canceling: boolean;
   error: string;
 }>({
   active: null,
   starting: false,
+  canceling: false,
   error: '',
 });
 
@@ -53,7 +56,7 @@ export function onStorageJobFinished(fn: () => void): () => void {
   return () => finishListeners.delete(fn);
 }
 
-function schedulePoll(jobId: string, delayMs = 1000) {
+function schedulePoll(jobId: string, delayMs = POLL_INTERVAL_MS) {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(() => {
     void pollStorageJob(jobId);
@@ -69,7 +72,7 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
 
     if (snap.status === 'running') {
       saveJobId(snap.id);
-      schedulePoll(snap.id, 1000);
+      schedulePoll(snap.id, POLL_INTERVAL_MS);
       return;
     }
 
@@ -79,6 +82,8 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
         showToast(`${snap.ok} objek selesai diindeks.`, 'success');
       } else if (snap.status === 'partial') {
         showToast(`${snap.ok} objek diindeks, ${snap.failed} gagal.`, 'warning');
+      } else if (snap.status === 'canceled') {
+        showToast(`Indeks dibatalkan (${snap.ok} objek sudah tersimpan).`, 'info');
       } else {
         showToast(`Indeks gagal (${snap.failed} objek).`, 'error');
       }
@@ -110,7 +115,7 @@ export async function startStorageJob(input: {
     storageJob.active = res.job;
     if (res.job.status === 'running') {
       saveJobId(res.job_id);
-      schedulePoll(res.job_id, 1000);
+      schedulePoll(res.job_id, POLL_INTERVAL_MS);
     } else {
       saveJobId(null);
       notifyFinished();
@@ -129,6 +134,34 @@ export async function startStorageJob(input: {
   }
 }
 
+export async function cancelStorageJob() {
+  const current = storageJob.active;
+  if (!current || current.status !== 'running' || storageJob.canceling) return;
+  storageJob.canceling = true;
+  storageJob.error = '';
+  clearTimeout(pollTimer);
+  try {
+    const snap = await api.cancelStorageJob(current.id);
+    storageJob.active = snap;
+    saveJobId(null);
+    showToast(
+      snap.ok > 0
+        ? `Indeks dibatalkan (${snap.ok} berkas yang selesai tetap tersimpan).`
+        : 'Indeks dibatalkan.',
+      'info',
+    );
+    notifyFinished();
+  } catch (err) {
+    storageJob.error =
+      err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan job indeks.';
+    if (storageJob.active?.status === 'running') {
+      schedulePoll(storageJob.active.id, POLL_INTERVAL_MS);
+    }
+  } finally {
+    storageJob.canceling = false;
+  }
+}
+
 export async function resumeStorageJob() {
   if (storageJob.active?.status === 'running') return;
   const savedId = readJobId();
@@ -141,7 +174,7 @@ export async function resumeStorageJob() {
     if (res.job && res.job.status === 'running') {
       storageJob.active = res.job;
       saveJobId(res.job.id);
-      schedulePoll(res.job.id, 1000);
+      schedulePoll(res.job.id, POLL_INTERVAL_MS);
     }
   } catch {
     // Abaikan bila belum siap atau bukan owner.
@@ -160,6 +193,7 @@ export function resetStorageJobStore() {
   pollTimer = undefined;
   storageJob.active = null;
   storageJob.starting = false;
+  storageJob.canceling = false;
   storageJob.error = '';
   saveJobId(null);
 }

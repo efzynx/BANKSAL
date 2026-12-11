@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -121,38 +123,47 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 
 // apiIndexJobItem adalah status satu berkas dalam job indeks.
 type apiIndexJobItem struct {
-	Key     string `json:"key"`
-	Status  string `json:"status"` // queued | running | ok | failed
-	Outcome string `json:"outcome,omitempty"`
-	TrackID string `json:"track_id,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Key        string `json:"key"`
+	Status     string `json:"status"` // queued | running | ok | failed | canceled
+	Percent    int    `json:"percent"`
+	BytesDone  int64  `json:"bytes_done,omitempty"`
+	BytesTotal int64  `json:"bytes_total,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
+	TrackID    string `json:"track_id,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 // apiIndexJob adalah snapshot status satu job indeks yang aman diserialisasi.
 type apiIndexJob struct {
 	ID         string            `json:"id"`
-	Status     string            `json:"status"` // running | done | partial | failed
+	Status     string            `json:"status"` // running | done | partial | failed | canceled
+	Percent    int               `json:"percent"`
 	Total      int               `json:"total"`
 	Done       int               `json:"done"`
 	OK         int               `json:"ok"`
 	Failed     int               `json:"failed"`
+	Canceled   int               `json:"canceled,omitempty"`
 	CreatedAt  int64             `json:"created_at"`
 	FinishedAt int64             `json:"finished_at,omitempty"`
 	Items      []apiIndexJobItem `json:"items"`
 }
 
 type indexJobRecord struct {
-	id           string
-	sessionToken string
-	userID       int64
-	prefix       string
-	status       string
-	done         int
-	ok           int
-	failed       int
-	createdAt    time.Time
-	finishedAt   time.Time
-	items        []apiIndexJobItem
+	id            string
+	sessionToken  string
+	userID        int64
+	prefix        string
+	status        string
+	done          int
+	ok            int
+	failed        int
+	canceledCount int
+	canceled      bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+	createdAt     time.Time
+	finishedAt    time.Time
+	items         []apiIndexJobItem
 }
 
 func (j *indexJobRecord) active() bool {
@@ -166,13 +177,46 @@ func (j *indexJobRecord) snapshot() apiIndexJob {
 	if !j.finishedAt.IsZero() {
 		fin = j.finishedAt.Unix()
 	}
+
+	percent := 0
+	if n := len(items); n > 0 {
+		if j.status == "done" || j.status == "partial" || j.status == "failed" {
+			percent = 100
+		} else {
+			var progress float64
+			for _, it := range items {
+				switch it.Status {
+				case "ok", "failed":
+					progress += 1
+				case "running":
+					if it.BytesTotal > 0 && it.BytesDone > 0 {
+						frac := float64(it.BytesDone) / float64(it.BytesTotal)
+						if frac > 0.99 {
+							frac = 0.99
+						}
+						progress += frac
+					}
+				}
+			}
+			percent = int(math.Round(progress / float64(n) * 100))
+			if percent < 0 {
+				percent = 0
+			}
+			if percent > 100 {
+				percent = 100
+			}
+		}
+	}
+
 	return apiIndexJob{
 		ID:         j.id,
 		Status:     j.status,
+		Percent:    percent,
 		Total:      len(items),
 		Done:       j.done,
 		OK:         j.ok,
 		Failed:     j.failed,
+		Canceled:   j.canceledCount,
 		CreatedAt:  j.createdAt.Unix(),
 		FinishedAt: fin,
 		Items:      items,
@@ -228,12 +272,15 @@ func (m *indexJobManager) create(sessionToken string, userID int64, prefix strin
 	for i, k := range keys {
 		items[i] = apiIndexJobItem{Key: k, Status: "queued"}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	rec = &indexJobRecord{
 		id:           newIndexJobID(),
 		sessionToken: sessionToken,
 		userID:       userID,
 		prefix:       prefix,
 		status:       "running",
+		ctx:          ctx,
+		cancel:       cancel,
 		createdAt:    now,
 		items:        items,
 	}
@@ -279,30 +326,105 @@ func (m *indexJobManager) currentForSession(sessionToken string) (apiIndexJob, b
 	return latest.snapshot(), true
 }
 
-func (m *indexJobManager) markRunning(rec *indexJobRecord, idx int) {
+func (m *indexJobManager) markRunning(rec *indexJobRecord, idx int) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.canceled {
+		return false
+	}
 	rec.items[idx].Status = "running"
-	m.mu.Unlock()
+	rec.items[idx].Percent = 0
+	return true
+}
+
+func (m *indexJobManager) updateItemProgress(rec *indexJobRecord, idx int, done, total int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.canceled || rec.items[idx].Status != "running" {
+		return
+	}
+	rec.items[idx].BytesDone = done
+	rec.items[idx].BytesTotal = total
+	if total > 0 {
+		p := int(math.Round(float64(done) / float64(total) * 100))
+		if p < 0 {
+			p = 0
+		}
+		if p > 99 {
+			p = 99
+		}
+		rec.items[idx].Percent = p
+	}
 }
 
 func (m *indexJobManager) markItemDone(rec *indexJobRecord, idx int, outcome, trackID string, err error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err != nil {
+		if rec.canceled || errors.Is(err, context.Canceled) {
+			if rec.items[idx].Status != "canceled" {
+				rec.items[idx].Status = "canceled"
+				rec.canceledCount++
+			}
+			return
+		}
 		rec.items[idx].Status = "failed"
+		rec.items[idx].Percent = 100
 		rec.items[idx].Error = err.Error()
 		rec.failed++
-	} else {
-		rec.items[idx].Status = "ok"
-		rec.items[idx].Outcome = outcome
-		rec.items[idx].TrackID = trackID
-		rec.ok++
+		rec.done++
+		return
 	}
+	rec.items[idx].Status = "ok"
+	rec.items[idx].Percent = 100
+	rec.items[idx].Outcome = outcome
+	rec.items[idx].TrackID = trackID
+	rec.ok++
 	rec.done++
-	m.mu.Unlock()
 }
 
-func (m *indexJobManager) finish(rec *indexJobRecord) (okCount, failCount int) {
+func (m *indexJobManager) cancelJob(id string) (apiIndexJob, bool) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sweepLocked(m.now())
+	j, ok := m.jobs[id]
+	if !ok {
+		return apiIndexJob{}, false
+	}
+	if j.active() {
+		j.canceled = true
+		if j.cancel != nil {
+			j.cancel()
+		}
+		for i := range j.items {
+			if j.items[i].Status == "queued" || j.items[i].Status == "running" {
+				j.items[i].Status = "canceled"
+				j.canceledCount++
+			}
+		}
+		j.status = "canceled"
+		j.finishedAt = m.now()
+	}
+	return j.snapshot(), true
+}
+
+func (m *indexJobManager) finish(rec *indexJobRecord) (okCount, failCount int, wasCanceled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.canceled {
+		for i := range rec.items {
+			if rec.items[i].Status == "queued" || rec.items[i].Status == "running" {
+				rec.items[i].Status = "canceled"
+				rec.canceledCount++
+			}
+		}
+		rec.status = "canceled"
+		if rec.finishedAt.IsZero() {
+			rec.finishedAt = m.now()
+		}
+		return rec.ok, rec.failed, true
+	}
 	switch {
 	case rec.failed == 0:
 		rec.status = "done"
@@ -312,9 +434,7 @@ func (m *indexJobManager) finish(rec *indexJobRecord) (okCount, failCount int) {
 		rec.status = "failed"
 	}
 	rec.finishedAt = m.now()
-	okCount, failCount = rec.ok, rec.failed
-	m.mu.Unlock()
-	return okCount, failCount
+	return rec.ok, rec.failed, false
 }
 
 func newIndexJobID() string {
@@ -417,20 +537,48 @@ func (s *server) handleAPIStorageJobGet(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, snap)
 }
 
-// runIndexJob menjalankan library.IndexObject berurutan untuk setiap objek
-// dalam job. Kegagalan satu berkas dicatat per item tanpa menghentikan sisanya.
+// handleAPIStorageJobCancel membatalkan job indeks yang sedang berjalan.
+// Berkas yang sudah selesai sebelumnya tetap tersimpan di katalog.
+func (s *server) handleAPIStorageJobCancel(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "job not found"})
+		return
+	}
+	snap, ok := s.jobs.cancelJob(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "job not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+// runIndexJob menjalankan library.IndexObjectProgress berurutan untuk setiap
+// objek dalam job. Kegagalan satu berkas dicatat per item tanpa menghentikan
+// sisanya; pembatalan menghentikan unduhan aktif dan sisa antrean segera.
 func (s *server) runIndexJob(rec *indexJobRecord) {
+	defer rec.cancel()
 	total := len(rec.items)
 	for i := 0; i < total; i++ {
+		if rec.ctx.Err() != nil {
+			break
+		}
 		key := rec.items[i].Key
-		s.jobs.markRunning(rec, i)
+		if !s.jobs.markRunning(rec, i) {
+			break
+		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), indexJobItemTimeout)
-		_, outcome, err := library.IndexObject(ctx, s.db, s.blob, key)
+		ctx, cancel := context.WithTimeout(rec.ctx, indexJobItemTimeout)
+		_, outcome, err := library.IndexObjectProgress(ctx, s.db, s.blob, key, func(done, total int64) {
+			s.jobs.updateItemProgress(rec, i, done, total)
+		})
 		cancel()
 
 		if err != nil {
 			s.jobs.markItemDone(rec, i, "", "", err)
+			if rec.ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 		var trackID string
@@ -440,13 +588,18 @@ func (s *server) runIndexJob(rec *indexJobRecord) {
 		s.jobs.markItemDone(rec, i, outcome.String(), trackID, nil)
 	}
 
-	okCount, failCount := s.jobs.finish(rec)
+	okCount, failCount, wasCanceled := s.jobs.finish(rec)
 	uid := rec.userID
-	if total > 1 {
-		store.LogEventUser(s.db, "object_index_bulk", &uid, nil, nil,
-			fmt.Sprintf("%d objek · %s", okCount, prefixOrRoot(rec.prefix)))
-	} else if okCount == 1 {
-		store.LogEventUser(s.db, "object_index", &uid, nil, nil, rec.items[0].Key)
+	if okCount > 0 {
+		if total > 1 {
+			detail := fmt.Sprintf("%d objek · %s", okCount, prefixOrRoot(rec.prefix))
+			if wasCanceled {
+				detail += " (dibatalkan)"
+			}
+			store.LogEventUser(s.db, "object_index_bulk", &uid, nil, nil, detail)
+		} else {
+			store.LogEventUser(s.db, "object_index", &uid, nil, nil, rec.items[0].Key)
+		}
 	}
 	if failCount > 0 {
 		slog.Warn("console: api indeks job selesai dengan kegagalan",

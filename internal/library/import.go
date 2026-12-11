@@ -262,6 +262,19 @@ func (s *ImportStats) note(msg string) {
 // dashboard R2). Kunci objek yang disimpan = key relatif terhadap R2_PREFIX,
 // sama dengan yang dipakai importer disk.
 func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) (store.Track, store.UpsertOutcome, error) {
+	return IndexObjectProgress(ctx, db, st, key, nil)
+}
+
+// IndexObjectProgress sama seperti IndexObject, dengan callback progres unduh
+// (bytesDone, bytesTotal) yang dipanggil secara berkala selama streaming objek
+// dan berhenti segera bila ctx dibatalkan.
+func IndexObjectProgress(
+	ctx context.Context,
+	db *sql.DB,
+	st storage.Store,
+	key string,
+	onProgress func(done, total int64),
+) (store.Track, store.UpsertOutcome, error) {
 	var zero store.Track
 	key = strings.TrimPrefix(strings.TrimSpace(key), "/")
 	if key == "" {
@@ -273,10 +286,16 @@ func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) 
 	if st == nil {
 		return zero, store.TrackNone, errors.New("library: indeks: storage nil")
 	}
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
+	}
 
 	size, err := st.Head(ctx, key)
 	if err != nil {
 		return zero, store.TrackNone, err
+	}
+	if onProgress != nil {
+		onProgress(0, size)
 	}
 	r, err := st.Open(ctx, key, size)
 	if err != nil {
@@ -293,8 +312,21 @@ func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) 
 	defer tmp.Close()
 
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(h, tmp), r); err != nil {
+	dst := io.MultiWriter(h, tmp)
+	if onProgress != nil {
+		dst = io.MultiWriter(h, tmp, &progressWriter{total: size, onProgress: onProgress})
+	}
+	if _, err := io.Copy(dst, &ctxReader{ctx: ctx, r: r}); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return zero, store.TrackNone, err
+		}
 		return zero, store.TrackNone, fmt.Errorf("unduh objek %s: %w", key, err)
+	}
+	if onProgress != nil {
+		onProgress(size, size)
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return zero, store.TrackNone, err
@@ -310,6 +342,39 @@ func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) 
 		return zero, out, err
 	}
 	return track, out, nil
+}
+
+// ctxReader memeriksa pembatalan konteks sebelum tiap Read agar io.Copy
+// langsung berhenti saat job dibatalkan pengguna.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// progressWriter melaporkan jumlah byte yang sudah diunduh dengan jeda
+// minimum 64 KiB supaya callback tidak membanjiri lock.
+type progressWriter struct {
+	written      int64
+	lastReported int64
+	total        int64
+	onProgress   func(done, total int64)
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n := len(b)
+	p.written += int64(n)
+	if p.written-p.lastReported >= 64<<10 || (p.total > 0 && p.written >= p.total) {
+		p.lastReported = p.written
+		p.onProgress(p.written, p.total)
+	}
+	return n, nil
 }
 
 // readOne membaca tag + hash satu berkas dan menyusun baris track. Ukuran dan

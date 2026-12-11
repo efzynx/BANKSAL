@@ -236,7 +236,10 @@ export interface ApiStorageResponse {
 
 export interface ApiIndexJobItem {
   key: string;
-  status: 'queued' | 'running' | 'ok' | 'failed';
+  status: 'queued' | 'running' | 'ok' | 'failed' | 'canceled';
+  percent?: number;
+  bytes_done?: number;
+  bytes_total?: number;
   outcome?: string;
   track_id?: string;
   error?: string;
@@ -244,11 +247,13 @@ export interface ApiIndexJobItem {
 
 export interface ApiIndexJob {
   id: string;
-  status: 'running' | 'done' | 'partial' | 'failed';
+  status: 'running' | 'done' | 'partial' | 'failed' | 'canceled';
+  percent?: number;
   total: number;
   done: number;
   ok: number;
   failed: number;
+  canceled?: number;
   created_at: number;
   finished_at?: number;
   items: ApiIndexJobItem[];
@@ -463,4 +468,7 @@ export const api = {
 
   getStorageJob: (id: string) =>
     request<ApiIndexJob>('GET', `/api/v1/storage/jobs/${encodeURIComponent(id)}`),
+
+  cancelStorageJob: (id: string) =>
+    request<ApiIndexJob>('POST', `/api/v1/storage/jobs/${encodeURIComponent(id)}/cancel`),
 };
