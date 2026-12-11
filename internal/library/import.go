@@ -303,18 +303,32 @@ func IndexObjectProgress(
 		return zero, store.TrackNone, err
 	}
 
-	size, err := st.Head(ctx, key)
-	if err != nil {
-		return zero, store.TrackNone, err
+	var (
+		r    io.ReadCloser
+		size int64
+		err  error
+	)
+	if streamer, ok := st.(storage.Streamer); ok {
+		// Jalur utama R2: 1 buah HTTP GET streaming (1 operasi Class B) tanpa
+		// HEAD terpisah maupun ratusan GET Range 32 KiB.
+		r, size, err = streamer.Stream(ctx, key)
+		if err != nil {
+			return zero, store.TrackNone, err
+		}
+	} else {
+		size, err = st.Head(ctx, key)
+		if err != nil {
+			return zero, store.TrackNone, err
+		}
+		r, err = st.Open(ctx, key, size)
+		if err != nil {
+			return zero, store.TrackNone, err
+		}
 	}
+	defer r.Close()
 	if onProgress != nil {
 		onProgress(0, size)
 	}
-	r, err := st.Open(ctx, key, size)
-	if err != nil {
-		return zero, store.TrackNone, err
-	}
-	defer r.Close()
 
 	tmp, err := os.CreateTemp("", "banksal-indeks-*")
 	if err != nil {
@@ -329,11 +343,15 @@ func IndexObjectProgress(
 	if onProgress != nil {
 		dst = io.MultiWriter(h, tmp, &progressWriter{total: size, onProgress: onProgress})
 	}
-	if _, err := io.Copy(dst, &ctxReader{ctx: ctx, r: r}); err != nil {
+	written, err := io.Copy(dst, &ctxReader{ctx: ctx, r: r})
+	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return zero, store.TrackNone, err
 		}
 		return zero, store.TrackNone, fmt.Errorf("unduh objek %s: %w", key, err)
+	}
+	if size <= 0 {
+		size = written
 	}
 	if onProgress != nil {
 		onProgress(size, size)

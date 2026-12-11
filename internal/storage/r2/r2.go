@@ -261,6 +261,25 @@ func (c *Client) Open(ctx context.Context, key string, size int64) (io.ReadSeekC
 	return &objectReader{ctx: ctx, c: c, key: key, size: size}, nil
 }
 
+// Stream membuka satu koneksi GET penuh ke R2 (1 operasi Class B, tanpa HEAD
+// terpisah dan tanpa ratusan Range 32 KiB). Pemanggil wajib menutup reader.
+func (c *Client) Stream(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	resp, err := c.do(ctx, http.MethodGet, key, nil, 0, "", emptySHA256)
+	if err != nil {
+		return nil, 0, err
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return resp.Body, resp.ContentLength, nil
+	case http.StatusNotFound:
+		drainClose(resp)
+		return nil, 0, storage.ErrNotExist
+	default:
+		defer drainClose(resp)
+		return nil, 0, statusError("GET", key, resp)
+	}
+}
+
 // objectRoot adalah path bucket tanpa objek, dipakai operasi tingkat bucket
 // seperti ListObjectsV2. Tanpa garis miring akhir: itu bentuk yang
 // ditandatangani S3.
