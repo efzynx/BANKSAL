@@ -846,6 +846,15 @@ func (f *apiFakeBucket) Put(_ context.Context, key string, r io.Reader, _ int64,
 	f.mu.Unlock()
 	return nil
 }
+func (f *apiFakeBucket) Delete(_ context.Context, key string) error {
+	if !f.writable {
+		return storage.ErrReadOnly
+	}
+	f.mu.Lock()
+	delete(f.objects, key)
+	f.mu.Unlock()
+	return nil
+}
 func (f *apiFakeBucket) List(context.Context, string, string, string, int) (storage.ListPage, error) {
 	return f.page, nil
 }
@@ -1697,5 +1706,107 @@ func TestAPIStorageChunkedUploadAndAutoOrganize(t *testing.T) {
 	resp, _ = owner.do(http.MethodDelete, "/api/v1/storage/uploads/"+cancelInit.UploadID, nil, owner.csrfHeader())
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE upload = %d, mau 204", resp.StatusCode)
+	}
+}
+
+// TestAPIStorageDeleteSingleAndBulk menguji penghapusan objek satuan & massal:
+// - wajib owner + CSRF, menolak key dengan '..'
+// - menghapus byte di R2 dan baris di SQLite
+// - hanya memangkas sampul ketika tidak lagi dipakai track mana pun.
+func TestAPIStorageDeleteSingleAndBulk(t *testing.T) {
+	f1 := makeRichFLAC(t, "bye", "Ariana Grande", "eternal sunshine", "USUM72401001", "audio-satu")
+	f2 := makeRichFLAC(t, "dandelion", "Ariana Grande", "eternal sunshine", "USUM72401002", "audio-dua")
+	const (
+		k1 = "Ariana Grande/eternal sunshine/bye.flac"
+		k2 = "Ariana Grande/eternal sunshine/dandelion.flac"
+	)
+	bucket := &apiFakeBucket{
+		writable: true,
+		objects: map[string][]byte{
+			k1: f1,
+			k2: f2,
+		},
+	}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+
+	// Indeks kedua berkas (keduanya berbagi 1 sampul yang sama).
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{k1, k2},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("index start = %d %s", resp.StatusCode, body)
+	}
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &started)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jb := owner.do(http.MethodGet, "/api/v1/storage/jobs/"+started.JobID, nil, nil)
+		if strings.Contains(jb, `"status":"done"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Tanpa CSRF → 403.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/storage/delete", map[string]any{"keys": []string{k1}}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("delete tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+	// Key memuat '..' → 400.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/storage/delete", map[string]any{"keys": []string{"../rahasia.flac"}}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("delete key traversal = %d, mau 400", resp.StatusCode)
+	}
+
+	// Hapus track pertama: R2 & SQLite terhapus, tapi sampul MASIH dipakai track kedua.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/delete", map[string]any{"keys": []string{k1}}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete #1 = %d %s", resp.StatusCode, body)
+	}
+	var del1 struct {
+		Deleted      []string `json:"deleted"`
+		DeletedCount int      `json:"deleted_count"`
+		FailedCount  int      `json:"failed_count"`
+		PrunedCovers int64    `json:"pruned_covers"`
+	}
+	_ = json.Unmarshal([]byte(body), &del1)
+	if del1.DeletedCount != 1 || del1.FailedCount != 0 || del1.PrunedCovers != 0 {
+		t.Fatalf("delete #1 = %+v, mau deleted=1 failed=0 pruned_covers=0", del1)
+	}
+	if _, stillInR2 := bucket.objects[k1]; stillInR2 {
+		t.Fatalf("objek %q masih ada di R2 setelah dihapus", k1)
+	}
+	if hits, _ := store.SearchTracks(h.db, "ariana", 10); len(hits) != 1 || hits[0].Path != k2 {
+		t.Fatalf("katalog setelah hapus #1 = %+v, mau tinggal %q", hits, k2)
+	}
+
+	// Hapus track kedua: R2 & SQLite kosong dan sampul yatim ikut dipangkas (pruned_covers=1).
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/delete", map[string]any{"keys": []string{k2}}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete #2 = %d %s", resp.StatusCode, body)
+	}
+	var del2 struct {
+		DeletedCount int   `json:"deleted_count"`
+		PrunedCovers int64 `json:"pruned_covers"`
+	}
+	_ = json.Unmarshal([]byte(body), &del2)
+	if del2.DeletedCount != 1 || del2.PrunedCovers != 1 {
+		t.Fatalf("delete #2 = %+v, mau deleted=1 pruned_covers=1", del2)
+	}
+	if len(bucket.objects) != 0 {
+		t.Fatalf("masih ada sisa objek di R2: %d", len(bucket.objects))
+	}
+	if hits, _ := store.SearchTracks(h.db, "ariana", 10); len(hits) != 0 {
+		t.Fatalf("katalog seharusnya kosong, dapat %d", len(hits))
 	}
 }

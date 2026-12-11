@@ -6,6 +6,8 @@
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import { showToast } from '../lib/toast.svelte';
   import {
     api,
     apiAssetUrl,
@@ -46,6 +48,8 @@
   let autoOrganize = $state(true);
   let dragOver = $state(false);
   let fileInputEl = $state<HTMLInputElement | null>(null);
+  let deleteTargets = $state<ApiStorageObject[] | null>(null);
+  let deleting = $state(false);
 
   let filteredObjects = $derived.by(() => {
     const list = data?.objects ?? [];
@@ -155,6 +159,81 @@
       if (!selected.includes(key)) selected = [...selected, key];
     } else {
       selected = selected.filter((k) => k !== key);
+    }
+  }
+
+  function openDeleteSingle(obj: ApiStorageObject) {
+    deleteTargets = [obj];
+  }
+
+  function openDeleteSelected() {
+    if (selected.length === 0) return;
+    const byKey = new Map((data?.objects ?? []).map((o) => [o.key, o]));
+    const targets = selected
+      .map((k) => byKey.get(k))
+      .filter((o): o is ApiStorageObject => Boolean(o));
+    if (targets.length > 0) {
+      deleteTargets = targets;
+    }
+  }
+
+  function deleteDialogDetails(targets: ApiStorageObject[]): Array<{ label: string; value: string }> {
+    if (targets.length === 1) {
+      const o = targets[0];
+      const rows: Array<{ label: string; value: string }> = [
+        { label: 'Berkas', value: o.title || o.name },
+      ];
+      if (o.artist || o.album) {
+        rows.push({
+          label: 'Artis & Album',
+          value: [o.artist, o.album].filter(Boolean).join(' · '),
+        });
+      }
+      rows.push({ label: 'Ukuran', value: o.size });
+      return rows;
+    }
+    const preview = targets
+      .slice(0, 3)
+      .map((o) => o.title || o.name)
+      .join(', ');
+    const more = targets.length > 3 ? ` (+${targets.length - 3} lainnya)` : '';
+    return [
+      { label: 'Jumlah berkas', value: `${targets.length} berkas` },
+      { label: 'Daftar', value: `${preview}${more}` },
+    ];
+  }
+
+  async function confirmDelete() {
+    if (!deleteTargets || deleteTargets.length === 0 || deleting) return;
+    deleting = true;
+    errorMsg = '';
+    try {
+      const res = await api.deleteStorageObjects({
+        keys: deleteTargets.map((o) => o.key),
+        delete_file: true,
+      });
+      const removed = new Set(res.deleted);
+      selected = selected.filter((k) => !removed.has(k));
+      deleteTargets = null;
+
+      if (res.failed_count === 0) {
+        showToast(
+          res.deleted_count === 1
+            ? 'Berkas dihapus dari R2 dan katalog.'
+            : `${res.deleted_count} berkas dihapus dari R2 dan katalog.`,
+          'success',
+        );
+      } else if (res.deleted_count > 0) {
+        showToast(`${res.deleted_count} berkas dihapus, ${res.failed_count} gagal.`, 'warning');
+      } else {
+        errorMsg = res.failed[0]?.error || 'Gagal menghapus berkas dari R2.';
+      }
+      await load(prefix, statusFilter, afterToken, { preserveSelection: true });
+    } catch (err) {
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus berkas.';
+      deleteTargets = null;
+    } finally {
+      deleting = false;
     }
   }
 
@@ -749,6 +828,16 @@
                         <Icon name="download" size={16} />
                       </a>
                     {/if}
+                    <button
+                      type="button"
+                      class="icon-btn icon-btn--ghost icon-btn--danger-hover"
+                      disabled={jobRunning || deleting}
+                      title={`Hapus ${o.name}`}
+                      aria-label={`Hapus ${o.name}`}
+                      onclick={() => openDeleteSingle(o)}
+                    >
+                      <Icon name="delete" size={16} />
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -842,6 +931,16 @@
                       <Icon name="download" size={16} />
                     </a>
                   {/if}
+                  <button
+                    type="button"
+                    class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                    disabled={jobRunning || deleting}
+                    title={`Hapus ${o.name}`}
+                    aria-label={`Hapus ${o.name}`}
+                    onclick={() => openDeleteSingle(o)}
+                  >
+                    <Icon name="delete" size={16} />
+                  </button>
                 </span>
               </div>
             </li>
@@ -866,6 +965,15 @@
           >
             Indeks semua yang belum ({data.count_belum})
           </button>
+          <button
+            type="button"
+            class="btn btn--destructive btn--sm"
+            disabled={selected.length === 0 || jobRunning || deleting}
+            onclick={openDeleteSelected}
+          >
+            <Icon name="delete" size={15} />
+            <span>Hapus terpilih ({selected.length})</span>
+          </button>
           {#if data.next}
             <button
               type="button"
@@ -887,4 +995,20 @@
       {/if}
     </section>
   {/if}
+
+  <ConfirmDialog
+    open={Boolean(deleteTargets && deleteTargets.length > 0)}
+    title={deleteTargets && deleteTargets.length > 1
+      ? `Hapus ${deleteTargets.length} berkas permanen?`
+      : 'Hapus berkas permanen?'}
+    message="Berkas akan dihapus dari bucket R2 beserta entri katalog SQLite (sampul yang tidak lagi terpakai ikut dibersihkan). Tindakan ini tidak dapat dibatalkan."
+    details={deleteTargets ? deleteDialogDetails(deleteTargets) : []}
+    confirmLabel="Hapus permanen"
+    destructive
+    busy={deleting}
+    onConfirm={confirmDelete}
+    onCancel={() => {
+      if (!deleting) deleteTargets = null;
+    }}
+  />
 </AppShell>

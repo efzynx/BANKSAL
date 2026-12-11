@@ -676,6 +676,10 @@ func eventLabel(kind string) (label, tone string) {
 		return "Indeks massal", "success"
 	case "object_upload":
 		return "Audio diunggah", "success"
+	case "object_delete":
+		return "Objek dihapus", "error"
+	case "object_delete_bulk":
+		return "Hapus massal", "error"
 	default:
 		return kind, "neutral"
 	}

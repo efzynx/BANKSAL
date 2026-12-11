@@ -724,6 +724,12 @@ button.pill:hover {
   background: var(--error-c);
   color: var(--error);
 }
+.icon-btn--danger-hover:hover,
+.icon-btn--danger-hover:focus-visible {
+  background: var(--error-c);
+  color: var(--error);
+  filter: none;
+}
 .icon-btn--sm {
   width: 28px;
   height: 28px;
