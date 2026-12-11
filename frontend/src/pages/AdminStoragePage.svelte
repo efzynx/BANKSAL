@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
@@ -51,7 +52,12 @@
     return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
   }
 
-  async function load(nextPrefix = prefix, nextStatus = statusFilter, nextAfter = afterToken) {
+  async function load(
+    nextPrefix = prefix,
+    nextStatus = statusFilter,
+    nextAfter = afterToken,
+    opts?: { preserveSelection?: boolean },
+  ) {
     loading = true;
     errorMsg = '';
     try {
@@ -64,7 +70,12 @@
       prefix = res.prefix;
       statusFilter = res.status;
       afterToken = nextAfter;
-      selected = [];
+      if (opts?.preserveSelection) {
+        const visible = new Set(res.objects.map((o) => o.key));
+        selected = selected.filter((k) => visible.has(k));
+      } else {
+        selected = [];
+      }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat isi storage.';
     } finally {
@@ -72,11 +83,13 @@
     }
   }
 
-  $effect(() => {
+  // Gunakan onMount (bukan $effect) agar pembaruan polling storageJob.active
+  // tiap 500 ms tidak memicu load('', '', '') ulang dan mereset filter/centang.
+  onMount(() => {
     void load('', '', '');
     void resumeStorageJob();
     return onStorageJobFinished(() => {
-      void load(prefix, statusFilter, afterToken);
+      void load(prefix, statusFilter, afterToken, { preserveSelection: true });
     });
   });
 

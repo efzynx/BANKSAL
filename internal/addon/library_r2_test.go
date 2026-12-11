@@ -108,3 +108,37 @@ func TestMediaUnknownTrackIs404BeforePresign(t *testing.T) {
 		t.Fatalf("status = %d, mau 404", rec.Code)
 	}
 }
+
+// TestStreamLocalPresignedRecordsR2BytesAndTracks memastikan mode R2 mencatat
+// ukuran berkas ke budget byte saat track baru dibooking, dan tidak menggandakan
+// pada replay track yang sama di hari yang sama.
+func TestStreamLocalPresignedRecordsR2BytesAndTracks(t *testing.T) {
+	env, track := newLocalEnv(t)
+	if track.SizeBytes <= 0 {
+		t.Fatalf("fixture SizeBytes = %d, mau > 0", track.SizeBytes)
+	}
+	rs := &remoteStore{url: "https://bucket.example/track.flac?X-Amz-Signature=ok"}
+	env.srv.lib = library.New(env.db, rs)
+
+	rec1 := env.do(t, http.MethodGet, env.streamURL(track.ID))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("stream #1 = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	snap1 := env.srv.limits.Snapshot()
+	if snap1.TotalTracks != 1 {
+		t.Fatalf("TotalTracks = %d, mau 1", snap1.TotalTracks)
+	}
+	if snap1.GlobalBytes != track.SizeBytes {
+		t.Fatalf("GlobalBytes = %d, mau %d (SizeBytes track)", snap1.GlobalBytes, track.SizeBytes)
+	}
+
+	// Replay track yang sama hari ini tidak boleh menggandakan track maupun byte.
+	rec2 := env.do(t, http.MethodGet, env.streamURL(track.ID))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("stream #2 = %d", rec2.Code)
+	}
+	snap2 := env.srv.limits.Snapshot()
+	if snap2.TotalTracks != 1 || snap2.GlobalBytes != track.SizeBytes {
+		t.Fatalf("replay menggandakan: tracks=%d bytes=%d, mau (1, %d)", snap2.TotalTracks, snap2.GlobalBytes, track.SizeBytes)
+	}
+}

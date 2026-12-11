@@ -324,5 +324,26 @@ func (s *server) freshenBudget(day string, dst *int64) {
 	}
 }
 
+// freshenStats menyegarkan budget, jumlah track, dan jumlah IP unik hari ini
+// dari snapshot memori limits agar dashboard tidak tertinggal menunggu flusher 5 dtk.
+func (s *server) freshenStats(day string, budget, tracks, uniqueIPs *int64) {
+	if s.lim == nil {
+		return
+	}
+	snap := s.lim.Snapshot()
+	if snap.Day != day {
+		return
+	}
+	if budget != nil && snap.GlobalBytes > *budget {
+		*budget = snap.GlobalBytes
+	}
+	if tracks != nil && snap.TotalTracks > *tracks {
+		*tracks = snap.TotalTracks
+	}
+	if uniqueIPs != nil && int64(snap.PerIPCount) > *uniqueIPs {
+		*uniqueIPs = int64(snap.PerIPCount)
+	}
+}
+
 // itoa64 memformat id akun untuk kunci rate limit.
 func itoa64(n int64) string { return strconv.FormatInt(n, 10) }

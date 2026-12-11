@@ -109,7 +109,8 @@ type Snapshot struct {
 	GlobalBytes  int64  // byte terpakai hari ini (budget)
 	BudgetBytes  int64  // cap budget dalam byte
 	PerIPCount   int    // jumlah ip_hash yang punya counter hari ini
-	CachedTracks int    // jumlah entri (ip, track) yang dibooking hari ini
+	CachedTracks int    // jumlah entri (ip, track) yang dibooking sejak boot
+	TotalTracks  int64  // total track hari ini (seed DB + booking baru di memori)
 }
 
 // Limits adalah satu objek per proses, dipakai listener addon dan konsol.
@@ -252,17 +253,21 @@ func (l *Limits) Verdict(ipHash string, k *store.Key, trackID string) (reason st
 // Book mencatat satu track distinct untuk key dan IP. Panggil hanya saat
 // /stream akan menjawab 200 (§7.1): track yang 404 tidak pernah dibooking.
 //
+// Mengembalikan true bila track baru saja dibooking untuk IP tersebut hari ini
+// (false bila replay, kuota habis, atau key unlimited).
+//
 // Admission diputuskan di sini, di bawah lock shard IP, sehingga dua request
 // bersamaan tidak bisa melampaui kuota_per_ip. Replay/seek/reconnect untuk
 // track yang sudah ada tidak menambah apa pun.
-func (l *Limits) Book(ipHash string, k *store.Key, trackID string) {
+func (l *Limits) Book(ipHash string, k *store.Key, trackID string) bool {
 	if l == nil || k == nil || k.Unlimited || trackID == "" {
-		return
+		return false
 	}
 	ds := l.stateNow()
 	st := l.settingsNow()
 
 	admitted := false
+	newlyBooked := false
 	l.withIP(ds, ipHash, func(ip *ipState) {
 		if _, known := ip.tracks[trackID]; known {
 			admitted = true
@@ -273,9 +278,10 @@ func (l *Limits) Book(ipHash string, k *store.Key, trackID string) {
 		}
 		ip.tracks[trackID] = struct{}{}
 		admitted = true
+		newlyBooked = true
 	})
 	if !admitted {
-		return
+		return false
 	}
 
 	l.withKey(ds, k.ID, func(ks *keyState) {
@@ -288,6 +294,7 @@ func (l *Limits) Book(ipHash string, k *store.Key, trackID string) {
 		}
 		ks.tracks[trackID] = struct{}{}
 	})
+	return newlyBooked
 }
 
 // AddBytes menambah byte yang benar-benar ditulis ke klien (§7.2). Key
@@ -382,6 +389,7 @@ func (l *Limits) Snapshot() Snapshot {
 		snap.PerIPCount += len(sh.states)
 		for _, ip := range sh.states {
 			snap.CachedTracks += len(ip.tracks)
+			snap.TotalTracks += ip.seededTracks + int64(len(ip.tracks))
 		}
 		sh.mu.Unlock()
 	}

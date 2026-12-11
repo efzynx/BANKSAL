@@ -210,6 +210,7 @@ func (s *Server) handleStreamLocal(w http.ResponseWriter, r *http.Request, key *
 	}
 
 	url := ""
+	usedPresign := false
 	if presigned, ok, perr := s.lib.Presign(r.Context(), t.Path, s.presignTTL()); perr != nil {
 		// Storage jarak jauh gagal menandatangani: jangan menutupinya dengan
 		// fallback diam-diam ke disk, karena berkasnya mungkin tidak ada di sana.
@@ -218,6 +219,7 @@ func (s *Server) handleStreamLocal(w http.ResponseWriter, r *http.Request, key *
 		return
 	} else if ok {
 		url = presigned
+		usedPresign = true
 	}
 	if url == "" {
 		path := mediaPath(raw, id)
@@ -241,8 +243,13 @@ func (s *Server) handleStreamLocal(w http.ResponseWriter, r *http.Request, key *
 		Channels:   t.Channels,
 	}
 
-	// Booking hanya saat akan menjawab 200 (§7.1).
-	s.limits.Book(ipHash, key, id)
+	// Booking hanya saat akan menjawab 200 (§7.1). Pada mode R2 (presigned URL),
+	// byte audio diambil klien langsung dari R2 tanpa lewat /media, sehingga
+	// ukuran berkas dicatat di sini saat track baru dibooking agar budget harian
+	// dan kuota byte per key tetap akurat.
+	if booked := s.limits.Book(ipHash, key, id); usedPresign && booked && t.SizeBytes > 0 {
+		s.limits.AddBytes(ipHash, key, t.SizeBytes)
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 
