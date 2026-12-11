@@ -392,7 +392,7 @@
   {#if loading}
     <div class="loading-shell">Memuat informasi Vault...</div>
   {:else if tab === 'vault'}
-    <section class="card" style="margin-bottom:20px;">
+    <section class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
         <div>
           <span class="t-label-sm muted">Kuota Vault Server</span>
@@ -411,7 +411,7 @@
       </div>
     </section>
 
-    <section class="card" style="margin-bottom:20px;">
+    <section class="card">
       <label
         class="vault-dropzone"
         class:vault-dropzone--drag={dragOver}
@@ -495,7 +495,7 @@
       />
     {/if}
 
-    <div class="portal-split" style="margin-top:16px;">
+    <div class="portal-split">
       <section class="card">
         <div class="card__head">
           <div class="card__text">
@@ -580,7 +580,7 @@
             <p class="t-body-md muted">Gunakan token R2 dengan hak baca/tulis pada satu bucket khusus.</p>
           </div>
         </div>
-        <form onsubmit={handleSaveBYO} class="stack">
+        <form onsubmit={handleSaveBYO} class="stack gap-16">
           <label class="field">
             <span class="field__label">Label</span>
             <input type="text" class="input" placeholder="Mis. R2 Lossless Pribadi" bind:value={byoLabel} disabled={!byoActive} />
@@ -607,9 +607,11 @@
             <span class="field__label">Secret Access Key</span>
             <input type="password" class="input" bind:value={byoSecretKey} required disabled={!byoActive} />
           </label>
-          <button type="submit" class="btn btn--primary" disabled={!byoActive || byoSaving}>
-            {byoSaving ? 'Menyimpan terenkripsi...' : 'Simpan Koneksi BYO R2'}
-          </button>
+          <div class="form-actions">
+            <button type="submit" class="btn btn--primary" disabled={!byoActive || byoSaving}>
+              {byoSaving ? 'Menyimpan terenkripsi...' : 'Simpan Koneksi BYO R2'}
+            </button>
+          </div>
         </form>
       </section>
     </div>
@@ -626,7 +628,7 @@
           </div>
         </div>
 
-        <div class="stack">
+        <div class="stack gap-16">
           <div>
             <span class="t-label-sm muted">URL Server OpenSubsonic</span>
             <div class="credential-box" style="margin-top:4px;">
@@ -657,7 +659,7 @@
             </div>
           {/if}
 
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div class="form-actions">
             <button type="button" class="btn btn--primary" disabled={subBusy} onclick={() => void handleGenerateSubsonic()}>
               <Icon name="key" size={15} />
               <span>{subsonic?.configured ? 'Putar Ulang App Password' : 'Buat App Password'}</span>
@@ -671,7 +673,7 @@
         </div>
       </section>
 
-      <div class="stack">
+      <div class="stack gap-24">
         <section class="card">
           <div class="card__head">
             <div class="card__text">
@@ -714,7 +716,7 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Token API Native (`bks_pat_*`)</h2>
+              <h2 class="t-title-lg">Token API Native (<code>bks_pat_*</code>)</h2>
               <p class="t-body-md muted">
                 Dipakai oleh aplikasi native <code>banksal-player</code> dan autentikasi <code>apiKey</code> OpenSubsonic.
               </p>

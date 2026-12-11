@@ -344,11 +344,17 @@ table {
 .gap-6 {
   gap: 6px;
 }
+.gap-8 {
+  gap: 8px;
+}
 .gap-12 {
   gap: 12px;
 }
 .gap-16 {
   gap: 16px;
+}
+.gap-24 {
+  gap: 24px;
 }
 .spread {
   display: flex;
@@ -553,7 +559,7 @@ table {
   height: 36px;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-primary);
   box-shadow: var(--shadow-accent);
 }
 .brand__name {
@@ -568,9 +574,9 @@ table {
   display: flex;
   align-items: center;
   padding: 4px;
-  border: 1px solid #2c2e38cc;
+  border: 1px solid var(--border-solid);
   border-radius: var(--radius-pill);
-  background: #12141ccc;
+  background: var(--inset-80);
 }
 .nav__item {
   display: flex;
@@ -606,9 +612,9 @@ table {
   align-items: center;
   gap: 4px;
   padding: 6px 12px;
-  border: 1px solid #2c2e38cc;
+  border: 1px solid var(--border-solid);
   border-radius: var(--radius-pill);
-  background: #12141ccc;
+  background: var(--inset-80);
   color: var(--soft);
   font-size: 12px;
   line-height: 16px;
@@ -645,9 +651,9 @@ button.pill:hover {
   display: flex;
   align-items: center;
   padding: 4px;
-  border: 1px solid #2c2e38cc;
+  border: 1px solid var(--border-solid);
   border-radius: var(--radius-pill);
-  background: #12141ccc;
+  background: var(--inset-80);
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
@@ -712,7 +718,8 @@ button.pill:hover {
   border-color: var(--border-solid);
   color: var(--ink);
 }
-.btn--destructive {
+.btn--destructive,
+.btn--danger {
   background: var(--error-c);
   border-color: var(--error-30);
   color: var(--on-error);
@@ -814,6 +821,9 @@ button.pill:hover {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.field__row--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 
 .input,
 .select {
@@ -835,7 +845,7 @@ button.pill:hover {
 }
 .input:hover,
 .select:hover {
-  border-color: #3a3d4a;
+  border-color: var(--outline);
 }
 .input:focus-visible,
 .select:focus-visible {
@@ -938,7 +948,7 @@ button.pill:hover {
 }
 .number-box[data-locked="true"] {
   background: var(--lowest-80);
-  border-color: #2c2e3899;
+  border-color: var(--border-soft);
 }
 .number-box[data-locked="true"] input,
 .number-box[data-locked="true"] .number-box__unit {
@@ -952,7 +962,7 @@ button.pill:hover {
   gap: 8px;
   min-height: 44px;
   padding: 10px 12px;
-  border: 1px solid #2c2e3899;
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
   background: var(--lowest-80);
   color: var(--soft);
@@ -1005,9 +1015,9 @@ button.pill:hover {
   display: inline-flex;
   gap: 2px;
   padding: 3px;
-  border: 1px solid #2c2e38cc;
+  border: 1px solid var(--border-solid);
   border-radius: var(--radius-pill);
-  background: #12141ccc;
+  background: var(--inset-80);
 }
 .segmented__item {
   display: inline-flex;
@@ -1146,7 +1156,7 @@ button.pill:hover {
   padding: 16px;
   border: 1px solid var(--border-solid);
   border-radius: var(--radius-panel);
-  background: #12141ccc;
+  background: var(--inset-80);
 }
 .panel--inset {
   background: var(--lowest-80);
@@ -1154,7 +1164,7 @@ button.pill:hover {
 .panel--result {
   gap: 10px;
   background: var(--lowest-75);
-  border-color: #2c2e38cc;
+  border-color: var(--border-solid);
 }
 .panel--danger {
   border-color: var(--error-40);
@@ -1240,7 +1250,7 @@ button.pill:hover {
   justify-content: space-between;
   gap: 8px;
   padding: 10px 16px;
-  border: 1px solid #2c2e38cc;
+  border: 1px solid var(--border-solid);
   border-radius: var(--radius-control);
   background: var(--low);
 }
@@ -1515,7 +1525,7 @@ button.pill:hover {
   vertical-align: middle;
 }
 .keys-table tbody tr + tr td {
-  border-top: 1px solid #ffffff0d;
+  border-top: 1px solid var(--border);
 }
 .keys-table th:last-child,
 .keys-table td:last-child {
@@ -1541,7 +1551,7 @@ button.pill:hover {
   gap: 4px;
 }
 .keys-table tbody tr:hover {
-  background: #ffffff05;
+  background: var(--glass);
 }
 
 .pager {
@@ -1745,11 +1755,11 @@ dialog.modal {
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   padding: 32px;
-  border: 1.5px solid var(--border);
+  border: 1.5px solid var(--border-solid);
   border-radius: var(--radius-card);
-  background: #0c0d12f7;
+  background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 30px 80px #000000cc, var(--shadow-inset);
+  box-shadow: var(--shadow-card), var(--shadow-inset);
   overflow: auto;
 }
 dialog.modal::backdrop {
@@ -1826,7 +1836,7 @@ dialog.modal[open] {
   padding: 10px 14px;
   border: 1px solid var(--border-solid);
   border-radius: var(--radius-control);
-  background: #12141ccc;
+  background: var(--inset-80);
 }
 .toggle-row[data-on="true"] {
   background: var(--accent-15);
@@ -1885,7 +1895,7 @@ dialog.modal[open] {
   align-items: center;
   gap: 10px;
   padding: 40px;
-  border: 1px solid #2c2e3880;
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-panel);
   background: var(--lowest-60);
   text-align: center;
@@ -2116,7 +2126,7 @@ dialog.modal[open] {
   padding: 10px 16px;
   border-radius: var(--radius-pill);
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
   font-size: 14px;
   font-weight: 600;
   transform: translateY(-200%);
@@ -2399,7 +2409,8 @@ summary:focus-visible {
   .nav__item {
     padding: 8px 12px;
   }
-  .field__row {
+  .field__row,
+  .field__row--3 {
     grid-template-columns: minmax(0, 1fr);
   }
   .chart {
@@ -2861,7 +2872,7 @@ dialog::backdrop {
   min-width: 240px;
   border: 1px solid var(--border-solid);
   border-radius: var(--radius-control);
-  background: #12141ccc;
+  background: var(--inset-80);
   color: var(--soft);
 }
 
@@ -2953,7 +2964,7 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 16px;
   padding: 10px 0;
-  border-top: 1px solid #ffffff0d;
+  border-top: 1px solid var(--border);
 }
 .event-row:first-child {
   border-top: 0;

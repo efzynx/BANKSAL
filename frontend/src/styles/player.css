@@ -140,7 +140,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding-bottom: 112px;
+  padding-bottom: 128px;
 }
 
 .spatial-topbar {
@@ -176,6 +176,16 @@
   max-width: calc(var(--content) + 2 * var(--gutter));
   margin: 0 auto;
   padding: 8px var(--gutter) 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.portal-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: var(--gutter);
+  align-items: start;
 }
 
 /* ---- Scope Tabs & Filter Chips ------------------------------------------- */
@@ -185,7 +195,6 @@
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-  margin-bottom: 22px;
 }
 
 .tactile-segment {
@@ -273,10 +282,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  margin: 22px 0 14px;
-}
-.section-head:first-child {
-  margin-top: 0;
+  margin: 0;
 }
 
 .album-grid {
@@ -520,13 +526,15 @@
 
 /* ---- Tactile Now Playing Deck (Hardware DAP Inspired) -------------------- */
 .dap-stage {
-  display: grid;
-  grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
-  gap: 28px;
-  align-items: start;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  padding-top: 8px;
 }
 
 .dap-chassis {
+  width: 100%;
+  max-width: 460px;
   border-radius: 34px;
   padding: 28px 26px 26px;
   background: var(--surface);
@@ -750,9 +758,50 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-top: 6px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
+}
+
+.dap-utility-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dap-utility-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: var(--base);
+  color: var(--soft);
+  border: 1px solid var(--border);
+  box-shadow: var(--tactile-extrude);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 140ms var(--ease), color 140ms var(--ease), box-shadow 140ms var(--ease), border-color 140ms var(--ease);
+}
+.dap-utility-btn:hover {
+  color: var(--ink);
+  background: var(--high);
+}
+.dap-utility-btn--active {
+  color: var(--accent);
+  border-color: var(--accent-45);
+  box-shadow: var(--tactile-recess);
+}
+
+.dap-utility-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 130px;
+  flex: 0 1 150px;
 }
 
 /* ---- Persistent Floating Capsule Player ---------------------------------- */
@@ -1010,6 +1059,12 @@ dialog.queue-drawer::backdrop {
   display: none;
 }
 
+@media (max-width: 1023px) {
+  .portal-split {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 899px) {
   .spatial-app {
     grid-template-columns: 1fr;
@@ -1021,10 +1076,7 @@ dialog.queue-drawer::backdrop {
     display: inline-flex;
   }
   .spatial-main {
-    padding-bottom: 162px;
-  }
-  .dap-stage {
-    grid-template-columns: 1fr;
+    padding-bottom: 184px;
   }
   .capsule-bar {
     left: 50%;
@@ -1082,6 +1134,20 @@ dialog.queue-drawer::backdrop {
   }
   .keycap-btn:active {
     transform: translateY(1px);
+  }
+}
+
+@media (max-width: 639px) {
+  .spatial-content {
+    gap: 18px;
+    padding: 6px 16px 28px;
+  }
+  .dap-chassis {
+    padding: 22px 18px 20px;
+    border-radius: 26px;
+  }
+  .dap-utility-volume {
+    flex: 1 1 100%;
   }
 }
 

@@ -323,7 +323,7 @@
           <Alert kind="error" text={quotaError} />
         {/if}
 
-        <div class="field__row">
+        <div class="field__row field__row--3">
           <div class="field">
             <label class="field__label" for="quota-user">Akun</label>
             <div class="select-wrap">
@@ -372,7 +372,7 @@
           </div>
         </div>
 
-        <label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;">
+        <label class="check-row">
           <input type="checkbox" bind:checked={quotaBYO} />
           <span class="t-body-md">Aktifkan akses Bring Your Own Cloudflare R2 (BYO R2) untuk akun ini</span>
         </label>

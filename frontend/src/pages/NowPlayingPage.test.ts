@@ -1,0 +1,135 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import NowPlayingPage from './NowPlayingPage.svelte';
+import App from '../App.svelte';
+import { session } from '../lib/session.svelte';
+import { player, resetPlayer } from '../lib/player.svelte';
+import type { ApiPlayerTrack } from '../lib/api';
+
+const sampleTrack: ApiPlayerTrack = {
+  id: 'trk-now-1',
+  title: 'Eternal Sunshine',
+  artist: 'Ariana Grande',
+  album: 'Eternal Sunshine',
+  duration_ms: 210000,
+  duration: 210,
+  codec: 'flac',
+  container: 'flac',
+  quality: 'HI_RES_LOSSLESS',
+  sample_rate: 96000,
+  bit_depth: 24,
+  size_bytes: 42000000,
+  scope: 'personal',
+  has_lyrics: true,
+  lyrics_synced: true,
+  favorite: false,
+  added_at: 1700000000,
+};
+
+describe('NowPlayingPage & App mini-player visibility', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    resetPlayer();
+    session.authenticated = true;
+    session.loading = false;
+    session.csrf = 'csrf-test';
+    session.user = {
+      id: 2,
+      username: 'alice',
+      display: 'Alice',
+      role: 'member',
+      tier: 'pro',
+      storage_quota_bytes: 5 * 1024 * 1024 * 1024,
+      storage_used_bytes: 1024 * 1024 * 500,
+      byo_storage_enabled: true,
+      byo_active: true,
+    };
+  });
+
+  it('menyembunyikan Lirik & Antrean secara default dan tidak menduplikasi kontrol di Main Player', async () => {
+    player.current = { ...sampleTrack };
+    player.queue = [{ ...sampleTrack }];
+    player.queueIndex = 0;
+
+    const user = userEvent.setup();
+    render(NowPlayingPage);
+
+    expect(screen.getByRole('heading', { name: 'Eternal Sunshine' })).toBeInTheDocument();
+
+    // Lirik & Antrean tidak tampil sebelum diklik.
+    expect(screen.queryByText('Lirik Sinkron')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Layar Penuh' })).not.toBeInTheDocument();
+    expect(player.lyricsOpen).toBe(false);
+    expect(player.queueOpen).toBe(false);
+
+    // Masing-masing kontrol utilitas hanya muncul 1 kali.
+    expect(screen.getAllByRole('button', { name: 'Favorit' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Simpan offline' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
+
+    // Klik Lirik -> buka/tutup drawer lirik.
+    const lyricsBtn = screen.getByRole('button', { name: 'Tampilkan lirik' });
+    await user.click(lyricsBtn);
+    expect(player.lyricsOpen).toBe(true);
+    await user.click(lyricsBtn);
+    expect(player.lyricsOpen).toBe(false);
+
+    // Klik Antrean -> buka/tutup drawer antrean.
+    const queueBtn = screen.getByRole('button', { name: 'Tampilkan antrean' });
+    await user.click(queueBtn);
+    expect(player.queueOpen).toBe(true);
+    await user.click(queueBtn);
+    expect(player.queueOpen).toBe(false);
+  });
+
+  it('tidak menampilkan mini player mengambang saat berada di halaman /now', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/session')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              csrf: 'csrf-test',
+              user: session.user,
+              server: { version: '2.0.0', library_mode: 'hybrid', storage: 'r2' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/library/albums')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ albums: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/v1/library/tracks')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ tracks: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    window.history.pushState({}, '', '/now');
+    player.current = { ...sampleTrack };
+    player.queue = [{ ...sampleTrack }];
+    player.queueIndex = 0;
+
+    render(App);
+
+    expect(await screen.findByRole('region', { name: 'Deck Now Playing' })).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Pemutar aktif' })).not.toBeInTheDocument();
+  });
+});
