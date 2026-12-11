@@ -1,0 +1,842 @@
+package console
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/library"
+	"github.com/efzynx/banksal/internal/secretbox"
+	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// ---- Fase 2: BANKSAL Native Player API (/api/v1/library/*, personal, tokens) ----
+
+type apiPlayerTrack struct {
+	ID           string  `json:"id"`
+	Title        string  `json:"title"`
+	Artist       string  `json:"artist"`
+	Album        string  `json:"album"`
+	AlbumArtist  string  `json:"album_artist,omitempty"`
+	TrackNo      int     `json:"track_no,omitempty"`
+	DiscNo       int     `json:"disc_no,omitempty"`
+	Year         int     `json:"year,omitempty"`
+	DurationMS   int64   `json:"duration_ms"`
+	Duration     int64   `json:"duration"`
+	Codec        string  `json:"codec"`
+	Container    string  `json:"container"`
+	Quality      string  `json:"quality"`
+	SampleRate   int     `json:"sample_rate,omitempty"`
+	BitDepth     int     `json:"bit_depth,omitempty"`
+	Channels     int     `json:"channels,omitempty"`
+	Bitrate      int64   `json:"bitrate,omitempty"`
+	SizeBytes    int64   `json:"size_bytes"`
+	ISRC         string  `json:"isrc,omitempty"`
+	CoverHash    string  `json:"cover_hash,omitempty"`
+	CoverURL     string  `json:"cover_url,omitempty"`
+	Scope        string  `json:"scope"`
+	StorageID    *string `json:"storage_id,omitempty"`
+	HasLyrics    bool    `json:"has_lyrics"`
+	LyricsSynced bool    `json:"lyrics_synced"`
+	Favorite     bool    `json:"favorite"`
+	AddedAt      int64   `json:"added_at"`
+}
+
+func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
+	coverURL := ""
+	if t.CoverHash != "" {
+		coverURL = "/api/v1/covers/" + t.CoverHash
+	}
+	scope := t.Scope
+	if scope == "" {
+		scope = store.TrackScopeGlobal
+	}
+	return apiPlayerTrack{
+		ID:           t.ID,
+		Title:        t.Title,
+		Artist:       t.Artist,
+		Album:        t.Album,
+		AlbumArtist:  t.AlbumArtist,
+		TrackNo:      t.TrackNo,
+		DiscNo:       t.DiscNo,
+		Year:         t.Year,
+		DurationMS:   t.DurationMS,
+		Duration:     t.DurationSeconds(),
+		Codec:        t.Codec,
+		Container:    apiContainerOf(t.Codec),
+		Quality:      apiQualityOf(t.Codec),
+		SampleRate:   t.SampleRate,
+		BitDepth:     t.BitDepth,
+		Channels:     t.Channels,
+		Bitrate:      t.Bitrate,
+		SizeBytes:    t.SizeBytes,
+		ISRC:         t.ISRC,
+		CoverHash:    t.CoverHash,
+		CoverURL:     coverURL,
+		Scope:        scope,
+		StorageID:    t.StorageID,
+		HasLyrics:    t.LyricsText != "",
+		LyricsSynced: t.LyricsSynced,
+		Favorite:     fav,
+		AddedAt:      t.AddedAt,
+	}
+}
+
+func (s *server) toAPIPlayerTracks(userID int64, tracks []store.Track) []apiPlayerTrack {
+	ids := make([]string, len(tracks))
+	for i, t := range tracks {
+		ids[i] = t.ID
+	}
+	favs, _ := store.FavoriteIDSet(s.db, userID, ids)
+	out := make([]apiPlayerTrack, len(tracks))
+	for i, t := range tracks {
+		out[i] = toAPIPlayerTrack(t, favs[t.ID])
+	}
+	return out
+}
+
+type apiAlbumSummary struct {
+	Album      string `json:"album"`
+	Artist     string `json:"artist"`
+	Year       int    `json:"year,omitempty"`
+	CoverHash  string `json:"cover_hash,omitempty"`
+	CoverURL   string `json:"cover_url,omitempty"`
+	TrackCount int    `json:"track_count"`
+	DurationMS int64  `json:"duration_ms"`
+	Scope      string `json:"scope"`
+	AddedAt    int64  `json:"added_at"`
+}
+
+type apiArtistSummary struct {
+	Artist     string `json:"artist"`
+	AlbumCount int    `json:"album_count"`
+	TrackCount int    `json:"track_count"`
+	CoverHash  string `json:"cover_hash,omitempty"`
+	CoverURL   string `json:"cover_url,omitempty"`
+}
+
+// handleAPILibraryAlbums mengembalikan daftar album yang terlihat oleh user
+// sesuai filter scope=all|global|personal.
+func (s *server) handleAPILibraryAlbums(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	q := r.URL.Query()
+	scope := store.NormalizeScope(q.Get("scope"))
+	limit := clampInt(atoiDefault(q.Get("limit"), 40), 1, 200)
+	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
+
+	albums, total, err := store.ListAlbumsScoped(s.db, u.ID, scope, q.Get("q"), q.Get("sort"), limit, offset)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list albums"})
+		return
+	}
+	out := make([]apiAlbumSummary, len(albums))
+	for i, a := range albums {
+		coverURL := ""
+		if a.CoverHash != "" {
+			coverURL = "/api/v1/covers/" + a.CoverHash
+		}
+		out[i] = apiAlbumSummary{
+			Album:      a.Album,
+			Artist:     a.Artist,
+			Year:       a.Year,
+			CoverHash:  a.CoverHash,
+			CoverURL:   coverURL,
+			TrackCount: a.TrackCount,
+			DurationMS: a.DurationMS,
+			Scope:      a.Scope,
+			AddedAt:    a.AddedAt,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"albums": out,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+		"scope":  string(scope),
+	})
+}
+
+// handleAPILibraryArtists mengembalikan daftar artis yang terlihat oleh user.
+func (s *server) handleAPILibraryArtists(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	q := r.URL.Query()
+	scope := store.NormalizeScope(q.Get("scope"))
+	limit := clampInt(atoiDefault(q.Get("limit"), 50), 1, 200)
+	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
+
+	artists, total, err := store.ListArtistsScoped(s.db, u.ID, scope, q.Get("q"), limit, offset)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list artists"})
+		return
+	}
+	out := make([]apiArtistSummary, len(artists))
+	for i, a := range artists {
+		coverURL := ""
+		if a.CoverHash != "" {
+			coverURL = "/api/v1/covers/" + a.CoverHash
+		}
+		out[i] = apiArtistSummary{
+			Artist:     a.Artist,
+			AlbumCount: a.AlbumCount,
+			TrackCount: a.TrackCount,
+			CoverHash:  a.CoverHash,
+			CoverURL:   coverURL,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"artists": out,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
+		"scope":   string(scope),
+	})
+}
+
+// handleAPILibraryTracks menjelajah atau mencari track (FTS5 saat q diisi)
+// dengan isolasi ketat Global vs Vault Pribadi milik u.ID.
+func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	q := r.URL.Query()
+	scope := store.NormalizeScope(q.Get("scope"))
+	query := strings.TrimSpace(q.Get("q"))
+	limit := clampInt(atoiDefault(q.Get("limit"), 50), 1, 200)
+	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
+
+	if query != "" {
+		tracks, err := store.SearchTracksScoped(s.db, u.ID, scope, query, limit)
+		if err != nil {
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to search tracks"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+			"total":  len(tracks),
+			"limit":  limit,
+			"offset": 0,
+			"scope":  string(scope),
+		})
+		return
+	}
+
+	tracks, total, err := store.ListTracksScoped(s.db, u.ID, store.TrackListOpts{
+		Scope:     scope,
+		Artist:    q.Get("artist"),
+		Album:     q.Get("album"),
+		StorageID: q.Get("storage_id"),
+		Limit:     limit,
+		Offset:    offset,
+	})
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list tracks"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+		"scope":  string(scope),
+	})
+}
+
+// handleAPILibraryTrackGet mengembalikan detail satu track bila terlihat oleh u.ID.
+func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	t, err := store.GetTrackVisible(s.db, id, u.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{t.ID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"track": toAPIPlayerTrack(*t, favs[t.ID]),
+	})
+}
+
+// handleAPILibraryTrackStream menghasilkan URL stream lossless untuk player:
+// direct presigned URL dari R2 (utama atau BYO milik user), atau fallback ke
+// /api/v1/library/tracks/{id}/media bila storage adalah disk lokal.
+func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	t, err := store.GetTrackVisible(s.db, id, u.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+
+	st, err := s.resolveTrackStore(u, t)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable", Detail: err.Error()})
+		return
+	}
+
+	ttlSec := s.presignTTLSeconds()
+	streamURL := ""
+	direct := false
+	if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
+		slogError(r, perr)
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
+		return
+	} else if ok {
+		streamURL = presigned
+		direct = true
+	} else {
+		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
+	}
+
+	container := apiContainerOf(t.Codec)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"track_id":    t.ID,
+		"url":         streamURL,
+		"direct":      direct,
+		"expires_in":  ttlSec,
+		"codec":       t.Codec,
+		"container":   container,
+		"quality":     apiQualityOf(t.Codec),
+		"mime_type":   mimeForCodec(t.Codec, container),
+		"sample_rate": t.SampleRate,
+		"bit_depth":   t.BitDepth,
+		"channels":    t.Channels,
+		"bitrate":     t.Bitrate,
+		"size_bytes":  t.SizeBytes,
+		"scope":       t.Scope,
+	})
+}
+
+// handleAPILibraryTrackMedia menyajikan byte audio Range langsung untuk mode
+// disk lokal (atau 302 redirect ke presigned R2) dengan isolasi per akun.
+func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	t, err := store.GetTrackVisible(s.db, id, u.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+	st, err := s.resolveTrackStore(u, t)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable", Detail: err.Error()})
+		return
+	}
+	if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, presigned, http.StatusFound)
+		return
+	}
+
+	f, err := st.Open(r.Context(), t.Path, t.SizeBytes)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotExist) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
+		return
+	}
+	defer f.Close()
+
+	container := apiContainerOf(t.Codec)
+	w.Header().Set("Content-Type", mimeForCodec(t.Codec, container))
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeContent(w, r, "", time.Unix(t.UpdatedAt, 0), f)
+}
+
+// handleAPILibraryTrackLyrics mengembalikan lirik tertanam / LRC terparsing.
+func (s *server) handleAPILibraryTrackLyrics(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	t, err := store.GetTrackVisible(s.db, id, u.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+	lines := library.ParseLRC(t.LyricsText)
+	if lines == nil {
+		lines = []library.LyricLine{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"track_id": t.ID,
+		"synced":   t.LyricsSynced && len(lines) > 0,
+		"text":     t.LyricsText,
+		"lines":    lines,
+	})
+}
+
+func (s *server) presignTTLSeconds() int {
+	if s.cfg != nil && s.cfg.PresignTTLSeconds > 0 {
+		return s.cfg.PresignTTLSeconds
+	}
+	return 900
+}
+
+func mimeForCodec(codec, container string) string {
+	switch {
+	case codec == "flac":
+		return "audio/flac"
+	case codec == "alac", codec == "aac", container == "mp4":
+		return "audio/mp4"
+	case codec == "mp3":
+		return "audio/mpeg"
+	case codec == "opus", container == "ogg":
+		return "audio/ogg"
+	case container == "wav":
+		return "audio/wav"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// ---- Playlists ------------------------------------------------------------
+
+type apiPlaylist struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	CoverHash   string `json:"cover_hash,omitempty"`
+	CoverURL    string `json:"cover_url,omitempty"`
+	TrackCount  int    `json:"track_count"`
+	DurationMS  int64  `json:"duration_ms"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+func toAPIPlaylist(p store.Playlist) apiPlaylist {
+	coverURL := ""
+	if p.CoverHash != "" {
+		coverURL = "/api/v1/covers/" + p.CoverHash
+	}
+	return apiPlaylist{
+		ID:          p.ID,
+		Name:        p.Name,
+		Description: p.Description,
+		CoverHash:   p.CoverHash,
+		CoverURL:    coverURL,
+		TrackCount:  p.TrackCount,
+		DurationMS:  p.DurationMS,
+		CreatedAt:   p.CreatedAt,
+		UpdatedAt:   p.UpdatedAt,
+	}
+}
+
+func (s *server) handleAPIPlaylistsList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	items, err := store.ListPlaylists(s.db, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list playlists"})
+		return
+	}
+	out := make([]apiPlaylist, len(items))
+	for i, p := range items {
+		out[i] = toAPIPlaylist(p)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playlists": out})
+}
+
+func (s *server) handleAPIPlaylistsCreate(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	pl, err := store.CreatePlaylist(s.db, u.ID, body.Name, body.Description)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid playlist", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to create playlist"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"playlist": toAPIPlaylist(*pl)})
+}
+
+func (s *server) handleAPIPlaylistGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	pl, err := store.GetPlaylist(s.db, u.ID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrPlaylistNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load playlist"})
+		return
+	}
+	tracks, err := store.ListPlaylistTracks(s.db, u.ID, id)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load playlist tracks"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"playlist": toAPIPlaylist(*pl),
+		"tracks":   s.toAPIPlayerTracks(u.ID, tracks),
+	})
+}
+
+func (s *server) handleAPIPlaylistPatch(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if err := store.UpdatePlaylist(s.db, u.ID, id, body.Name, body.Description); err != nil {
+		if errors.Is(err, store.ErrPlaylistNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid playlist", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update playlist"})
+		return
+	}
+	pl, err := store.GetPlaylist(s.db, u.ID, id)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load playlist"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playlist": toAPIPlaylist(*pl)})
+}
+
+func (s *server) handleAPIPlaylistDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := store.DeletePlaylist(s.db, u.ID, id); err != nil {
+		if errors.Is(err, store.ErrPlaylistNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to delete playlist"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *server) handleAPIPlaylistTrackAdd(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		TrackID string `json:"track_id"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if err := store.AddPlaylistTrack(s.db, u.ID, id, strings.TrimSpace(body.TrackID)); err != nil {
+		if errors.Is(err, store.ErrPlaylistNotFound) || errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to add track"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"added": true})
+}
+
+func (s *server) handleAPIPlaylistTrackRemove(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	pos, err := strconv.Atoi(strings.TrimSpace(r.PathValue("position")))
+	if err != nil || pos < 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid position"})
+		return
+	}
+	if err := store.RemovePlaylistTrack(s.db, u.ID, id, pos); err != nil {
+		if errors.Is(err, store.ErrPlaylistNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to remove track"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true})
+}
+
+// ---- Favorites & Play History ---------------------------------------------
+
+func (s *server) handleAPIFavoritesList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	q := r.URL.Query()
+	limit := clampInt(atoiDefault(q.Get("limit"), 100), 1, 500)
+	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
+	tracks, err := store.ListFavorites(s.db, u.ID, limit, offset)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list favorites"})
+		return
+	}
+	out := make([]apiPlayerTrack, len(tracks))
+	for i, t := range tracks {
+		out[i] = toAPIPlayerTrack(t, true)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
+}
+
+func (s *server) handleAPIFavoritePut(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	trackID := strings.TrimSpace(r.PathValue("trackId"))
+	if err := store.AddFavorite(s.db, u.ID, trackID); err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to favorite"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"favorite": true})
+}
+
+func (s *server) handleAPIFavoriteDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	trackID := strings.TrimSpace(r.PathValue("trackId"))
+	if err := store.RemoveFavorite(s.db, u.ID, trackID); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to unfavorite"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"favorite": false})
+}
+
+func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	limit := clampInt(atoiDefault(r.URL.Query().Get("limit"), 50), 1, 200)
+	entries, err := store.ListPlayHistory(s.db, u.ID, limit)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list history"})
+		return
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.Track.ID
+	}
+	favs, _ := store.FavoriteIDSet(s.db, u.ID, ids)
+	type apiHistoryItem struct {
+		ID               int64          `json:"id"`
+		PlayedAt         int64          `json:"played_at"`
+		DurationPlayedMS int64          `json:"duration_played_ms"`
+		SourceClient     string         `json:"source_client"`
+		Track            apiPlayerTrack `json:"track"`
+	}
+	out := make([]apiHistoryItem, len(entries))
+	for i, e := range entries {
+		out[i] = apiHistoryItem{
+			ID:               e.ID,
+			PlayedAt:         e.PlayedAt,
+			DurationPlayedMS: e.DurationPlayedMS,
+			SourceClient:     e.SourceClient,
+			Track:            toAPIPlayerTrack(e.Track, favs[e.Track.ID]),
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"history": out})
+}
+
+func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		TrackID          string `json:"track_id"`
+		DurationPlayedMS int64  `json:"duration_played_ms"`
+		SourceClient     string `json:"source_client"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if err := store.RecordPlay(s.db, u.ID, strings.TrimSpace(body.TrackID), body.DurationPlayedMS, body.SourceClient); err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to record history"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true})
+}
+
+// ---- Subsonic App Password & Native Player Bearer Tokens ------------------
+
+func (s *server) handleAPISubsonicTokenGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	tok, err := store.GetSubsonicTokenByUser(s.db, u.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrTokenNotFound) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"configured": false,
+				"username":   u.Username,
+			})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load subsonic token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":   true,
+		"username":     tok.Username,
+		"created_at":   tok.CreatedAt,
+		"last_used_at": tok.LastUsedAt,
+	})
+}
+
+func (s *server) handleAPISubsonicTokenCreate(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "encryption unavailable",
+			Detail: "Server belum mengatur BANKSAL_ENCRYPTION_KEY untuk menyimpan token OpenSubsonic.",
+		})
+		return
+	}
+	raw := make([]byte, 18)
+	if _, err := rand.Read(raw); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to generate token"})
+		return
+	}
+	appPassword := base64.RawURLEncoding.EncodeToString(raw)
+	aad := []byte(fmt.Sprintf("user:%d:subsonic_secret", u.ID))
+	ct, err := secretbox.Seal(encKey, []byte(appPassword), aad)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to encrypt token"})
+		return
+	}
+	if err := store.UpsertSubsonicToken(s.db, u.ID, u.Username, ct); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save subsonic token"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"username":     u.Username,
+		"app_password": appPassword,
+	})
+}
+
+func (s *server) handleAPISubsonicTokenDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if err := store.DeleteSubsonicToken(s.db, u.ID); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to delete subsonic token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *server) handleAPITokensList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	items, err := store.ListAPITokens(s.db, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list tokens"})
+		return
+	}
+	type apiTokenDTO struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Scopes     string `json:"scopes"`
+		CreatedAt  int64  `json:"created_at"`
+		LastUsedAt *int64 `json:"last_used_at,omitempty"`
+		RevokedAt  *int64 `json:"revoked_at,omitempty"`
+	}
+	out := make([]apiTokenDTO, len(items))
+	for i, t := range items {
+		out[i] = apiTokenDTO{
+			ID:         t.ID,
+			Name:       t.Name,
+			Scopes:     t.Scopes,
+			CreatedAt:  t.CreatedAt,
+			LastUsedAt: t.LastUsedAt,
+			RevokedAt:  t.RevokedAt,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": out})
+}
+
+func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		Name   string `json:"name"`
+		Scopes string `json:"scopes"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	tok, plain, err := store.CreateAPIToken(s.db, u.ID, body.Name, body.Scopes)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to create token"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": map[string]any{
+			"id":         tok.ID,
+			"name":       tok.Name,
+			"scopes":     tok.Scopes,
+			"created_at": tok.CreatedAt,
+		},
+		"plain": plain,
+	})
+}
+
+func (s *server) handleAPITokensRevoke(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := store.RevokeAPIToken(s.db, u.ID, id); err != nil {
+		if errors.Is(err, store.ErrTokenNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to revoke token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
+func atoiDefault(raw string, def int) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	return n
+}

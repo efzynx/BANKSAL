@@ -1,0 +1,787 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/library"
+	"github.com/efzynx/banksal/internal/secretbox"
+	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/storage/r2"
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// ---- Cache klien BYO R2 per user (SSRF-safe) ------------------------------
+
+type cachedBYOClient struct {
+	updatedAt int64
+	client    storage.Store
+}
+
+type byoClientCache struct {
+	mu      sync.RWMutex
+	entries map[string]cachedBYOClient
+	factory func(store.UserStorage, string, string) (storage.Store, error)
+}
+
+func newBYOClientCache(factory func(store.UserStorage, string, string) (storage.Store, error)) *byoClientCache {
+	if factory == nil {
+		factory = defaultBYOStoreFactory
+	}
+	return &byoClientCache{
+		entries: make(map[string]cachedBYOClient),
+		factory: factory,
+	}
+}
+
+func defaultBYOStoreFactory(cfg store.UserStorage, ak, sk string) (storage.Store, error) {
+	if _, err := secretbox.ValidateStorageEndpoint(cfg.Endpoint, false); err != nil {
+		return nil, err
+	}
+	return r2.New(r2.Config{
+		AccessKey: ak,
+		SecretKey: sk,
+		Bucket:    cfg.Bucket,
+		Endpoint:  cfg.Endpoint,
+		Prefix:    cfg.Prefix,
+		Region:    cfg.Region,
+		HTTP:      secretbox.SafeHTTPClient(5 * time.Minute),
+	})
+}
+
+func (c *byoClientCache) get(st store.UserStorage, encKey []byte) (storage.Store, error) {
+	c.mu.RLock()
+	if cur, ok := c.entries[st.ID]; ok && cur.updatedAt == st.UpdatedAt {
+		c.mu.RUnlock()
+		return cur.client, nil
+	}
+	c.mu.RUnlock()
+
+	ak, err := secretbox.Open(encKey, st.AccessKeyEnc, byoAAD(st.UserID, "access_key"))
+	if err != nil {
+		return nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", err)
+	}
+	sk, err := secretbox.Open(encKey, st.SecretKeyEnc, byoAAD(st.UserID, "secret_key"))
+	if err != nil {
+		return nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", err)
+	}
+	client, err := c.factory(st, string(ak), string(sk))
+	if err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	if len(c.entries) >= 256 {
+		c.entries = make(map[string]cachedBYOClient, 64)
+	}
+	c.entries[st.ID] = cachedBYOClient{updatedAt: st.UpdatedAt, client: client}
+	c.mu.Unlock()
+	return client, nil
+}
+
+func (c *byoClientCache) invalidate(id string) {
+	c.mu.Lock()
+	delete(c.entries, id)
+	c.mu.Unlock()
+}
+
+func byoAAD(userID int64, field string) []byte {
+	return []byte(fmt.Sprintf("user:%d:byo:%s", userID, field))
+}
+
+func (s *server) encryptionKey() ([]byte, error) {
+	if s.cfg == nil || strings.TrimSpace(s.cfg.EncryptionKey) == "" {
+		return nil, secretbox.ErrInvalidKey
+	}
+	return secretbox.ParseKey(s.cfg.EncryptionKey)
+}
+
+// resolveTrackStore memilih storage.Store yang tepat untuk satu track:
+// storage utama server (storage_id == nil) atau BYO R2 milik pemilik track.
+func (s *server) resolveTrackStore(u *store.User, t *store.Track) (storage.Store, error) {
+	if t.StorageID == nil || *t.StorageID == "" {
+		if s.blob == nil {
+			return nil, errors.New("storage utama belum terkonfigurasi")
+		}
+		return s.blob, nil
+	}
+	if !u.BYOActive(s.now().Unix()) {
+		return nil, errors.New("akses BYO R2 sedang tidak aktif")
+	}
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		return nil, errors.New("BANKSAL_ENCRYPTION_KEY belum diatur")
+	}
+	stCfg, err := store.GetUserStorage(s.db, u.ID, *t.StorageID)
+	if err != nil {
+		return nil, err
+	}
+	return s.byoClients.get(*stCfg, encKey)
+}
+
+// ---- Personal Vault API (/api/v1/me/vault/*) ------------------------------
+
+func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	used, err := store.RecalcUserStorageUsed(s.db, u.ID)
+	if err != nil {
+		used = u.StorageUsedBytes
+	}
+	rem := u.StorageQuotaBytes - used
+	if rem < 0 {
+		rem = 0
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tier":            string(u.Tier),
+		"quota_bytes":     u.StorageQuotaBytes,
+		"used_bytes":      used,
+		"remaining_bytes": rem,
+		"byo_enabled":     u.BYOStorageEnabled,
+		"byo_active":      u.BYOActive(s.now().Unix()),
+		"byo_expires_at":  u.BYOExpiresAt,
+	})
+}
+
+func (s *server) handleAPIVaultTracks(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	q := r.URL.Query()
+	limit := clampInt(atoiDefault(q.Get("limit"), 100), 1, 500)
+	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
+	tracks, total, err := store.ListTracksScoped(s.db, u.ID, store.TrackListOpts{
+		Scope:     store.ScopePersonal,
+		StorageID: q.Get("storage_id"),
+		Limit:     limit,
+		Offset:    offset,
+	})
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list vault tracks"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+// vaultUploadMeta menyimpan target storage untuk sesi unggahan Vault Pribadi.
+type vaultUploadMeta struct {
+	storageID string // "" = storage utama server (vault/<user_id>/...)
+}
+
+func (s *server) vaultSessionKey(userID int64) string {
+	return fmt.Sprintf("vault:%d", userID)
+}
+
+func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		Filename     string `json:"filename"`
+		SizeBytes    int64  `json:"size_bytes"`
+		StorageID    string `json:"storage_id"`
+		AutoOrganize *bool  `json:"auto_organize"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	filename := strings.TrimSpace(body.Filename)
+	if filename == "" || !library.IsAudioFilename(filename) {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "unsupported format",
+			Detail: "Hanya menerima berkas audio .flac, .m4a, atau .alac.",
+		})
+		return
+	}
+	if body.SizeBytes <= 0 || body.SizeBytes > uploadMaxFileSize {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "invalid size",
+			Detail: fmt.Sprintf("Ukuran berkas harus 1 byte hingga %d MiB.", uploadMaxFileSize>>20),
+		})
+		return
+	}
+
+	storageID := strings.TrimSpace(body.StorageID)
+	prefix := fmt.Sprintf("vault/%d", u.ID)
+	if storageID == "" {
+		if s.blob == nil || !s.cfg.R2Configured() {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{
+				Error:  "storage unavailable",
+				Detail: "Unggah Vault Pribadi membutuhkan storage R2 utama yang aktif.",
+			})
+			return
+		}
+		used, err := store.RecalcUserStorageUsed(s.db, u.ID)
+		if err != nil {
+			used = u.StorageUsedBytes
+		}
+		if used+body.SizeBytes > u.StorageQuotaBytes {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "quota exceeded",
+				Detail: "Kuota penyimpanan Vault Pribadi Anda tidak mencukupi. Upgrade tier atau gunakan BYO R2.",
+			})
+			return
+		}
+	} else {
+		if !u.BYOActive(s.now().Unix()) {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "byo not enabled",
+				Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+			})
+			return
+		}
+		if _, err := store.GetUserStorage(s.db, u.ID, storageID); err != nil {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "storage not found"})
+			return
+		}
+		prefix = ""
+	}
+
+	autoOrg := true
+	if body.AutoOrganize != nil {
+		autoOrg = *body.AutoOrganize
+	}
+	sessKey := s.vaultSessionKey(u.ID)
+	up, err := s.vaultUploads.create(sessKey, u.ID, filename, prefix, body.SizeBytes, autoOrg)
+	if err != nil {
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "upload limit", Detail: err.Error()})
+		return
+	}
+	s.vaultUploadMetaMu.Lock()
+	s.vaultUploadMeta[up.id] = vaultUploadMeta{storageID: storageID}
+	s.vaultUploadMetaMu.Unlock()
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"upload_id":  up.id,
+		"chunk_size": uploadChunkSize,
+		"size_bytes": up.totalSize,
+	})
+}
+
+func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	up, err := s.vaultUploads.acquire(id, s.vaultSessionKey(u.ID))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "upload not found"})
+		return
+	}
+	newReceived := up.received
+	defer func() { s.vaultUploads.release(up.id, newReceived) }()
+
+	offset, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("offset")), 10, 64)
+	if err != nil || offset != up.received {
+		writeJSON(w, http.StatusConflict, apiError{
+			Error:  "offset mismatch",
+			Detail: fmt.Sprintf("Offset diharapkan %d.", up.received),
+		})
+		return
+	}
+	remaining := up.totalSize - up.received
+	maxRead := uploadChunkSize
+	if remaining < maxRead {
+		maxRead = remaining
+	}
+
+	f, err := os.OpenFile(up.tmpPath, os.O_WRONLY, 0o600)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to open temp file"})
+		return
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to seek temp file"})
+		return
+	}
+
+	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, maxRead+1))
+	if err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "chunk too large"})
+		return
+	}
+	if n <= 0 || up.received+n > up.totalSize {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid chunk size"})
+		return
+	}
+	newReceived = up.received + n
+	writeJSON(w, http.StatusOK, map[string]any{
+		"upload_id": up.id,
+		"received":  newReceived,
+		"total":     up.totalSize,
+	})
+}
+
+func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	up, err := s.vaultUploads.detach(id, s.vaultSessionKey(u.ID))
+	if err != nil {
+		if errors.Is(err, errUploadBusy) {
+			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy"})
+			return
+		}
+		writeJSON(w, http.StatusNotFound, apiError{Error: "upload not found"})
+		return
+	}
+	s.vaultUploadMetaMu.Lock()
+	meta := s.vaultUploadMeta[up.id]
+	delete(s.vaultUploadMeta, up.id)
+	s.vaultUploadMetaMu.Unlock()
+	defer os.Remove(up.tmpPath)
+
+	if up.received != up.totalSize {
+		writeJSON(w, http.StatusConflict, apiError{Error: "upload incomplete"})
+		return
+	}
+
+	var (
+		targetStore storage.Store
+		storagePtr  *string
+	)
+	if meta.storageID == "" {
+		used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
+		if used+up.totalSize > u.StorageQuotaBytes {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "quota exceeded"})
+			return
+		}
+		targetStore = s.blob
+	} else {
+		encKey, err := s.encryptionKey()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "encryption unavailable"})
+			return
+		}
+		stCfg, err := store.GetUserStorage(s.db, u.ID, meta.storageID)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "storage not found"})
+			return
+		}
+		targetStore, err = s.byoClients.get(*stCfg, encKey)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, apiError{Error: "byo storage error", Detail: err.Error()})
+			return
+		}
+		sid := meta.storageID
+		storagePtr = &sid
+	}
+
+	f, err := os.Open(up.tmpPath)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to open temp file"})
+		return
+	}
+	defer f.Close()
+
+	ctx, cancel := context.WithTimeout(r.Context(), uploadCompleteTimeout)
+	defer cancel()
+
+	ownerID := u.ID
+	track, outcome, err := library.UploadAndIndexFileScoped(
+		ctx, s.db, targetStore, f, up.totalSize, up.prefix, up.filename, up.autoOrganize,
+		library.TrackOwnership{
+			Scope:       store.TrackScopePersonal,
+			OwnerUserID: &ownerID,
+			StorageID:   storagePtr,
+		},
+	)
+	if err != nil {
+		if errors.Is(err, library.ErrUnsupported) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "unsupported audio", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "upload failed", Detail: err.Error()})
+		return
+	}
+
+	used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"outcome":    outcome.String(),
+		"track":      toAPIPlayerTrack(track, false),
+		"used_bytes": used,
+	})
+}
+
+func (s *server) handleAPIVaultUploadCancel(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if up, err := s.vaultUploads.detach(id, s.vaultSessionKey(u.ID)); err == nil {
+		s.vaultUploadMetaMu.Lock()
+		delete(s.vaultUploadMeta, up.id)
+		s.vaultUploadMetaMu.Unlock()
+		_ = os.Remove(up.tmpPath)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+}
+
+func (s *server) handleAPIVaultDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		TrackIDs   []string `json:"track_ids"`
+		DeleteFile *bool    `json:"delete_file"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if len(body.TrackIDs) == 0 || len(body.TrackIDs) > 100 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid track_ids"})
+		return
+	}
+	deleteFile := true
+	if body.DeleteFile != nil {
+		deleteFile = *body.DeleteFile
+	}
+
+	deleted := 0
+	for _, id := range body.TrackIDs {
+		t, err := store.GetTrack(s.db, strings.TrimSpace(id))
+		if err != nil || t.Scope != store.TrackScopePersonal || t.OwnerUserID == nil || *t.OwnerUserID != u.ID {
+			continue
+		}
+		if deleteFile {
+			if st, serr := s.resolveTrackStore(u, t); serr == nil {
+				if del, ok := st.(storage.Deleter); ok {
+					_ = del.Delete(r.Context(), t.Path)
+				}
+			}
+		}
+		if err := store.DeleteTrackByIDForOwner(s.db, t.ID, u.ID); err == nil {
+			deleted++
+		}
+	}
+	_, _ = store.PruneOrphanCovers(s.db)
+	used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":    deleted,
+		"used_bytes": used,
+	})
+}
+
+// ---- BYO R2 Management API (/api/v1/me/byo-storage/*) ---------------------
+
+type apiBYOStorage struct {
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	Provider       string `json:"provider"`
+	Endpoint       string `json:"endpoint"`
+	Bucket         string `json:"bucket"`
+	Region         string `json:"region"`
+	Prefix         string `json:"prefix"`
+	Status         string `json:"status"`
+	LastVerifiedAt *int64 `json:"last_verified_at,omitempty"`
+	CreatedAt      int64  `json:"created_at"`
+	UpdatedAt      int64  `json:"updated_at"`
+}
+
+func toAPIBYOStorage(st store.UserStorage) apiBYOStorage {
+	return apiBYOStorage{
+		ID:             st.ID,
+		Label:          st.Label,
+		Provider:       st.Provider,
+		Endpoint:       st.Endpoint,
+		Bucket:         st.Bucket,
+		Region:         st.Region,
+		Prefix:         st.Prefix,
+		Status:         st.Status,
+		LastVerifiedAt: st.LastVerifiedAt,
+		CreatedAt:      st.CreatedAt,
+		UpdatedAt:      st.UpdatedAt,
+	}
+}
+
+func (s *server) handleAPIBYOList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	items, err := store.ListUserStorages(s.db, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list byo storages"})
+		return
+	}
+	out := make([]apiBYOStorage, len(items))
+	for i, it := range items {
+		out[i] = toAPIBYOStorage(it)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"byo_active": u.BYOActive(s.now().Unix()),
+		"storages":   out,
+	})
+}
+
+func (s *server) handleAPIBYOPut(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if !u.BYOActive(s.now().Unix()) {
+		writeJSON(w, http.StatusForbidden, apiError{
+			Error:  "byo not enabled",
+			Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+		})
+		return
+	}
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "encryption unavailable",
+			Detail: "Server belum mengatur BANKSAL_ENCRYPTION_KEY.",
+		})
+		return
+	}
+
+	var body struct {
+		ID        string `json:"id"`
+		Label     string `json:"label"`
+		Endpoint  string `json:"endpoint"`
+		Bucket    string `json:"bucket"`
+		Region    string `json:"region"`
+		Prefix    string `json:"prefix"`
+		AccessKey string `json:"access_key"`
+		SecretKey string `json:"secret_key"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	uEndpoint, err := secretbox.ValidateStorageEndpoint(body.Endpoint, false)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid endpoint", Field: "endpoint", Detail: err.Error()})
+		return
+	}
+	bucket := strings.TrimSpace(body.Bucket)
+	ak := strings.TrimSpace(body.AccessKey)
+	sk := strings.TrimSpace(body.SecretKey)
+	if bucket == "" || ak == "" || sk == "" {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "incomplete credentials",
+			Detail: "bucket, access_key, dan secret_key wajib diisi.",
+		})
+		return
+	}
+
+	akEnc, err := secretbox.Seal(encKey, []byte(ak), byoAAD(u.ID, "access_key"))
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "encrypt failed"})
+		return
+	}
+	skEnc, err := secretbox.Seal(encKey, []byte(sk), byoAAD(u.ID, "secret_key"))
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "encrypt failed"})
+		return
+	}
+
+	saved, err := store.UpsertUserStorage(s.db, store.UserStorage{
+		ID:           strings.TrimSpace(body.ID),
+		UserID:       u.ID,
+		Label:        strings.TrimSpace(body.Label),
+		Provider:     "r2",
+		Endpoint:     uEndpoint.String(),
+		Bucket:       bucket,
+		Region:       strings.TrimSpace(body.Region),
+		Prefix:       strings.TrimSpace(body.Prefix),
+		AccessKeyEnc: akEnc,
+		SecretKeyEnc: skEnc,
+		Status:       "active",
+	})
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save byo storage"})
+		return
+	}
+	s.byoClients.invalidate(saved.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"storage": toAPIBYOStorage(*saved)})
+}
+
+func (s *server) handleAPIBYODelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := store.DeleteUserStorage(s.db, u.ID, id); err != nil {
+		if errors.Is(err, store.ErrStorageNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to delete byo storage"})
+		return
+	}
+	s.byoClients.invalidate(id)
+	_, _ = store.PruneOrphanCovers(s.db)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *server) handleAPIBYOTest(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if !u.BYOActive(s.now().Unix()) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "byo not enabled"})
+		return
+	}
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "encryption unavailable"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	stCfg, err := store.GetUserStorage(s.db, u.ID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrStorageNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load byo storage"})
+		return
+	}
+	client, err := s.byoClients.get(*stCfg, encKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "connection failed", Detail: err.Error()})
+		return
+	}
+	browser, ok := client.(storage.Browser)
+	if !ok {
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage not browsable"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := browser.List(ctx, "", "", "", 1); err != nil {
+		_ = store.MarkUserStorageVerified(s.db, u.ID, id, "error")
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "connection failed", Detail: err.Error()})
+		return
+	}
+	_ = store.MarkUserStorageVerified(s.db, u.ID, id, "verified")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "verified"})
+}
+
+// handleAPIBYOSync memulai job asinkron untuk mengindeks file audio pada bucket
+// BYO R2 milik user ke tabel tracks (scope='personal', storage_id=id).
+func (s *server) handleAPIBYOSync(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if !u.BYOActive(s.now().Unix()) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "byo not enabled"})
+		return
+	}
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "encryption unavailable"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	stCfg, err := store.GetUserStorage(s.db, u.ID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrStorageNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load byo storage"})
+		return
+	}
+	client, err := s.byoClients.get(*stCfg, encKey)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "connection failed", Detail: err.Error()})
+		return
+	}
+	browser, ok := client.(storage.Browser)
+	if !ok {
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage not browsable"})
+		return
+	}
+
+	keys, err := collectAudioKeys(r.Context(), browser, "", 500)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, apiError{Error: "list failed", Detail: err.Error()})
+		return
+	}
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"job_id": "", "total": 0})
+		return
+	}
+
+	job, snap, existingID := s.vaultJobs.create(fmt.Sprintf("byo:%d", u.ID), u.ID, id, keys)
+	if existingID != "" {
+		existing, _ := s.vaultJobs.getForUser(existingID, u.ID)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  "job already running",
+			"job_id": existingID,
+			"job":    existing,
+		})
+		return
+	}
+	ownerID := u.ID
+	storageID := id
+	go func() {
+		defer s.vaultJobs.finish(job)
+		for idx, k := range keys {
+			if !s.vaultJobs.markRunning(job, idx) {
+				return
+			}
+			itemCtx, cancel := context.WithTimeout(job.ctx, indexJobItemTimeout)
+			tr, out, ierr := library.IndexObjectScoped(
+				itemCtx, s.db, client, k,
+				library.TrackOwnership{
+					Scope:       store.TrackScopePersonal,
+					OwnerUserID: &ownerID,
+					StorageID:   &storageID,
+				},
+				func(done, total int64) {
+					s.vaultJobs.updateItemProgress(job, idx, done, total)
+				},
+			)
+			cancel()
+			s.vaultJobs.markItemDone(job, idx, out.String(), tr.ID, ierr)
+		}
+	}()
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id": job.id,
+		"job":    snap,
+	})
+}
+
+func (s *server) handleAPIBYOJobGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, ok := s.vaultJobs.getForUser(id, u.ID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": snap})
+}
+
+func (s *server) handleAPIBYOJobCancel(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, ok := s.vaultJobs.cancelJobForUser(id, u.ID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": snap})
+}
+
+func collectAudioKeys(ctx context.Context, browser storage.Browser, prefix string, maxKeys int) ([]string, error) {
+	var (
+		out   []string
+		token string
+	)
+	for len(out) < maxKeys {
+		page, err := browser.List(ctx, prefix, "", token, 200)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Objects {
+			if library.IsAudioFilename(obj.Key) {
+				out = append(out, obj.Key)
+				if len(out) >= maxKeys {
+					break
+				}
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		token = page.Next
+	}
+	return out, nil
+}

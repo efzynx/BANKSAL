@@ -231,12 +231,12 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [x] Tambah unit test menyeluruh untuk isolasi query Global vs Personal (memastikan user A tidak pernah bisa melihat/memutar track milik user B).
 
 ### Fase 2 — Backend API Player Mandiri, Vault Pribadi & BYO R2
-- [ ] Implementasi endpoint `/api/v1/library/*` (albums, artists, tracks, stream presigned, lyrics) dengan filter `scope=all|global|personal`.
-- [ ] Implementasi `/api/v1/playlists/*`, `/api/v1/favorites/*`, `/api/v1/history`, dan `/api/v1/me/subsonic-token`.
-- [ ] Implementasi `/api/v1/me/vault/*` (kuota GB, upload chunked 16 MiB ke prefix terisolasi `vault/<user_id>/...`, auto-organize, hapus + sinkron kuota).
-- [ ] Implementasi `/api/v1/me/byo-storage/*` (simpan terenkripsi, uji koneksi, sync/indeks dengan progres realtime + cancel, cache `r2.Client` per user).
-- [ ] Tambah kontrol Admin di `/api/v1/users/{id}/quota` untuk mengatur Tier (`free`/`pro`/`vvip`), kuota GB, dan toggle unlock BYO R2.
-- [ ] Dokumentasikan kontrak API dalam `docs/openapi.yaml` (sebagai fondasi repo `banksal-player`).
+- [x] Implementasi endpoint `/api/v1/library/*` (albums, artists, tracks, stream presigned, lyrics) dengan filter `scope=all|global|personal`.
+- [x] Implementasi `/api/v1/playlists/*`, `/api/v1/favorites/*`, `/api/v1/history`, dan `/api/v1/me/subsonic-token` (plus `/api/v1/me/tokens` Bearer token native).
+- [x] Implementasi `/api/v1/me/vault/*` (kuota GB, upload chunked 16 MiB ke prefix terisolasi `vault/<user_id>/...`, auto-organize, hapus + sinkron kuota).
+- [x] Implementasi `/api/v1/me/byo-storage/*` (simpan terenkripsi, uji koneksi, sync/indeks dengan progres realtime + cancel, cache `r2.Client` per user).
+- [x] Tambah kontrol Admin di `/api/v1/users/{id}/quota` untuk mengatur Tier (`free`/`pro`/`vvip`), kuota GB, dan toggle unlock BYO R2.
+- [x] Dokumentasikan kontrak API dalam `docs/openapi.yaml` (sebagai fondasi repo `banksal-player`).
 
 ### Fase 3 — Kompatibilitas OpenSubsonic (`/rest/*`)
 - [ ] Bangun paket `internal/subsonic` dengan dukungan respons JSON & XML (`f=json|xml`), autentikasi via `subsonic_tokens` (`u`+`t`/`s`, `p`, `apiKey`).

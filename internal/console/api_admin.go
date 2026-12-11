@@ -14,20 +14,26 @@ import (
 // ---- Fase 3: API pengguna, pengaturan, statistik, & event (owner-only) ----
 
 type apiUserDetail struct {
-	ID          int64  `json:"id"`
-	Username    string `json:"username"`
-	Display     string `json:"display"`
-	Role        string `json:"role"`
-	RoleText    string `json:"role_text"`
-	Initial     string `json:"initial"`
-	Disabled    bool   `json:"disabled"`
-	CreatedAt   int64  `json:"created_at"`
-	Created     string `json:"created"`
-	LastLoginAt *int64 `json:"last_login_at,omitempty"`
-	LastLogin   string `json:"last_login"`
-	IsSelf      bool   `json:"is_self"`
-	KeyCount    int    `json:"key_count"`
-	ActiveKeys  int    `json:"active_keys"`
+	ID                int64  `json:"id"`
+	Username          string `json:"username"`
+	Display           string `json:"display"`
+	Role              string `json:"role"`
+	RoleText          string `json:"role_text"`
+	Initial           string `json:"initial"`
+	Tier              string `json:"tier"`
+	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
+	StorageUsedBytes  int64  `json:"storage_used_bytes"`
+	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
+	BYOActive         bool   `json:"byo_active"`
+	BYOExpiresAt      *int64 `json:"byo_expires_at,omitempty"`
+	Disabled          bool   `json:"disabled"`
+	CreatedAt         int64  `json:"created_at"`
+	Created           string `json:"created"`
+	LastLoginAt       *int64 `json:"last_login_at,omitempty"`
+	LastLogin         string `json:"last_login"`
+	IsSelf            bool   `json:"is_self"`
+	KeyCount          int    `json:"key_count"`
+	ActiveKeys        int    `json:"active_keys"`
 }
 
 func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
@@ -43,20 +49,26 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 		}
 	}
 	return apiUserDetail{
-		ID:          row.ID,
-		Username:    row.Username,
-		Display:     row.Display,
-		Role:        row.Role,
-		RoleText:    row.RoleText,
-		Initial:     row.Initial,
-		Disabled:    row.Disabled,
-		CreatedAt:   row.CreatedAt,
-		Created:     row.Created,
-		LastLoginAt: u.LastLoginAt,
-		LastLogin:   row.LastLogin,
-		IsSelf:      row.IsSelf,
-		KeyCount:    row.KeyCount,
-		ActiveKeys:  row.ActiveKeys,
+		ID:                row.ID,
+		Username:          row.Username,
+		Display:           row.Display,
+		Role:              row.Role,
+		RoleText:          row.RoleText,
+		Initial:           row.Initial,
+		Tier:              string(u.Tier),
+		StorageQuotaBytes: u.StorageQuotaBytes,
+		StorageUsedBytes:  u.StorageUsedBytes,
+		BYOStorageEnabled: u.BYOStorageEnabled,
+		BYOActive:         u.BYOActive(nowUnix),
+		BYOExpiresAt:      u.BYOExpiresAt,
+		Disabled:          row.Disabled,
+		CreatedAt:         row.CreatedAt,
+		Created:           row.Created,
+		LastLoginAt:       u.LastLoginAt,
+		LastLogin:         row.LastLogin,
+		IsSelf:            row.IsSelf,
+		KeyCount:          row.KeyCount,
+		ActiveKeys:        row.ActiveKeys,
 	}
 }
 
@@ -143,6 +155,84 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user": s.toAPIUserDetail(created, sess.Identity.UserID),
+	})
+}
+
+// handleAPIUsersQuotaPatch mengatur tier, kuota GB Vault Pribadi, serta toggle
+// unlock BYO R2 untuk satu akun (khusus owner).
+func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	id := atoi64(r.PathValue("id"))
+	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	var body struct {
+		Tier              *string  `json:"tier"`
+		StorageQuotaBytes *int64   `json:"storage_quota_bytes"`
+		StorageQuotaGB    *float64 `json:"storage_quota_gb"`
+		BYOStorageEnabled *bool    `json:"byo_storage_enabled"`
+		BYOExpiresAt      *int64   `json:"byo_expires_at"`
+		ClearBYOExpiry    bool     `json:"clear_byo_expiry"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	var patch store.UserQuotaPatch
+	if body.Tier != nil {
+		t := store.Tier(strings.ToLower(strings.TrimSpace(*body.Tier)))
+		if !t.Valid() {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau vvip."})
+			return
+		}
+		patch.Tier = &t
+	}
+	if body.StorageQuotaBytes != nil {
+		v := *body.StorageQuotaBytes
+		patch.StorageQuotaBytes = &v
+	} else if body.StorageQuotaGB != nil {
+		if *body.StorageQuotaGB < 0 {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid storage_quota_gb", Field: "storage_quota_gb"})
+			return
+		}
+		v := int64(*body.StorageQuotaGB * float64(1<<30))
+		patch.StorageQuotaBytes = &v
+	}
+	if body.BYOStorageEnabled != nil {
+		v := *body.BYOStorageEnabled
+		patch.BYOStorageEnabled = &v
+	}
+	if body.ClearBYOExpiry {
+		var nilPtr *int64
+		patch.BYOExpiresAt = &nilPtr
+	} else if body.BYOExpiresAt != nil {
+		v := *body.BYOExpiresAt
+		p := &v
+		patch.BYOExpiresAt = &p
+	}
+
+	if err := store.UpdateUserQuota(s.db, id, patch); err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid quota", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update quota"})
+		return
+	}
+	updated, err := store.UserByID(s.db, id)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load user"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": s.toAPIUserDetail(updated, sess.Identity.UserID),
 	})
 }
 

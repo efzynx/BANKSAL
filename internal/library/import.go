@@ -267,25 +267,39 @@ func (s *ImportStats) note(msg string) {
 	}
 }
 
-// IndexObject memasukkan satu objek storage (R2) ke katalog tanpa memerlukan
-// salinan permanen di disk: objek dialirkan sekali ke berkas sementara sambil
-// di-hash, tag dibaca dari berkas sementara itu, lalu berkasnya dihapus.
-//
-// Ini jalan masuk untuk koleksi yang hanya ada di bucket (folder dibuat lewat
-// dashboard R2). Kunci objek yang disimpan = key relatif terhadap R2_PREFIX,
-// sama dengan yang dipakai importer disk.
+// TrackOwnership menentukan kepemilikan track saat indeks/unggah:
+// Scope kosong = katalog global; Scope "personal" = Vault Pribadi milik OwnerUserID
+// (opsional menunjuk StorageID untuk BYO R2).
+type TrackOwnership struct {
+	Scope       string
+	OwnerUserID *int64
+	StorageID   *string
+}
+
+// IndexObject memasukkan satu objek storage (R2) ke katalog global.
 func IndexObject(ctx context.Context, db *sql.DB, st storage.Store, key string) (store.Track, store.UpsertOutcome, error) {
 	return IndexObjectProgress(ctx, db, st, key, nil)
 }
 
-// IndexObjectProgress sama seperti IndexObject, dengan callback progres unduh
-// (bytesDone, bytesTotal) yang dipanggil secara berkala selama streaming objek
-// dan berhenti segera bila ctx dibatalkan.
+// IndexObjectProgress sama seperti IndexObject dengan callback progres unduh.
 func IndexObjectProgress(
 	ctx context.Context,
 	db *sql.DB,
 	st storage.Store,
 	key string,
+	onProgress func(done, total int64),
+) (store.Track, store.UpsertOutcome, error) {
+	return IndexObjectScoped(ctx, db, st, key, TrackOwnership{}, onProgress)
+}
+
+// IndexObjectScoped mengindeks satu objek dari storage (utama maupun BYO R2)
+// dengan kepemilikan eksplisit (global atau personal).
+func IndexObjectScoped(
+	ctx context.Context,
+	db *sql.DB,
+	st storage.Store,
+	key string,
+	own TrackOwnership,
 	onProgress func(done, total int64),
 ) (store.Track, store.UpsertOutcome, error) {
 	var zero store.Track
@@ -368,6 +382,9 @@ func IndexObjectProgress(
 		return zero, store.TrackNone, err
 	}
 	track := trackFromTags(key, key, size, tags, hex.EncodeToString(h.Sum(nil)))
+	track.Scope = own.Scope
+	track.OwnerUserID = own.OwnerUserID
+	track.StorageID = own.StorageID
 	if len(tags.CoverData) > 0 {
 		if cover, ok := normalizeCover(tags.CoverData); ok {
 			if err := store.UpsertCover(db, cover); err != nil {
@@ -396,6 +413,21 @@ func UploadAndIndexFile(
 	size int64,
 	prefix, filename string,
 	autoOrganize bool,
+) (store.Track, store.UpsertOutcome, error) {
+	return UploadAndIndexFileScoped(ctx, db, st, tmp, size, prefix, filename, autoOrganize, TrackOwnership{})
+}
+
+// UploadAndIndexFileScoped sama seperti UploadAndIndexFile dengan kepemilikan
+// eksplisit (katalog global atau Vault Pribadi/BYO R2 milik satu akun).
+func UploadAndIndexFileScoped(
+	ctx context.Context,
+	db *sql.DB,
+	st storage.Store,
+	tmp *os.File,
+	size int64,
+	prefix, filename string,
+	autoOrganize bool,
+	own TrackOwnership,
 ) (store.Track, store.UpsertOutcome, error) {
 	var zero store.Track
 	if db == nil {
@@ -452,6 +484,9 @@ func UploadAndIndexFile(
 	}
 
 	track := trackFromTags(base, key, size, tags, shaHex)
+	track.Scope = own.Scope
+	track.OwnerUserID = own.OwnerUserID
+	track.StorageID = own.StorageID
 	if len(tags.CoverData) > 0 {
 		if cover, ok := normalizeCover(tags.CoverData); ok {
 			if err := store.UpsertCover(db, cover); err != nil {
@@ -464,9 +499,28 @@ func UploadAndIndexFile(
 	if err != nil {
 		return zero, out, err
 	}
-	if meta, merr := store.TracksMetaByPath(db, []string{key}); merr == nil {
-		if saved, ok := meta[key]; ok {
-			track = saved
+	if own.Scope == "" || own.Scope == store.TrackScopeGlobal {
+		if meta, merr := store.TracksMetaByPath(db, []string{key}); merr == nil {
+			if saved, ok := meta[key]; ok {
+				track = saved
+			}
+		}
+	} else if own.OwnerUserID != nil {
+		storageID := ""
+		if own.StorageID != nil {
+			storageID = *own.StorageID
+		}
+		if rows, _, lerr := store.ListTracksScoped(db, *own.OwnerUserID, store.TrackListOpts{
+			Scope:     store.ScopePersonal,
+			StorageID: storageID,
+			Limit:     500,
+		}); lerr == nil {
+			for _, saved := range rows {
+				if saved.Path == key {
+					track = saved
+					break
+				}
+			}
 		}
 	}
 	return track, out, nil

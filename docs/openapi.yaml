@@ -1,0 +1,413 @@
+openapi: 3.1.0
+info:
+  title: BANKSAL v2 Native API
+  version: 2.0.0
+  description: >
+    Kontrak REST API resmi BANKSAL v2 untuk Web Player / PWA (Svelte 5) dan klien
+    Desktop/Mobile Native Full Rust (`banksal-player`). Mendukung autentikasi
+    cookie sesi (`banksal_session` + header `X-CSRF-Token` untuk mutasi) serta
+    Bearer Token (`Authorization: Bearer bks_pat_...`) untuk klien native.
+servers:
+  - url: https://api.banksal.example
+    description: Produksi
+  - url: http://127.0.0.1:8080
+    description: Pengembangan lokal
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: banksal_session
+    bearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: bks_pat
+  schemas:
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        field: { type: string }
+        detail: { type: string }
+    PlayerTrack:
+      type: object
+      required: [id, title, artist, album, duration_ms, duration, codec, container, quality, size_bytes, scope, has_lyrics, lyrics_synced, favorite, added_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        album_artist: { type: string }
+        track_no: { type: integer }
+        disc_no: { type: integer }
+        year: { type: integer }
+        duration_ms: { type: integer, format: int64 }
+        duration: { type: integer, format: int64 }
+        codec: { type: string, enum: [flac, alac, aac, mp3, opus] }
+        container: { type: string }
+        quality: { type: string, enum: [LOSSLESS, HIGH] }
+        sample_rate: { type: integer }
+        bit_depth: { type: integer }
+        channels: { type: integer }
+        bitrate: { type: integer, format: int64 }
+        size_bytes: { type: integer, format: int64 }
+        isrc: { type: string }
+        cover_hash: { type: string }
+        cover_url: { type: string }
+        scope: { type: string, enum: [global, personal] }
+        storage_id: { type: string, nullable: true }
+        has_lyrics: { type: boolean }
+        lyrics_synced: { type: boolean }
+        favorite: { type: boolean }
+        added_at: { type: integer, format: int64 }
+    StreamResponse:
+      type: object
+      required: [track_id, url, direct, expires_in, codec, container, quality, mime_type, size_bytes, scope]
+      properties:
+        track_id: { type: string }
+        url: { type: string }
+        direct: { type: boolean, description: "true bila presigned URL langsung ke Cloudflare R2" }
+        expires_in: { type: integer }
+        codec: { type: string }
+        container: { type: string }
+        quality: { type: string }
+        mime_type: { type: string }
+        sample_rate: { type: integer }
+        bit_depth: { type: integer }
+        channels: { type: integer }
+        bitrate: { type: integer, format: int64 }
+        size_bytes: { type: integer, format: int64 }
+        scope: { type: string }
+    LyricsResponse:
+      type: object
+      required: [track_id, synced, text, lines]
+      properties:
+        track_id: { type: string }
+        synced: { type: boolean }
+        text: { type: string }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [time_ms, text]
+            properties:
+              time_ms: { type: integer, format: int64 }
+              text: { type: string }
+    VaultQuota:
+      type: object
+      required: [tier, quota_bytes, used_bytes, remaining_bytes, byo_enabled, byo_active]
+      properties:
+        tier: { type: string, enum: [free, pro, vvip] }
+        quota_bytes: { type: integer, format: int64 }
+        used_bytes: { type: integer, format: int64 }
+        remaining_bytes: { type: integer, format: int64 }
+        byo_enabled: { type: boolean }
+        byo_active: { type: boolean }
+        byo_expires_at: { type: integer, format: int64, nullable: true }
+    BYOStorage:
+      type: object
+      required: [id, label, provider, endpoint, bucket, region, prefix, status, created_at, updated_at]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        provider: { type: string }
+        endpoint: { type: string }
+        bucket: { type: string }
+        region: { type: string }
+        prefix: { type: string }
+        status: { type: string }
+        last_verified_at: { type: integer, format: int64, nullable: true }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+
+security:
+  - sessionCookie: []
+  - bearerToken: []
+
+paths:
+  /api/v1/session:
+    get:
+      summary: Status sesi aktif, CSRF token, info user & kuota
+      security: []
+      responses:
+        "200": { description: Status sesi }
+    post:
+      summary: Login username + kata sandi
+      security: []
+      responses:
+        "200": { description: Login berhasil, menerbitkan cookie banksal_session }
+        "401": { description: Kredensial salah }
+        "429": { description: Terlalu banyak percobaan login }
+    delete:
+      summary: Logout dan hapus cookie sesi
+      responses:
+        "200": { description: Sesi diakhiri }
+
+  /api/v1/library/albums:
+    get:
+      summary: Daftar album (Global, Vault Pribadi, atau Semua)
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: sort, in: query, schema: { type: string, enum: [recent, name, artist, year], default: recent } }
+        - { name: limit, in: query, schema: { type: integer, default: 40 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Daftar album }
+
+  /api/v1/library/artists:
+    get:
+      summary: Daftar artis sesuai scope
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Daftar artis }
+
+  /api/v1/library/tracks:
+    get:
+      summary: Jelajah atau cari track (FTS5 saat q terisi) dengan isolasi per akun
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: artist, in: query, schema: { type: string } }
+        - { name: album, in: query, schema: { type: string } }
+        - { name: storage_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: Daftar track }
+
+  /api/v1/library/tracks/{id}:
+    get:
+      summary: Detail satu track (404 bila milik Vault user lain)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Detail track }
+        "404": { description: Tidak ditemukan }
+
+  /api/v1/library/tracks/{id}/stream:
+    get:
+      summary: Dapatkan URL stream lossless (direct presigned R2 atau /media lokal)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Metadata audio dan URL stream
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamResponse" }
+        "404": { description: Tidak ditemukan }
+
+  /api/v1/library/tracks/{id}/media:
+    get:
+      summary: Streaming Range byte audio langsung untuk storage disk lokal (atau 302 ke R2)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Audio stream penuh }
+        "206": { description: Audio stream partial range }
+        "302": { description: Redirect ke presigned R2 }
+
+  /api/v1/library/tracks/{id}/lyrics:
+    get:
+      summary: Lirik tertanam / LRC sinkron untuk satu track
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Lirik dan baris LRC terparsing
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LyricsResponse" }
+
+  /api/v1/covers/{hash}:
+    get:
+      summary: Gambar sampul terdeduplikasi (immutable ETag)
+      parameters:
+        - { name: hash, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Gambar JPEG/PNG/WebP }
+
+  /api/v1/playlists:
+    get:
+      summary: Daftar playlist milik akun aktif
+      responses: { "200": { description: Daftar playlist } }
+    post:
+      summary: Buat playlist baru
+      responses: { "201": { description: Playlist dibuat } }
+
+  /api/v1/playlists/{id}:
+    get:
+      summary: Detail playlist beserta daftar track terurut
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Detail playlist } }
+    patch:
+      summary: Ubah nama/deskripsi playlist
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Playlist diperbarui } }
+    delete:
+      summary: Hapus playlist
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Playlist dihapus } }
+
+  /api/v1/playlists/{id}/tracks:
+    post:
+      summary: Tambah track (Global atau Vault sendiri) ke akhir playlist
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "201": { description: Track ditambahkan } }
+
+  /api/v1/playlists/{id}/tracks/{position}:
+    delete:
+      summary: Hapus track pada posisi tertentu dari playlist
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: position, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: Track dihapus } }
+
+  /api/v1/favorites:
+    get:
+      summary: Daftar track favorit akun aktif
+      responses: { "200": { description: Daftar favorit } }
+
+  /api/v1/favorites/{trackId}:
+    put:
+      summary: Tandai track sebagai favorit
+      parameters: [{ name: trackId, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Difavoritkan } }
+    delete:
+      summary: Hapus tanda favorit
+      parameters: [{ name: trackId, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Dihapus dari favorit } }
+
+  /api/v1/history:
+    get:
+      summary: Riwayat putar terbaru akun aktif
+      responses: { "200": { description: Riwayat putar } }
+    post:
+      summary: Catat satu pemutaran lagu
+      responses: { "201": { description: Tercatat } }
+
+  /api/v1/me/subsonic-token:
+    get:
+      summary: Status App Password OpenSubsonic akun aktif
+      responses: { "200": { description: Status token Subsonic } }
+    post:
+      summary: Buat/reset App Password OpenSubsonic (tampil sekali)
+      responses: { "201": { description: App Password baru } }
+    delete:
+      summary: Cabut akses OpenSubsonic
+      responses: { "200": { description: Dicabut } }
+
+  /api/v1/me/tokens:
+    get:
+      summary: Daftar Bearer token API native milik akun aktif
+      responses: { "200": { description: Daftar token } }
+    post:
+      summary: Terbitkan Bearer token bks_pat_ baru untuk klien Rust/native
+      responses: { "201": { description: Token baru (plain tampil sekali) } }
+
+  /api/v1/me/tokens/{id}:
+    delete:
+      summary: Cabut satu Bearer token API native
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Dicabut } }
+
+  /api/v1/me/vault/quota:
+    get:
+      summary: Ringkasan tier, batas kuota GB, pemakaian, dan status BYO R2
+      responses:
+        "200":
+          description: Kuota Vault Pribadi
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VaultQuota" }
+
+  /api/v1/me/vault/tracks:
+    get:
+      summary: Daftar track di Vault Pribadi (utama maupun BYO R2)
+      responses: { "200": { description: Daftar track pribadi } }
+
+  /api/v1/me/vault/uploads:
+    post:
+      summary: Mulai sesi unggah ber-chunk (16 MiB) ke Vault Pribadi atau BYO R2
+      responses:
+        "201": { description: Sesi unggah dibuat }
+        "403": { description: Kuota Vault tidak cukup atau BYO belum aktif }
+
+  /api/v1/me/vault/uploads/{id}:
+    put:
+      summary: Kirim satu chunk unggahan (?offset=...)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: offset, in: query, required: true, schema: { type: integer, format: int64 } }
+      responses: { "200": { description: Chunk diterima } }
+    delete:
+      summary: Batalkan sesi unggahan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Dibatalkan } }
+
+  /api/v1/me/vault/uploads/{id}/complete:
+    post:
+      summary: Finalisasi unggahan, ekstrak tag/cover/lirik, simpan ke R2 & SQLite
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "201": { description: Track pribadi tersimpan } }
+
+  /api/v1/me/vault/delete:
+    post:
+      summary: Hapus satu atau beberapa track Vault Pribadi (+ file R2 & hitung ulang kuota)
+      responses: { "200": { description: Track dihapus } }
+
+  /api/v1/me/byo-storage:
+    get:
+      summary: Daftar konfigurasi BYO R2 milik akun (tanpa kredensial mentah)
+      responses: { "200": { description: Daftar BYO storage } }
+    put:
+      summary: Simpan/perbarui konfigurasi BYO R2 terenkripsi AES-256-GCM
+      responses:
+        "200": { description: BYO storage tersimpan }
+        "400": { description: Endpoint ditolak aturan anti-SSRF atau kredensial kurang }
+        "403": { description: Fitur BYO R2 belum di-unlock pada akun }
+
+  /api/v1/me/byo-storage/{id}:
+    delete:
+      summary: Hapus konfigurasi BYO R2 beserta indeks track-nya
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Dihapus } }
+
+  /api/v1/me/byo-storage/{id}/test:
+    post:
+      summary: Uji koneksi ke bucket BYO R2 memakai klien HTTP anti-SSRF
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Koneksi terverifikasi } }
+
+  /api/v1/me/byo-storage/{id}/sync:
+    post:
+      summary: Mulai job asinkron untuk mengindeks audio pada bucket BYO R2
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "202": { description: Job indeks dimulai } }
+
+  /api/v1/me/byo-storage/jobs/{id}:
+    get:
+      summary: Cek progres realtime job sync BYO R2
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Snapshot progres job } }
+
+  /api/v1/me/byo-storage/jobs/{id}/cancel:
+    post:
+      summary: Batalkan job sync BYO R2 yang sedang berjalan
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Job dibatalkan } }
+
+  /api/v1/users/{id}/quota:
+    patch:
+      summary: "(Owner-only) Atur tier, batas kuota GB, dan unlock BYO R2 satu akun"
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Kuota & tier akun diperbarui }
+        "403": { description: Khusus owner }

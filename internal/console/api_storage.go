@@ -486,6 +486,31 @@ func (m *indexJobManager) get(id string) (apiIndexJob, bool) {
 	return j.snapshot(), true
 }
 
+// getForUser mengambil snapshot job hanya bila dimiliki oleh userID.
+func (m *indexJobManager) getForUser(id string, userID int64) (apiIndexJob, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sweepLocked(m.now())
+	j, ok := m.jobs[id]
+	if !ok || j.userID != userID {
+		return apiIndexJob{}, false
+	}
+	return j.snapshot(), true
+}
+
+// cancelJobForUser membatalkan job hanya bila dimiliki oleh userID.
+func (m *indexJobManager) cancelJobForUser(id string, userID int64) (apiIndexJob, bool) {
+	m.mu.Lock()
+	j, ok := m.jobs[id]
+	owned := ok && j.userID == userID
+	m.mu.Unlock()
+	if !owned {
+		return apiIndexJob{}, false
+	}
+	return m.cancelJob(id)
+}
+
 // currentForSession mengembalikan job yang sedang berjalan untuk sesi ini,
 // atau job terakhir yang baru selesai dalam jendela retensi.
 func (m *indexJobManager) currentForSession(sessionToken string) (apiIndexJob, bool) {

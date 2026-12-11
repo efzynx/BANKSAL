@@ -33,10 +33,15 @@ type apiSession struct {
 }
 
 type apiUser struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Display  string `json:"display"`
-	Role     string `json:"role"`
+	ID                int64  `json:"id"`
+	Username          string `json:"username"`
+	Display           string `json:"display"`
+	Role              string `json:"role"`
+	Tier              string `json:"tier"`
+	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
+	StorageUsedBytes  int64  `json:"storage_used_bytes"`
+	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
+	BYOActive         bool   `json:"byo_active"`
 }
 
 type apiServer struct {
@@ -63,7 +68,7 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token")
 			h.Set("Access-Control-Max-Age", "600")
 			// Retry-After dibaca frontend saat 429 login supaya bisa menampilkan
 			// hitung mundur, bukan angka karangan.
@@ -127,7 +132,17 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 	}
 	out.Authenticated = true
 	out.CSRF = sess.CSRF
-	out.User = &apiUser{ID: u.ID, Username: u.Username, Display: u.DisplayName, Role: string(u.Role)}
+	out.User = &apiUser{
+		ID:                u.ID,
+		Username:          u.Username,
+		Display:           u.DisplayName,
+		Role:              string(u.Role),
+		Tier:              string(u.Tier),
+		StorageQuotaBytes: u.StorageQuotaBytes,
+		StorageUsedBytes:  u.StorageUsedBytes,
+		BYOStorageEnabled: u.BYOStorageEnabled,
+		BYOActive:         u.BYOActive(s.now().Unix()),
+	}
 	out.Server.Dashboard = s.homePath(sess)
 	return out
 }
@@ -205,10 +220,11 @@ func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiUserMutate mewajibkan sesi aktif + header X-CSRF-Token yang cocok dengan sesi.
+// apiUserMutate mewajibkan sesi aktif + header X-CSRF-Token (untuk sesi cookie)
+// atau Bearer token API native (tanpa cookie, sehingga tidak rentan CSRF).
 func (s *server) apiUserMutate(h apiAuthHandler) http.Handler {
 	return s.apiUserGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
-		if !apiCheckCSRF(r, sess) {
+		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
 			return
 		}
@@ -228,10 +244,11 @@ func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiOwnerMutate mewajibkan sesi aktif berperan owner + header X-CSRF-Token.
+// apiOwnerMutate mewajibkan sesi aktif berperan owner + header X-CSRF-Token
+// (atau Bearer token milik owner).
 func (s *server) apiOwnerMutate(h apiAuthHandler) http.Handler {
 	return s.apiOwnerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
-		if !apiCheckCSRF(r, sess) {
+		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
 			return
 		}
@@ -239,9 +256,36 @@ func (s *server) apiOwnerMutate(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiAuthenticate memeriksa cookie sesi dan status aktif akun di DB. Gagal
-// selalu dijawab 401 JSON (tidak pernah 302 atau HTML).
+// isBearerRequest melaporkan apakah request membawa header Authorization: Bearer.
+func isBearerRequest(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
+}
+
+// apiAuthenticate memeriksa Bearer token (untuk klien native Rust) atau cookie
+// sesi, lalu memverifikasi status aktif akun di DB. Gagal selalu 401 JSON.
 func (s *server) apiAuthenticate(w http.ResponseWriter, r *http.Request) (auth.Session, *store.User, bool) {
+	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+		plain := strings.TrimSpace(rawAuth[7:])
+		tok, err := store.FindAPIToken(s.db, plain)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+			return auth.Session{}, nil, false
+		}
+		u, err := store.UserByID(s.db, tok.UserID)
+		if err != nil || !u.Active() {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+			return auth.Session{}, nil, false
+		}
+		store.TouchAPIToken(s.db, tok.ID)
+		return auth.Session{
+			Identity: auth.Identity{
+				UserID:   u.ID,
+				Username: u.Username,
+				Role:     string(u.Role),
+			},
+		}, u, true
+	}
+
 	sess, ok := s.apiIdentity(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
