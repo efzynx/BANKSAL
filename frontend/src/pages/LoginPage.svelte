@@ -160,5 +160,5 @@
     </div>
   </div>
 
-  <p class="auth__caption">BANKSAL · BitChord Desktop Console</p>
+  <p class="auth__caption">BANKSAL · Personal Lossless Vault</p>
 </main>

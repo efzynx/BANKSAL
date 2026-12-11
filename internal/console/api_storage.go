@@ -151,7 +151,7 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Penghapusan objek hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+			Detail: "Penghapusan objek hanya tersedia saat R2 terkonfigurasi.",
 		})
 		return
 	}
@@ -635,7 +635,7 @@ func (s *server) handleAPIStorageIndexStart(w http.ResponseWriter, r *http.Reque
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusConflict, apiError{
 			Error:  "storage unavailable",
-			Detail: "Penjelajah hanya tersedia pada LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+			Detail: "Penjelajah hanya tersedia saat R2 terkonfigurasi.",
 		})
 		return
 	}
@@ -807,7 +807,7 @@ func (s *server) handleAPIStorageOrganizePreview(w http.ResponseWriter, r *http.
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Auto-sync folder hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+			Detail: "Auto-sync folder hanya tersedia saat R2 terkonfigurasi.",
 		})
 		return
 	}
@@ -854,7 +854,7 @@ func (s *server) handleAPIStorageOrganizeStart(w http.ResponseWriter, r *http.Re
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Auto-sync folder hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+			Detail: "Auto-sync folder hanya tersedia saat R2 terkonfigurasi.",
 		})
 		return
 	}
@@ -1046,7 +1046,7 @@ type storageVM struct {
 func (s *server) storagePage(ctx context.Context, prefix, token, status string) (*storageVM, error) {
 	vm := &storageVM{Prefix: prefix, Available: false, Status: status}
 	if s.blob == nil || !s.cfg.R2Configured() {
-		vm.Reason = "Penjelajah hanya tersedia pada LIBRARY_MODE=local dengan R2 terkonfigurasi. " +
+		vm.Reason = "Penjelajah hanya tersedia saat R2 terkonfigurasi. " +
 			"Pada mode disk, berkas dibaca dari mesin ini dan tidak punya kunci objek."
 		return vm, nil
 	}

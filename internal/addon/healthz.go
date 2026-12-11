@@ -8,18 +8,15 @@ import (
 
 // healthDoc adalah bentuk /<key>/healthz (§6.3).
 type healthDoc struct {
-	OK        bool     `json:"ok"`
-	Auth      string   `json:"auth"`
-	Hosts     []string `json:"hosts"`
-	Catalogue string   `json:"catalogue"`
-	Cached    int      `json:"cached"`
-	Key       string   `json:"key"`
-	Unlimited bool     `json:"unlimited"`
-	// UpstreamSession melaporkan apakah token `s` untuk endpoint audio sudah
-	// dititipkan operator. false = semua audio akan 502 session expired.
-	UpstreamSession bool           `json:"upstream_session"`
-	Daily           healthDaily    `json:"daily"`
-	KeyDaily        healthKeyDaily `json:"keyDaily"`
+	OK        bool           `json:"ok"`
+	Auth      string         `json:"auth"`
+	Hosts     []string       `json:"hosts"`
+	Catalogue string         `json:"catalogue"`
+	Cached    int            `json:"cached"`
+	Key       string         `json:"key"`
+	Unlimited bool           `json:"unlimited"`
+	Daily     healthDaily    `json:"daily"`
+	KeyDaily  healthKeyDaily `json:"keyDaily"`
 }
 
 // healthDaily adalah bagian harian global.
@@ -53,18 +50,10 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	settings := s.settings()
 
 	hosts := []string{}
-	if s.cfg != nil && len(s.cfg.BitchordHosts) > 0 {
-		hosts = append(hosts, s.cfg.BitchordHosts...)
+	if s.cfg != nil && len(s.cfg.AddonHosts) > 0 {
+		hosts = append(hosts, s.cfg.AddonHosts...)
 	}
-	catalogue := ""
-	if s.cfg != nil {
-		catalogue = s.cfg.CatalogBase
-	}
-	if s.lib != nil {
-		// Mode local: katalognya SQLite di instance ini. Nilai "local" supaya
-		// operator tidak mengira upstream masih yang menjawab.
-		catalogue = "local"
-	}
+	catalogue := "local"
 
 	var (
 		usedBytes int64
@@ -90,14 +79,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, healthDoc{
 		OK:        true,
-		Auth:      s.cfg.BitchordAuthMode,
+		Auth:      s.cfg.AddonAuthMode,
 		Hosts:     hosts,
 		Catalogue: catalogue,
 		Cached:    s.cachedTracks(),
 		Key:       key.Hint,
 		Unlimited: key.Unlimited,
-
-		UpstreamSession: s.up != nil && s.up.SessionConfigured(),
 		Daily: healthDaily{
 			Day:         snap.Day,
 			UsedBytes:   snap.GlobalBytes,

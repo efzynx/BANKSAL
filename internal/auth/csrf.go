@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	// CSRFCookieName adalah cookie token CSRF anonim untuk form portal publik.
-	// Portal tidak punya sesi, jadi pengamannya token double-submit: nilai di
-	// cookie harus sama dengan field "csrf" yang dirender server ke HTML.
-	CSRFCookieName = "bd_csrf"
+	// CSRFCookieName adalah cookie token CSRF anonim untuk form publik.
+	CSRFCookieName = "banksal_csrf"
+	// LegacyCSRFCookieName dipertahankan untuk transisi cookie lama.
+	LegacyCSRFCookieName = "bd_csrf"
 	// CSRFTTL adalah umur token anonim: 2 jam, cukup untuk satu kunjungan
 	// (termasuk mengisi form dengan tenang) tanpa menyimpan state di server.
 	CSRFTTL = 2 * time.Hour
@@ -57,11 +57,13 @@ func CSRFCookie(r *http.Request) (string, bool) {
 	if r == nil {
 		return "", false
 	}
-	c, err := r.Cookie(CSRFCookieName)
-	if err != nil || !validCSRFToken(c.Value) {
-		return "", false
+	for _, name := range []string{CSRFCookieName, LegacyCSRFCookieName} {
+		c, err := r.Cookie(name)
+		if err == nil && validCSRFToken(c.Value) {
+			return c.Value, true
+		}
 	}
-	return c.Value, true
+	return "", false
 }
 
 // CheckAnonymousCSRF membandingkan field form "csrf" dengan cookie bd_csrf

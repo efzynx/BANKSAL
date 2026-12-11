@@ -74,35 +74,6 @@ func TestKeyCacheNegativeEntry(t *testing.T) {
 	}
 }
 
-// TestHintForUsesIndex membuktikan hintFor membaca indeks trackID → format,
-// termasuk saat hasil pencarian diganti dan entri lama dievict.
-func TestHintForUsesIndex(t *testing.T) {
-	env := newTestEnv(t)
-
-	env.srv.searchPut("q1", []searchTrack{
-		{ID: "t-flac", Format: "flac"},
-		{ID: "t-mp4", Format: "mp4"},
-	})
-	if _, container, _ := env.srv.hintFor("t-mp4"); container != "mp4" {
-		t.Fatalf("hintFor(t-mp4) container = %q, mau mp4", container)
-	}
-	if _, container, _ := env.srv.hintFor("t-flac"); container != "flac" {
-		t.Fatalf("hintFor(t-flac) container = %q, mau flac", container)
-	}
-
-	// Query yang sama ditimpa: track lama harus hilang dari indeks.
-	env.srv.searchPut("q1", []searchTrack{{ID: "t-new", Format: "flac"}})
-	if _, container, _ := env.srv.hintFor("t-mp4"); container != "flac" {
-		t.Fatalf("hintFor setelah timpa = %q, mau default flac", container)
-	}
-	env.srv.searchMu.Lock()
-	refs := len(env.srv.trackFormats)
-	env.srv.searchMu.Unlock()
-	if refs != 1 {
-		t.Fatalf("trackFormats berisi %d track, mau 1", refs)
-	}
-}
-
 // BenchmarkResolveKeySQL adalah pembanding "sebelum": satu sha256 + SELECT per
 // request, persis jalur authorize() lama (audit §5.2).
 func BenchmarkResolveKeySQL(b *testing.B) {

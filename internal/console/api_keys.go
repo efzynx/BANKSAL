@@ -1,20 +1,16 @@
 package console
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/efzynx/banksal/internal/auth"
-	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/store"
-	"github.com/efzynx/banksal/internal/upstream"
 )
 
 // ---- Fase 2: API katalog (/api/v1/tracks) & key (/api/v1/keys) ------------
@@ -22,8 +18,6 @@ import (
 const (
 	apiDefaultTrackLimit = 15
 	apiMaxTrackLimit     = 100
-	apiMaxReleaseTitles  = 8
-	apiReleaseWorkers    = 4
 	apiDefaultKeyLimit   = 10
 	apiMaxKeyLimit       = 100
 )
@@ -46,8 +40,7 @@ type apiTracksResponse struct {
 	Error  string     `json:"error,omitempty"`
 }
 
-// handleAPITracks mencari katalog pada mode lokal (FTS5) maupun upstream.
-// Bentuk field hasil sama persis dengan /search BitChord.
+// handleAPITracks mencari katalog lokal (SQLite FTS5).
 func (s *server) handleAPITracks(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
@@ -74,11 +67,7 @@ func (s *server) handleAPITracks(w http.ResponseWriter, r *http.Request, _ auth.
 		limit = n
 	}
 
-	if s.cfg.LibraryMode == config.LibraryLocal {
-		s.handleAPITracksLocal(w, r, q, limit)
-		return
-	}
-	s.handleAPITracksUpstream(w, r, q, limit)
+	s.handleAPITracksLocal(w, r, q, limit)
 }
 
 func (s *server) handleAPITracksLocal(w http.ResponseWriter, r *http.Request, q string, limit int) {
@@ -153,114 +142,6 @@ func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.S
 	}
 }
 
-func (s *server) handleAPITracksUpstream(w http.ResponseWriter, r *http.Request, q string, limit int) {
-	if s.up == nil {
-		writeJSON(w, http.StatusBadGateway, apiTracksResponse{
-			Tracks: []apiTrack{},
-			Error:  "catalogue unreachable",
-		})
-		return
-	}
-	payload, err := s.up.Search(r.Context(), q)
-	if err != nil {
-		var rl *upstream.ErrRateLimited
-		if errors.As(err, &rl) {
-			w.Header().Set("Retry-After", strconv.Itoa(rl.RetryAfter))
-			writeJSON(w, http.StatusTooManyRequests, apiTracksResponse{
-				Tracks: []apiTrack{},
-				Error:  "upstream rate limited",
-			})
-			return
-		}
-		writeJSON(w, http.StatusBadGateway, apiTracksResponse{
-			Tracks: []apiTrack{},
-			Error:  "catalogue unreachable",
-		})
-		return
-	}
-
-	kept := make([]upstream.Track, 0, limit)
-	for _, t := range payload.Tracks {
-		if !t.Playable || strings.TrimSpace(t.ID) == "" {
-			continue
-		}
-		kept = append(kept, t)
-		if len(kept) >= limit {
-			break
-		}
-	}
-
-	ids := make([]string, 0, apiMaxReleaseTitles)
-	seen := make(map[string]struct{}, apiMaxReleaseTitles)
-	for _, t := range kept {
-		if t.ReleaseID == "" {
-			continue
-		}
-		if _, dup := seen[t.ReleaseID]; dup {
-			continue
-		}
-		seen[t.ReleaseID] = struct{}{}
-		ids = append(ids, t.ReleaseID)
-		if len(ids) >= apiMaxReleaseTitles {
-			break
-		}
-	}
-	albums := s.apiReleaseTitles(r.Context(), ids)
-
-	out := make([]apiTrack, 0, len(kept))
-	for _, t := range kept {
-		out = append(out, apiTrack{
-			ID:           t.ID,
-			Title:        t.Title,
-			Artist:       apiArtistNames(t.ArtistNames),
-			Album:        albums[t.ReleaseID],
-			Duration:     apiSecondsOf(t.DurationMS),
-			ArtworkURL:   t.Artwork,
-			Format:       "flac",
-			AudioQuality: "LOSSLESS",
-			ISRC:         t.ISRC,
-		})
-	}
-	writeJSON(w, http.StatusOK, apiTracksResponse{Tracks: out})
-}
-
-func (s *server) apiReleaseTitles(ctx context.Context, ids []string) map[string]string {
-	out := make(map[string]string, len(ids))
-	if len(ids) == 0 || s.up == nil {
-		return out
-	}
-	workers := apiReleaseWorkers
-	if workers > len(ids) {
-		workers = len(ids)
-	}
-	var (
-		mu sync.Mutex
-		wg sync.WaitGroup
-	)
-	queue := make(chan string)
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
-			for id := range queue {
-				title, err := s.up.ReleaseTitle(ctx, id)
-				if err != nil {
-					continue
-				}
-				mu.Lock()
-				out[id] = title
-				mu.Unlock()
-			}
-		}()
-	}
-	for _, id := range ids {
-		queue <- id
-	}
-	close(queue)
-	wg.Wait()
-	return out
-}
-
 func apiContainerOf(codec string) string {
 	switch codec {
 	case "alac", "aac":
@@ -279,26 +160,6 @@ func apiQualityOf(codec string) string {
 	default:
 		return "HIGH"
 	}
-}
-
-func apiArtistNames(names []string) string {
-	cleaned := make([]string, 0, len(names))
-	for _, n := range names {
-		if n = strings.TrimSpace(n); n != "" {
-			cleaned = append(cleaned, n)
-		}
-	}
-	if len(cleaned) == 0 {
-		return "Unknown Artist"
-	}
-	return strings.Join(cleaned, ", ")
-}
-
-func apiSecondsOf(ms float64) int64 {
-	if ms <= 0 {
-		return 0
-	}
-	return int64(math.Round(ms / 1000))
 }
 
 // ---- API keys -------------------------------------------------------------

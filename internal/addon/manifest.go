@@ -86,5 +86,5 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", manifestMaxAge)
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(buildManifest(s.cfg.BitchordAuthMode, s.version))
+	_ = json.NewEncoder(w).Encode(buildManifest(s.cfg.AddonAuthMode, s.version))
 }

@@ -161,10 +161,12 @@ func run() (err error) {
 		"portal_addr", cfg.PortalAddr,
 		"addon_addr", cfg.AddonAddr,
 		"db_path", cfg.DBPath,
-		"cache_dir", cfg.CacheDir,
-		"auth_mode", cfg.BitchordAuthMode,
+		"auth_mode", cfg.AddonAuthMode,
 		"log_level", cfg.LogLevel,
 	)
+	for _, w := range cfg.Warnings {
+		logger.Warn("konfigurasi usang", "detail", w)
+	}
 
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
@@ -213,24 +215,17 @@ func run() (err error) {
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
 
-	// Mode local: katalog dari SQLite + byte dari storage. Mode upstream
-	// membiarkan lib nil, dan addon memakai jalur lama apa adanya.
-	var lib *library.Library
-	// st dipakai bersama: addon menyajikan byte, konsol menampilkan penjelajah
-	// bucket. Nil pada mode upstream (tidak ada storage sendiri).
-	var st storage.Store
-	if cfg.LibraryMode == config.LibraryLocal {
-		st, err = buildStorage(cfg)
-		if err != nil {
-			return err
-		}
-		lib = library.New(db, st)
-		logger.Info("pustaka lokal aktif",
-			"storage", storageName(cfg),
-			"library_dir", cfg.LibraryDir,
-			"bucket", cfg.R2Bucket,
-			"presign_ttl", cfg.PresignTTLSeconds)
+	// Katalog dari SQLite + byte audio dari storage (Cloudflare R2 atau disk lokal).
+	st, err := buildStorage(cfg)
+	if err != nil {
+		return err
 	}
+	lib := library.New(db, st)
+	logger.Info("pustaka aktif",
+		"storage", storageName(cfg),
+		"library_dir", cfg.LibraryDir,
+		"bucket", cfg.R2Bucket,
+		"presign_ttl", cfg.PresignTTLSeconds)
 
 	portalHandler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Storage: st})
 	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{

@@ -357,3 +357,45 @@ func TestBodyLimitHelper(t *testing.T) {
 		t.Fatalf("code=%d, mau 413", rec.Code)
 	}
 }
+
+// TestLegacySessionCookieFallback memastikan cookie lama bd_session masih dibaca
+// oleh Get dan dibersihkan oleh Destroy selama masa transisi ke banksal_session.
+func TestLegacySessionCookieFallback(t *testing.T) {
+	m := auth.NewManager(false)
+	rec := httptest.NewRecorder()
+	sess := m.NewSession(rec, httptest.NewRequest(http.MethodPost, "/masuk", nil))
+
+	// Pastikan cookie baru memakai banksal_session.
+	var foundNew bool
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.CookieName && c.Value == sess.Token {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatalf("NewSession tidak mengirim cookie %q", auth.CookieName)
+	}
+
+	// Kirim token lewat nama cookie lama bd_session: tetap dikenali.
+	rLegacy := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	rLegacy.AddCookie(&http.Cookie{Name: auth.LegacyCookieName, Value: sess.Token})
+	if got, ok := m.Get(rLegacy); !ok || got.Token != sess.Token {
+		t.Fatalf("Get tidak membaca cookie lama %q: ok=%v", auth.LegacyCookieName, ok)
+	}
+
+	// Destroy harus menghapus sesi di memori dan mengirim MaxAge=-1 untuk kedua nama.
+	recOut := httptest.NewRecorder()
+	m.Destroy(recOut, rLegacy)
+	if _, ok := m.Get(rLegacy); ok {
+		t.Fatal("sesi masih aktif setelah Destroy")
+	}
+	cleared := map[string]bool{}
+	for _, c := range recOut.Result().Cookies() {
+		if c.MaxAge < 0 {
+			cleared[c.Name] = true
+		}
+	}
+	if !cleared[auth.CookieName] || !cleared[auth.LegacyCookieName] {
+		t.Fatalf("Destroy harus membersihkan kedua cookie: %v", cleared)
+	}
+}

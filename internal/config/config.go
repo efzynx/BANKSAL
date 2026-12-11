@@ -22,47 +22,29 @@ import (
 // WIB adalah zona Asia/Jakarta sebagai offset tetap (tanpa basis data tz).
 var WIB = time.FixedZone("WIB", 7*3600)
 
-// Default nilai env (docs/ARCHITECTURE.md §4).
+// Default nilai env.
 const (
-	defaultPortalAddr          = ":8080"
-	defaultAddonAddr           = ":8081"
-	defaultDBPath              = "data/banksal.db"
-	defaultCacheDir            = ".cache"
-	defaultBitchordAuthMode    = "log"
-	defaultCatalogBase         = "https://tracks.monochrome.st"
-	defaultUserAgent           = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	defaultDailyTracksPerIP    = 120
-	defaultDailyBudgetGB       = 20
-	defaultMediaConcurrency    = 3
-	defaultKeyTTLDays          = 30
-	defaultKeyMaxDailyTracks   = 60
-	defaultKeyCreatePerHour    = 5
-	defaultStreamTTLSeconds    = 21600
-	defaultDownloadConnections = 6
-	defaultDownloadBlockKB     = 256
-	defaultDownloadFirstKB     = 64
-	defaultDownloadAheadSecs   = 45
-	defaultDownloadAheadMaxMB  = 48
-	defaultDownloadIdleMS      = 20000
-	defaultUpstreamStallMS     = 15000
-	defaultCacheMaxMB          = 2048
-	defaultCachePruneMS        = 60000
-	defaultLogLevel            = "info"
-	// defaultLibraryMode menjaga deploy lama: tanpa LIBRARY_MODE, server tetap
-	// memakai katalog upstream seperti sebelum rename.
-	defaultLibraryMode = LibraryUpstream
+	defaultPortalAddr        = ":8080"
+	defaultAddonAddr         = ":8081"
+	defaultDBPath            = "data/banksal.db"
+	defaultAddonAuthMode     = "log"
+	defaultDailyTracksPerIP  = 120
+	defaultDailyBudgetGB     = 20
+	defaultMediaConcurrency  = 3
+	defaultKeyTTLDays        = 30
+	defaultKeyMaxDailyTracks = 60
+	defaultKeyCreatePerHour  = 5
+	defaultStreamTTLSeconds  = 21600
+	defaultLogLevel          = "info"
+	defaultLibraryMode       = LibraryLocal
 	// defaultPresignTTLSeconds adalah umur presigned URL R2. Pendek dengan
 	// sengaja: URL yang bocor hanya membuka satu track, sebentar.
 	defaultPresignTTLSeconds = 900
 )
 
-// LIBRARY_MODE: sumber katalog. Nilai lain ditolak saat boot, karena salah
-// ketik di sini menentukan apakah pencarian membaca SQLite atau katalog pihak
-// ketiga — tidak boleh jatuh diam-diam ke salah satunya.
+// LIBRARY_MODE: BANKSAL v2 hanya menggunakan katalog sendiri (SQLite FTS5 +
+// storage lokal atau Cloudflare R2). Nilai "upstream" ditolak tegas saat boot.
 const (
-	// LibraryUpstream: perilaku lama (Monochrome + cache blok).
-	LibraryUpstream = "upstream"
-	// LibraryLocal: katalog sendiri (SQLite FTS5) + storage.
 	LibraryLocal = "local"
 )
 
@@ -75,7 +57,6 @@ type Config struct {
 	PortalAddr string // BANKSAL_PORTAL_ADDR (alias lama: PORTAL_ADDR) — listener konsol
 	AddonAddr  string // BANKSAL_ADDON_ADDR  (alias lama: ADDON_ADDR)  — listener addon
 	DBPath     string // BANKSAL_DB_PATH     (alias lama: BD_DB_PATH)
-	CacheDir   string // BANKSAL_CACHE_DIR   (alias lama: BD_CACHE_DIR)
 
 	AdminPassword string // BANKSAL_ADMIN_PASSWORD — wajib tidak kosong
 	Insecure      bool   // BANKSAL_INSECURE — cookie tanpa Secure
@@ -83,7 +64,7 @@ type Config struct {
 	PublicBaseURL string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
 	// WebOrigins adalah origin frontend SPA yang boleh memanggil /api/v1/*
 	// dengan kredensial (BANKSAL_WEB_ORIGINS, dipisah koma). Kosong = tidak ada
-	// origin lintas-situs yang diizinkan; konsol SSR tetap jalan seperti biasa.
+	// origin lintas-situs yang diizinkan.
 	WebOrigins []string
 
 	// TrustedProxies adalah isi TRUSTED_PROXIES apa adanya (CIDR atau IP
@@ -93,15 +74,12 @@ type Config struct {
 	// berarti tidak ada proxy tepercaya — default aman untuk instance telanjang.
 	TrustedNets []*net.IPNet
 
-	BitchordAuthMode string   // BITCHORD_AUTH_MODE — off|log|enforce
-	BitchordHosts    []string // BITCHORD_HOSTS — hostname publik (log/healthz)
+	AddonAuthMode string   // ADDON_AUTH_MODE (alias lama: BITCHORD_AUTH_MODE) — off|log|enforce
+	AddonHosts    []string // ADDON_HOSTS (alias lama: BITCHORD_HOSTS) — hostname publik (log/healthz)
 
-	// LibraryMode memilih sumber katalog: "upstream" (Monochrome, perilaku
-	// lama) atau "local" (koleksi sendiri). Dipilih saat boot, bukan per
-	// request — cache pencarian dan tempat byte berbeda total.
+	// LibraryMode dipertahankan untuk kompatibilitas konfigurasi ("local").
 	LibraryMode string // LIBRARY_MODE
-	// LibraryDir adalah akar berkas audio untuk mode local di disk. Wajib
-	// selama belum ada storage jarak jauh (R2).
+	// LibraryDir adalah akar berkas audio di disk lokal. Wajib bila R2_* kosong.
 	LibraryDir string // BANKSAL_LIBRARY_DIR
 	// PresignTTLSeconds adalah umur presigned URL storage jarak jauh.
 	PresignTTLSeconds int // BANKSAL_PRESIGN_TTL
@@ -116,17 +94,6 @@ type Config struct {
 	R2Endpoint        string // R2_ENDPOINT — kosong = https://<account>.r2.cloudflarestorage.com
 	R2Prefix          string // R2_PREFIX — awalan key objek, opsional
 
-	CatalogBase       string   // CATALOG_BASE
-	UpstreamFallbacks []string // UPSTREAM_FALLBACKS
-	StreamBase        []string // STREAM_BASE — kosong = ikut katalog
-	UpstreamUserAgent string   // UPSTREAM_USER_AGENT
-	// UpstreamSession adalah token `s` statis untuk endpoint audio
-	// (UPSTREAM_SESSION). Kosong = tidak ditempelkan.
-	UpstreamSession string
-	// UpstreamSessionFile adalah path file token `s` yang dibaca ulang tanpa
-	// restart (UPSTREAM_SESSION_FILE). Menang atas UpstreamSession bila ada.
-	UpstreamSessionFile string
-
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
 	MediaConcurrency  int // MEDIA_CONCURRENCY
@@ -135,47 +102,28 @@ type Config struct {
 	KeyCreatePerHour  int // KEY_CREATE_PER_HOUR
 	StreamTTLSeconds  int // STREAM_TTL_SECONDS
 
-	DownloadConnections  int // DOWNLOAD_CONNECTIONS
-	DownloadBlockKB      int // DOWNLOAD_BLOCK_KB
-	DownloadFirstKB      int // DOWNLOAD_FIRST_KB
-	DownloadAheadSeconds int // DOWNLOAD_AHEAD_SECONDS
-	DownloadAheadMaxMB   int // DOWNLOAD_AHEAD_MAX_MB
-	DownloadIdleMS       int // DOWNLOAD_IDLE_MS
-	UpstreamStallMS      int // UPSTREAM_STALL_MS
-
-	CacheMaxMB   int // CACHE_MAX_MB
-	CachePruneMS int // CACHE_PRUNE_MS
-
 	LogLevel string // LOG_LEVEL — debug|info|warn|error
+
+	// Warnings menyimpan peringatan non-fatal saat boot (mis. pemakaian nama
+	// env lama BITCHORD_* / BD_* yang sudah digantikan).
+	Warnings []string
 }
 
-// Durations adalah tampilan time.Duration dari field yang bernilai milidetik/detik.
+// Durations adalah tampilan time.Duration dari field yang bernilai detik.
 type Durations struct {
-	StreamTTL     time.Duration
-	DownloadIdle  time.Duration
-	UpstreamStall time.Duration
-	CachePrune    time.Duration
-	DownloadAhead time.Duration
+	StreamTTL time.Duration
 }
 
-// Durations mengubah field detik/milidetik menjadi time.Duration.
+// Durations mengubah field detik menjadi time.Duration.
 func (c *Config) Durations() Durations {
 	return Durations{
-		StreamTTL:     time.Duration(c.StreamTTLSeconds) * time.Second,
-		DownloadIdle:  time.Duration(c.DownloadIdleMS) * time.Millisecond,
-		UpstreamStall: time.Duration(c.UpstreamStallMS) * time.Millisecond,
-		CachePrune:    time.Duration(c.CachePruneMS) * time.Millisecond,
-		DownloadAhead: time.Duration(c.DownloadAheadSeconds) * time.Second,
+		StreamTTL: time.Duration(c.StreamTTLSeconds) * time.Second,
 	}
 }
 
-// Bytes adalah tampilan byte dari field berlabel MB/GB/KB.
+// Bytes adalah tampilan byte dari field berlabel GB.
 type Bytes struct {
-	DailyBudget      int64
-	CacheMax         int64
-	DownloadAheadMax int64
-	DownloadBlock    int64
-	DownloadFirst    int64
+	DailyBudget int64
 }
 
 const (
@@ -183,14 +131,10 @@ const (
 	gb = 1024 * mb
 )
 
-// Bytes mengubah field berlabel MB/GB/KB menjadi byte.
+// Bytes mengubah field berlabel GB menjadi byte.
 func (c *Config) Bytes() Bytes {
 	return Bytes{
-		DailyBudget:      int64(c.DailyBudgetGB) * gb,
-		CacheMax:         int64(c.CacheMaxMB) * mb,
-		DownloadAheadMax: int64(c.DownloadAheadMaxMB) * mb,
-		DownloadBlock:    int64(c.DownloadBlockKB) * 1024,
-		DownloadFirst:    int64(c.DownloadFirstKB) * 1024,
+		DailyBudget: int64(c.DailyBudgetGB) * gb,
 	}
 }
 
@@ -232,33 +176,26 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	l := &loader{lookup: lookup}
 
 	cfg := &Config{
-		PortalAddr:          l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
-		AddonAddr:           l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
-		DBPath:              l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
-		CacheDir:            l.strAliased("BANKSAL_CACHE_DIR", []string{"BD_CACHE_DIR"}, defaultCacheDir),
-		AdminPassword:       l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
-		Insecure:            l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
-		MediaSecret:         l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
-		PublicBaseURL:       l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
-		WebOrigins:          l.list("BANKSAL_WEB_ORIGINS"),
-		TrustedProxies:      l.list("TRUSTED_PROXIES"),
-		BitchordAuthMode:    l.str("BITCHORD_AUTH_MODE", defaultBitchordAuthMode),
-		BitchordHosts:       l.list("BITCHORD_HOSTS"),
-		LibraryMode:         l.str("LIBRARY_MODE", defaultLibraryMode),
-		LibraryDir:          l.str("BANKSAL_LIBRARY_DIR", ""),
-		PresignTTLSeconds:   l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
-		R2AccountID:         l.rawAliased("R2_ACCOUNT_ID", nil, ""),
-		R2AccessKeyID:       l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
-		R2SecretAccessKey:   l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
-		R2Bucket:            l.str("R2_BUCKET", ""),
-		R2Endpoint:          l.str("R2_ENDPOINT", ""),
-		R2Prefix:            l.str("R2_PREFIX", ""),
-		CatalogBase:         l.str("CATALOG_BASE", defaultCatalogBase),
-		UpstreamFallbacks:   l.list("UPSTREAM_FALLBACKS"),
-		StreamBase:          l.list("STREAM_BASE"),
-		UpstreamUserAgent:   l.str("UPSTREAM_USER_AGENT", defaultUserAgent),
-		UpstreamSession:     l.raw("UPSTREAM_SESSION", ""),
-		UpstreamSessionFile: l.raw("UPSTREAM_SESSION_FILE", ""),
+		PortalAddr:        l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
+		AddonAddr:         l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
+		DBPath:            l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
+		AdminPassword:     l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
+		Insecure:          l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
+		MediaSecret:       l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
+		PublicBaseURL:     l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
+		WebOrigins:        l.list("BANKSAL_WEB_ORIGINS"),
+		TrustedProxies:    l.list("TRUSTED_PROXIES"),
+		AddonAuthMode:     l.strAliased("ADDON_AUTH_MODE", []string{"BITCHORD_AUTH_MODE"}, defaultAddonAuthMode),
+		AddonHosts:        l.listAliased("ADDON_HOSTS", []string{"BITCHORD_HOSTS"}),
+		LibraryMode:       l.str("LIBRARY_MODE", defaultLibraryMode),
+		LibraryDir:        l.str("BANKSAL_LIBRARY_DIR", ""),
+		PresignTTLSeconds: l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
+		R2AccountID:       l.rawAliased("R2_ACCOUNT_ID", nil, ""),
+		R2AccessKeyID:     l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
+		R2SecretAccessKey: l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
+		R2Bucket:          l.str("R2_BUCKET", ""),
+		R2Endpoint:        l.str("R2_ENDPOINT", ""),
+		R2Prefix:          l.str("R2_PREFIX", ""),
 
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),
@@ -268,18 +205,8 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		KeyCreatePerHour:  l.positiveInt("KEY_CREATE_PER_HOUR", defaultKeyCreatePerHour),
 		StreamTTLSeconds:  l.positiveInt("STREAM_TTL_SECONDS", defaultStreamTTLSeconds),
 
-		DownloadConnections:  l.positiveInt("DOWNLOAD_CONNECTIONS", defaultDownloadConnections),
-		DownloadBlockKB:      l.positiveInt("DOWNLOAD_BLOCK_KB", defaultDownloadBlockKB),
-		DownloadFirstKB:      l.positiveInt("DOWNLOAD_FIRST_KB", defaultDownloadFirstKB),
-		DownloadAheadSeconds: l.positiveInt("DOWNLOAD_AHEAD_SECONDS", defaultDownloadAheadSecs),
-		DownloadAheadMaxMB:   l.positiveInt("DOWNLOAD_AHEAD_MAX_MB", defaultDownloadAheadMaxMB),
-		DownloadIdleMS:       l.positiveInt("DOWNLOAD_IDLE_MS", defaultDownloadIdleMS),
-		UpstreamStallMS:      l.positiveInt("UPSTREAM_STALL_MS", defaultUpstreamStallMS),
-
-		CacheMaxMB:   l.positiveInt("CACHE_MAX_MB", defaultCacheMaxMB),
-		CachePruneMS: l.positiveInt("CACHE_PRUNE_MS", defaultCachePruneMS),
-
 		LogLevel: l.str("LOG_LEVEL", defaultLogLevel),
+		Warnings: l.warnings,
 	}
 
 	problems := l.problems
@@ -306,24 +233,19 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	problems = append(problems, checkAddr("BANKSAL_PORTAL_ADDR", cfg.PortalAddr)...)
 	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
-	problems = append(problems, checkURL("CATALOG_BASE", cfg.CatalogBase)...)
-	for i, u := range cfg.UpstreamFallbacks {
-		problems = append(problems, checkURL(fmt.Sprintf("UPSTREAM_FALLBACKS[%d]", i), u)...)
-	}
-	for i, u := range cfg.StreamBase {
-		problems = append(problems, checkURL(fmt.Sprintf("STREAM_BASE[%d]", i), u)...)
-	}
 	if cfg.PublicBaseURL != "" {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
 	}
 	if !validChoice(cfg.LogLevel, "debug", "info", "warn", "error") {
 		problems = append(problems, fmt.Sprintf("LOG_LEVEL: %q tidak dikenal (pilih debug|info|warn|error)", cfg.LogLevel))
 	}
-	if !validChoice(cfg.BitchordAuthMode, "off", "log", "enforce") {
-		problems = append(problems, fmt.Sprintf("BITCHORD_AUTH_MODE: %q tidak dikenal (pilih off|log|enforce)", cfg.BitchordAuthMode))
+	if !validChoice(cfg.AddonAuthMode, "off", "log", "enforce") {
+		problems = append(problems, fmt.Sprintf("ADDON_AUTH_MODE: %q tidak dikenal (pilih off|log|enforce)", cfg.AddonAuthMode))
 	}
-	if !validChoice(cfg.LibraryMode, LibraryUpstream, LibraryLocal) {
-		problems = append(problems, fmt.Sprintf("LIBRARY_MODE: %q tidak dikenal (pilih upstream|local)", cfg.LibraryMode))
+	if cfg.LibraryMode == "upstream" {
+		problems = append(problems, "LIBRARY_MODE: mode \"upstream\" sudah dihapus pada BANKSAL v2; gunakan storage lokal (BANKSAL_LIBRARY_DIR) atau Cloudflare R2 (R2_*)")
+	} else if !validChoice(cfg.LibraryMode, LibraryLocal) {
+		problems = append(problems, fmt.Sprintf("LIBRARY_MODE: %q tidak dikenal (hanya mendukung local)", cfg.LibraryMode))
 	}
 	// R2: sebagian terisi lebih berbahaya daripada kosong seluruhnya, karena
 	// server akan tampak siap lalu gagal menandatangani setiap track.
@@ -346,9 +268,8 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 			"R2 tidak lengkap: %s kosong (isi semuanya, atau kosongkan seluruh R2_* untuk memakai disk)",
 			strings.Join(missing, ", ")))
 	}
-	if cfg.LibraryMode == LibraryLocal && !cfg.R2Configured() && strings.TrimSpace(cfg.LibraryDir) == "" {
-		// Mode local butuh byte dari suatu tempat: bucket R2 atau direktori disk.
-		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi saat LIBRARY_MODE=local tanpa R2_* (akar berkas audio)")
+	if !cfg.R2Configured() && strings.TrimSpace(cfg.LibraryDir) == "" {
+		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi bila R2_* tidak dikonfigurasi (akar berkas audio)")
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("config tidak valid:\n  - %s", strings.Join(problems, "\n  - "))
@@ -361,6 +282,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 type loader struct {
 	lookup   func(string) (string, bool)
 	problems []string
+	warnings []string
 }
 
 // get mengembalikan nilai mentah (sudah di-trim) dan status terisi.
@@ -401,10 +323,28 @@ func (l *loader) firstAlias(primary string, legacy []string, rawValue bool) (str
 		// Nilai mentah (secret) boleh kosong dan tetap berarti "disetel" hanya
 		// untuk nama utama; alias kosong = tidak dipakai.
 		if v != "" || (rawValue && i == 0) {
+			if i > 0 {
+				l.warnings = append(l.warnings, fmt.Sprintf("env lama %s masih dipakai; ganti ke %s", key, primary))
+			}
 			return v, true
 		}
 	}
 	return "", false
+}
+
+// listAliased memecah nilai berkoma dengan nama utama + alias lama.
+func (l *loader) listAliased(primary string, legacy []string) []string {
+	v, ok := l.firstAlias(primary, legacy, false)
+	if !ok || v == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // strAliased membaca string dengan nama baru + alias lama, lalu default.
@@ -426,8 +366,11 @@ func (l *loader) rawAliased(primary string, legacy []string, def string) string 
 // booleanAliased membaca boolean dengan nama baru + alias lama.
 func (l *loader) booleanAliased(primary string, legacy []string, def bool) bool {
 	key, v, ok := "", "", false
-	for _, k := range append([]string{primary}, legacy...) {
+	for i, k := range append([]string{primary}, legacy...) {
 		if got, found := l.get(k); found && got != "" {
+			if i > 0 {
+				l.warnings = append(l.warnings, fmt.Sprintf("env lama %s masih dipakai; ganti ke %s", k, primary))
+			}
 			key, v, ok = k, got, true
 			break
 		}

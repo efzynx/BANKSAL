@@ -114,7 +114,7 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 	out := apiSession{
 		Server: apiServer{
 			Version: Version,
-			Library: s.cfg.LibraryMode,
+			Library: config.LibraryLocal,
 			Storage: storageNameForAPI(s.cfg),
 		},
 	}
@@ -175,16 +175,13 @@ func (s *server) handleAPISessionPost(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAPISessionDelete(w http.ResponseWriter, r *http.Request) {
 	s.sess.Destroy(w, r)
 	writeJSON(w, http.StatusOK, apiSession{Authenticated: false, Server: apiServer{
-		Version: Version, Library: s.cfg.LibraryMode, Storage: storageNameForAPI(s.cfg),
+		Version: Version, Library: config.LibraryLocal, Storage: storageNameForAPI(s.cfg),
 	}})
 }
 
 // storageNameForAPI mencetak sumber byte untuk ditampilkan frontend.
 func storageNameForAPI(cfg *config.Config) string {
-	if cfg.LibraryMode != config.LibraryLocal {
-		return "upstream"
-	}
-	if cfg.R2Configured() {
+	if cfg != nil && cfg.R2Configured() {
 		return "r2"
 	}
 	return "disk"

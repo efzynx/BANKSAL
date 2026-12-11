@@ -183,7 +183,7 @@
         <EmptyState
           icon="inbox"
           title="Belum ada key"
-          text="Buat key pertama untuk memasang addon di BitChord. Kode key tampil sekali saat dibuat."
+          text="Buat key pertama untuk memasang addon di pemutar eksternal. Kode key tampil sekali saat dibuat."
           actionLabel="Buat key"
           actionIcon="add"
           onAction={() => navigate('/saya/key')}

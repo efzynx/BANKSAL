@@ -172,7 +172,7 @@ require_env_file() {
   if [ ! -f "$ENV_FILE" ]; then
     die "berkas env tidak ada: $ENV_FILE
        salin template lalu isi: cp '$ENV_EXAMPLE' '$REPO_ENV_FILE'
-       minimal BANKSAL_ADMIN_PASSWORD wajib; R2_* bila memakai LIBRARY_MODE=local."
+       minimal BANKSAL_ADMIN_PASSWORD dan storage (R2_* atau BANKSAL_LIBRARY_DIR) wajib."
   fi
   local mode
   mode=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || printf '?')

@@ -16,14 +16,16 @@ import (
 	"github.com/efzynx/banksal/internal/auth"
 )
 
-// Prefix dan panjang key (docs/ARCHITECTURE.md §2): `bd_live_` + 26 karakter
-// base32 huruf kecil dari 16 byte acak = 34 karakter.
+// Prefix dan panjang key: `bks_live_` + 26 karakter base32 huruf kecil dari
+// 16 byte acak = 35 karakter. Key lama berprefix `bd_live_` tetap diverifikasi
+// lewat sha256 tanpa perubahan skema.
 const (
-	KeyPrefix   = "bd_live_"
-	keyAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
-	keyBytes    = 16
-	keyLen      = 26 // ceil(16*8/5)
-	hintLen     = 6
+	KeyPrefix       = "bks_live_"
+	LegacyKeyPrefix = "bd_live_"
+	keyAlphabet     = "abcdefghijklmnopqrstuvwxyz234567"
+	keyBytes        = 16
+	keyLen          = 26 // ceil(16*8/5)
+	hintLen         = 6
 	// MaxNoteLen adalah panjang maksimum nama addon yang disimpan.
 	MaxNoteLen = 40
 	// MinPasswordLen adalah panjang minimum Password Key (§2).

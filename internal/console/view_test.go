@@ -47,16 +47,16 @@ func TestUptimeText(t *testing.T) {
 // maskKey menampilkan hint 6 karakter + elipsis; maskKeyCopy hanya nilai yang
 // benar-benar bisa disalin (tanpa elipsis).
 func TestMaskKeyDanCopy(t *testing.T) {
-	if got := maskKey("abc123"); got != "bd_live_abc123…" {
+	if got := maskKey("abc123"); got != "bks_live_abc123…" {
 		t.Errorf("maskKey = %q", got)
 	}
-	if got := maskKeyCopy("abc123"); got != "bd_live_abc123" {
+	if got := maskKeyCopy("abc123"); got != "bks_live_abc123" {
 		t.Errorf("maskKeyCopy = %q", got)
 	}
-	if got := maskKey("  "); got != "bd_live_…" {
+	if got := maskKey("  "); got != "bks_live_…" {
 		t.Errorf("maskKey kosong = %q", got)
 	}
-	if got := maskKeyCopy(""); got != "bd_live_" {
+	if got := maskKeyCopy(""); got != "bks_live_" {
 		t.Errorf("maskKeyCopy kosong = %q", got)
 	}
 }
