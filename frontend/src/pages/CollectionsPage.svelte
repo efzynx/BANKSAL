@@ -305,7 +305,7 @@
               <p class="t-body-md muted">Gabungkan track Global dan Vault Pribadi sesukamu.</p>
             </div>
           </div>
-          <form onsubmit={handleCreatePlaylist} class="stack">
+          <form onsubmit={handleCreatePlaylist} class="stack gap-16">
             <label class="field">
               <span class="field__label">Nama playlist</span>
               <input type="text" class="input" placeholder="Mis. Late Night Lossless" bind:value={newName} required />
@@ -314,10 +314,12 @@
               <span class="field__label">Catatan (opsional)</span>
               <input type="text" class="input" placeholder="Koleksi santai 24-bit" bind:value={newDesc} />
             </label>
-            <button type="submit" class="btn btn--primary" disabled={creating || !newName.trim()}>
-              <Icon name="add" size={15} />
-              <span>{creating ? 'Membuat...' : 'Buat Playlist'}</span>
-            </button>
+            <div class="form-actions">
+              <button type="submit" class="btn btn--primary" disabled={creating || !newName.trim()}>
+                <Icon name="add" size={15} />
+                <span>{creating ? 'Membuat...' : 'Buat Playlist'}</span>
+              </button>
+            </div>
           </form>
         </section>
       </div>

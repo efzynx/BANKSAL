@@ -5,7 +5,6 @@
   import { formatAudioSpecs, formatDuration } from '../lib/format';
   import {
     player,
-    activeLyricLineIndex,
     togglePlay,
     nextTrack,
     prevTrack,
@@ -15,7 +14,6 @@
     toggleShuffle,
     cycleRepeat,
     toggleTrackFavorite,
-    playTrack,
   } from '../lib/player.svelte';
   import { isTrackOffline, saveTrackOffline, removeTrackOffline } from '../lib/offline.svelte';
   import { navigate } from '../lib/router.svelte';
@@ -23,7 +21,6 @@
 
   let cur = $derived(player.current);
   let coverSrc = $derived(cur?.cover_url ? apiAssetUrl(cur.cover_url) : '');
-  let activeLyric = $derived(activeLyricLineIndex());
   let cached = $derived(cur ? isTrackOffline(cur.id) : false);
 
   function onSeek(ev: Event) {
@@ -76,19 +73,9 @@
           <span class="spec-pill" class:spec-pill--vault={cur.scope === 'personal'}>
             {cur.scope === 'personal' ? 'VAULT PRIBADI' : 'KATALOG GLOBAL'}
           </span>
-          <div style="display:flex;gap:6px;align-items:center;">
-            {#if player.fromOfflineCache}
-              <span class="spec-pill spec-pill--offline">OFFLINE</span>
-            {/if}
-            <button
-              type="button"
-              class="tactile-round tactile-round--sm"
-              aria-label="Buka lirik penuh"
-              onclick={() => (player.lyricsOpen = true)}
-            >
-              <Icon name="lyrics" size={17} />
-            </button>
-          </div>
+          {#if player.fromOfflineCache}
+            <span class="spec-pill spec-pill--offline">OFFLINE</span>
+          {/if}
         </div>
 
         <!-- Recessed Circular Disc Window -->
@@ -194,12 +181,13 @@
         </div>
 
         <div class="dap-utility-row">
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div class="dap-utility-actions">
             <button
               type="button"
               class="tactile-icon-btn"
               class:tactile-icon-btn--active={cur.favorite}
               aria-label="Favorit"
+              aria-pressed={cur.favorite}
               onclick={() => void toggleTrackFavorite(cur)}
             >
               <Icon name={cur.favorite ? 'favorite' : 'favorite_border'} size={18} />
@@ -209,21 +197,36 @@
               class="tactile-icon-btn"
               class:tactile-icon-btn--vault={cached}
               aria-label={cached ? 'Hapus cache offline' : 'Simpan offline'}
+              aria-pressed={cached}
               onclick={() => void handleOfflineToggle()}
             >
               <Icon name={cached ? 'offline_pin' : 'download'} size={18} />
             </button>
             <button
               type="button"
-              class="tactile-icon-btn"
-              aria-label="Buka antrean"
-              onclick={() => (player.queueOpen = true)}
+              class="dap-utility-btn"
+              class:dap-utility-btn--active={player.lyricsOpen}
+              aria-label="Tampilkan lirik"
+              aria-pressed={player.lyricsOpen}
+              onclick={() => (player.lyricsOpen = !player.lyricsOpen)}
             >
-              <Icon name="queue_music" size={18} />
+              <Icon name="lyrics" size={16} />
+              <span>Lirik</span>
+            </button>
+            <button
+              type="button"
+              class="dap-utility-btn"
+              class:dap-utility-btn--active={player.queueOpen}
+              aria-label="Tampilkan antrean"
+              aria-pressed={player.queueOpen}
+              onclick={() => (player.queueOpen = !player.queueOpen)}
+            >
+              <Icon name="queue_music" size={16} />
+              <span>Antrean{#if player.queue.length > 0} ({player.queue.length}){/if}</span>
             </button>
           </div>
 
-          <div style="display:flex;align-items:center;gap:8px;width:140px;">
+          <div class="dap-utility-volume">
             <button
               type="button"
               class="tactile-icon-btn"
@@ -245,77 +248,6 @@
           </div>
         </div>
       </section>
-
-      <!-- Companion Column: Live Synced Lyrics & Up Next -->
-      <div style="display:flex;flex-direction:column;gap:20px;">
-        <section class="card">
-          <div class="card__head">
-            <div class="card__text">
-              <h2 class="t-title-lg">Lirik Sinkron</h2>
-              <p class="t-label-sm muted">
-                {player.lyricsSynced
-                  ? 'Klik baris mana pun untuk lompat waktu'
-                  : 'Teks lirik tertanam / pendamping'}
-              </p>
-            </div>
-            <button
-              type="button"
-              class="btn btn--secondary"
-              onclick={() => (player.lyricsOpen = true)}
-            >
-              Layar Penuh
-            </button>
-          </div>
-
-          {#if player.lyricsLoading}
-            <p class="muted">Memuat lirik...</p>
-          {:else if player.lyricsSynced && player.lyricsLines.length > 0}
-            <div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
-              {#each player.lyricsLines as line, idx (`${line.time_ms}-${idx}`)}
-                <button
-                  type="button"
-                  class="lyric-line"
-                  class:lyric-line--active={idx === activeLyric}
-                  style="font-size:17px;"
-                  onclick={() => seekTo(line.time_ms / 1000)}
-                >
-                  {line.text || '···'}
-                </button>
-              {/each}
-            </div>
-          {:else if player.lyricsText}
-            <pre style="white-space:pre-wrap;font-family:var(--font-ui);font-size:14px;line-height:1.65;color:var(--soft);max-height:280px;overflow-y:auto;">{player.lyricsText}</pre>
-          {:else}
-            <p class="muted">Track ini belum memiliki lirik.</p>
-          {/if}
-        </section>
-
-        <section class="card">
-          <div class="card__head">
-            <div class="card__text">
-              <h2 class="t-title-lg">Antrean ({player.queue.length})</h2>
-              <p class="t-label-sm muted">Klik lagu untuk berpindah langsung</p>
-            </div>
-          </div>
-          <div class="track-list" style="max-height:260px;overflow-y:auto;">
-            {#each player.queue as item, idx (`${item.id}-${idx}`)}
-              <button
-                type="button"
-                class="track-row"
-                class:track-row--active={idx === player.queueIndex}
-                style="grid-template-columns:minmax(0,1fr) auto;"
-                onclick={() => void playTrack(item, player.queue)}
-              >
-                <div class="track-row__meta">
-                  <div class="track-row__title">{item.title}</div>
-                  <div class="track-row__sub">{item.artist}</div>
-                </div>
-                <span class="track-row__dur">{formatDuration(item.duration)}</span>
-              </button>
-            {/each}
-          </div>
-        </section>
-      </div>
     </div>
   {/if}
 </AppShell>

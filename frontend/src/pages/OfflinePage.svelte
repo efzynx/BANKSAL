@@ -41,7 +41,7 @@
       </p>
     </div>
     {#if records.length > 0}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <div class="form-actions">
         <button
           type="button"
           class="btn btn--primary"
@@ -62,7 +62,7 @@
     <Alert kind="warning" text="Browser ini tidak mengekspos Cache API (pastikan diakses lewat HTTPS atau localhost)." />
   {/if}
 
-  <div class="kpi-row kpi-row--3" style="margin-bottom:20px;">
+  <div class="kpi-row kpi-row--3">
     <div class="kpi">
       <div class="kpi__head">
         <span class="kpi__label">Track Tersimpan</span>
@@ -94,10 +94,12 @@
       <p class="t-body-md muted" style="margin:6px 0 18px;">
         Klik ikon unduh offline pada track, album, atau playlist untuk menyimpannya di perangkat ini.
       </p>
-      <button type="button" class="btn btn--primary" onclick={() => navigate('/player')}>
-        <Icon name="library_music" size={16} />
-        <span>Jelajah Pustaka</span>
-      </button>
+      <div class="form-actions" style="justify-content:center;">
+        <button type="button" class="btn btn--primary" onclick={() => navigate('/player')}>
+          <Icon name="library_music" size={16} />
+          <span>Jelajah Pustaka</span>
+        </button>
+      </div>
     </section>
   {:else}
     <section class="card">

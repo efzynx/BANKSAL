@@ -289,7 +289,7 @@
   {/if}
 
   {#if selectedAlbum}
-    <section class="card" style="margin-bottom:24px;">
+    <section class="card">
       <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:18px;">
         <button
           type="button"
@@ -424,25 +424,28 @@
     </section>
   {:else}
     {#if albums.length > 0}
-      <div class="section-head">
-        <div>
-          <h2 class="t-title-lg">Album</h2>
-          <p class="t-label-sm muted">{albums.length} album tersedia</p>
+      <section class="stack gap-16">
+        <div class="section-head">
+          <div>
+            <h2 class="t-title-lg">Album</h2>
+            <p class="t-label-sm muted">{albums.length} album tersedia</p>
+          </div>
+          <div class="select-wrap" style="min-width:160px;">
+            <select
+              class="select"
+              aria-label="Urutkan album"
+              bind:value={sort}
+            >
+              <option value="recent">Terbaru</option>
+              <option value="name">Nama Album</option>
+              <option value="artist">Artis</option>
+              <option value="year">Tahun</option>
+            </select>
+            <Icon name="expand_more" size={15} />
+          </div>
         </div>
-        <select
-          class="select"
-          aria-label="Urutkan album"
-          style="width:auto;min-width:140px;"
-          bind:value={sort}
-        >
-          <option value="recent">Terbaru</option>
-          <option value="name">Nama Album</option>
-          <option value="artist">Artis</option>
-          <option value="year">Tahun</option>
-        </select>
-      </div>
 
-      <div class="album-grid">
+        <div class="album-grid">
         {#each albums as alb (`${alb.artist}-${alb.album}`)}
           <div
             class="album-card"
@@ -485,18 +488,20 @@
             </div>
           </div>
         {/each}
-      </div>
+        </div>
+      </section>
     {/if}
 
     {#if tracks.length > 0}
-      <div class="section-head" style="margin-top:28px;">
-        <div>
-          <h2 class="t-title-lg">Track</h2>
-          <p class="t-label-sm muted">Menampilkan {tracks.length} dari {rp(totalTracks)} lagu</p>
+      <section class="stack gap-16">
+        <div class="section-head">
+          <div>
+            <h2 class="t-title-lg">Track</h2>
+            <p class="t-label-sm muted">Menampilkan {tracks.length} dari {rp(totalTracks)} lagu</p>
+          </div>
         </div>
-      </div>
 
-      <div class="track-list">
+        <div class="track-list">
         {#each tracks as t (t.id)}
           {@const isCurrent = player.current?.id === t.id}
           {@const cached = isTrackOffline(t.id)}
@@ -582,7 +587,8 @@
             </div>
           </div>
         {/each}
-      </div>
+        </div>
+      </section>
     {/if}
   {/if}
 

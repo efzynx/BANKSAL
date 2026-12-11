@@ -146,7 +146,9 @@
 {/if}
 
 {#if session.authenticated && path !== '/masuk'}
-  <PlayerBar />
+  {#if path !== '/now'}
+    <PlayerBar />
+  {/if}
   <LyricsSheet />
   <QueueDrawer />
 {/if}
