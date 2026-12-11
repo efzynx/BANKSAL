@@ -26,11 +26,11 @@ sendiri; semua keputusan (kuota, peran, 404 lintas user, presign) tetap di Go.
 |---|---|---|
 | 0 | Infra & keputusan (domain, CORS, env) | ✅ selesai (PR #12) |
 | 1 | API sesi | ✅ selesai (PR #12) |
-| 2 | API katalog & key | ⏳ berikutnya |
-| 3 | API pengguna & pengaturan | ⏳ |
-| 4 | API storage + job progres | ⏳ |
-| 5 | Scaffold Svelte + halaman | ⏳ |
-| 6 | Switch, hapus UI lama, dokumentasi | ⏳ |
+| 2 | API katalog & key | ✅ selesai |
+| 3 | API pengguna & pengaturan | ✅ selesai |
+| 4 | API storage + job progres | ✅ selesai |
+| 5 | Scaffold Svelte + halaman | ✅ selesai (tinggal uji manual 390/1440) |
+| 6 | Switch, hapus UI lama, dokumentasi | ⏳ berikutnya |
 
 ---
 
@@ -59,53 +59,54 @@ sendiri; semua keputusan (kuota, peran, 404 lintas user, presign) tetap di Go.
 
 ---
 
-## Fase 2 — API katalog & key ⏳
+## Fase 2 — API katalog & key ✅
 
-- [ ] `GET /api/v1/tracks?q=&limit=` — mode lokal (FTS5) dan upstream, bentuk field sama dengan `/search` BitChord
-- [ ] `GET /api/v1/keys` (owner: semua; member: milik sendiri)
-- [ ] `POST /api/v1/keys` (member/owner, `user_id` dari sesi)
-- [ ] `POST /api/v1/keys/{id}/revoke` — id milik akun lain → **404**
-- [ ] `PATCH /api/v1/keys/{id}` (owner: note, status, hari, kuota, slots)
-- [ ] Middleware CSRF header untuk semua mutasi (`X-CSRF-Token`)
-- [ ] Test: matriks peran (owner/member), 404 lintas user, CSRF wajib
+- [x] `GET /api/v1/tracks?q=&limit=` — mode lokal (FTS5) dan upstream, bentuk field sama dengan `/search` BitChord
+- [x] `GET /api/v1/keys` (owner: semua; member: milik sendiri)
+- [x] `POST /api/v1/keys` (member/owner, `user_id` dari sesi)
+- [x] `POST /api/v1/keys/{id}/revoke` — id milik akun lain → **404**
+- [x] `PATCH /api/v1/keys/{id}` (owner: note, status, hari, kuota, slots) + `POST /restore`, `DELETE`, `POST /revoke-all`
+- [x] Middleware CSRF header untuk semua mutasi (`X-CSRF-Token`)
+- [x] Test: matriks peran (owner/member), 404 lintas user, CSRF wajib (`TestAPITracksLocal`, `TestAPITracksUpstream`, `TestAPIKeysRoleMatrixAndCSRF`)
 
 **Keluar fase:** frontend bisa menampilkan daftar key + membuat/mencabut key tanpa HTML.
 
 ---
 
-## Fase 3 — API pengguna & pengaturan ⏳
+## Fase 3 — API pengguna & pengaturan ✅
 
-- [ ] `GET /api/v1/users`, `POST /api/v1/users`, `PATCH /api/v1/users/{id}` (nonaktifkan/reset sandi)
-- [ ] `GET /api/v1/settings`, `PUT /api/v1/settings` (validasi sama dengan form)
-- [ ] `GET /api/v1/stats` — KPI ringkasan + 7 hari + top IP (dari view model yang sudah ada)
-- [ ] `GET /api/v1/events?limit=` — 50 event terakhir (label manusia, bukan kode mentah)
-- [ ] Test: owner-only 403, validasi setelan menolak nilai sama seperti SSR
+- [x] `GET /api/v1/users`, `POST /api/v1/users`, `PATCH /api/v1/users/{id}` (nonaktifkan/reset sandi)
+- [x] `GET /api/v1/settings`, `PUT /api/v1/settings` (validasi sama dengan form)
+- [x] `GET /api/v1/stats` — KPI ringkasan + 7 hari + top IP (dari view model yang sudah ada)
+- [x] `GET /api/v1/events?limit=` — 50 event terakhir (label manusia, bukan kode mentah)
+- [x] Test: owner-only 403, validasi setelan menolak nilai sama seperti SSR (`TestAPIOwnerOnlyEndpoints`, `TestAPIUsersLifecycle`, `TestAPISettingsValidation`, `TestAPIStatsAndEvents`)
 
 ---
 
-## Fase 4 — API storage + job progres ⏳
+## Fase 4 — API storage + job progres ✅
 
 Ini fase yang paling mengubah UX: indeks massal tidak lagi request menggantung.
 
-- [ ] `GET /api/v1/storage?prefix=&status=&after=` (list objek + status katalog)
-- [ ] `POST /api/v1/storage/index` → `202 {job_id}`; worker menjalankan `library.IndexObject` berurutan
-- [ ] `GET /api/v1/storage/jobs/{id}` — status per berkas (`queued/running/ok/failed`), tahan sampai selesai
-- [ ] SSE opsional; polling 1 s cukup sebagai default
-- [ ] Retensi job di memori (mis. 30 menit) + batas 1 job aktif per sesi
-- [ ] Test: job 3 objek, satu gagal → status akhir `partial`, track yang berhasil tetap masuk
+- [x] `GET /api/v1/storage?prefix=&status=&after=` (list objek + status katalog)
+- [x] `POST /api/v1/storage/index` → `202 {job_id}`; worker menjalankan `library.IndexObject` berurutan
+- [x] `GET /api/v1/storage/jobs/{id}` — status per berkas (`queued/running/ok/failed`), tahan sampai selesai
+- [x] SSE opsional; polling 1 s cukup sebagai default
+- [x] Retensi job di memori (30 menit) + batas 1 job aktif per sesi (`409 Conflict`)
+- [x] Test: job 3 objek, satu gagal → status akhir `partial`, track yang berhasil tetap masuk (`TestAPIStorageListAndAuth`, `TestAPIStorageIndexJobPartialAndRetention`, `TestAPIStorageIndexOneActiveJobPerSession`)
 
 **Keluar fase:** 100 objek bisa diindeks dengan progres yang terlihat dan tanpa timeout browser.
 
 ---
 
-## Fase 5 — Scaffold Svelte + halaman ⏳
+## Fase 5 — Scaffold Svelte + halaman ✅
 
-- [ ] `frontend/` (Vite + Svelte 5 + TS): router, API client (`credentials: include`, CSRF), store sesi
-- [ ] `vercel.json`: rewrite SPA + CSP `connect-src` ke origin API
-- [ ] Halaman: `/masuk` → `/saya` → `/saya/key` → `/admin` → `/admin/key` → `/admin/pengguna` → `/admin/pengaturan` → `/admin/storage`
-- [ ] Komponen: tabel responsif (tabel ↔ kartu), dialog konfirmasi, toast, form validasi
-- [ ] Tanpa emoji/ikon unicode (SVG), bahasa Indonesia langsung
-- [ ] Test komponen minimal (Vitest) + uji manual 390/1440
+- [x] `frontend/` (Vite + Svelte 5 + TS): router, API client (`credentials: include`, CSRF), store sesi
+- [x] `vercel.json`: rewrite SPA + CSP `connect-src` ke origin API
+- [x] Halaman: `/masuk` → `/saya` → `/saya/key` → `/admin` → `/admin/key` → `/admin/pengguna` → `/admin/pengaturan` → `/admin/storage`
+- [x] Komponen: tabel responsif (tabel ↔ kartu), dialog konfirmasi (`<dialog>`), toast (`popover="manual"`), form validasi
+- [x] Tanpa emoji/ikon unicode (SVG), bahasa Indonesia langsung
+- [x] Test komponen minimal (Vitest: 6 suite / 9 test) + `svelte-check` (0 error) + `vite build`
+- [ ] Uji manual visual di browser 390px dan 1440px terhadap API langsung
 
 ---
 
