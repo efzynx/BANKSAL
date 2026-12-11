@@ -23,6 +23,7 @@ import (
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
+	"github.com/efzynx/banksal/internal/upstream"
 	"github.com/efzynx/banksal/web"
 )
 
@@ -54,6 +55,8 @@ type server struct {
 	cfg  *config.Config
 	lim  *limits.Limits
 	blob storage.Store
+	up   *upstream.Client
+	jobs *indexJobManager
 	// trusted adalah TRUSTED_PROXIES yang sudah diparse; definisi IP klien
 	// dipakai bersama listener addon lewat internal/httpx (audit §3.3/§3.6).
 	trusted []*net.IPNet
@@ -83,6 +86,9 @@ type Options struct {
 	// Storage adalah tempat byte audio (R2). Kosong/disk berarti penjelajah
 	// bucket tidak tersedia; konsol tetap jalan normal.
 	Storage storage.Store
+	// Upstream adalah klien katalog upstream (opsional; dibuat otomatis dari
+	// cfg pada mode upstream bila nil).
+	Upstream *upstream.Client
 	// Now mengganti sumber waktu seluruh komponen konsol (sesi, rate limit,
 	// render). Hanya dipakai test; nil berarti time.Now.
 	Now func() time.Time
@@ -117,12 +123,18 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		panic(fmt.Sprintf("console: hash tiruan: %v", err))
 	}
 
+	up := opts.Upstream
+	if up == nil && cfg.LibraryMode != config.LibraryLocal {
+		up = upstream.New(cfg)
+	}
 	sess := auth.NewManager(!cfg.Insecure)
 	s := &server{
 		db:       db,
 		cfg:      cfg,
 		lim:      opts.Limits,
 		blob:     opts.Storage,
+		up:       up,
+		jobs:     newIndexJobManager(opts.Now),
 		trusted:  cfg.TrustedNets,
 		sess:     sess,
 		keys:     auth.NewWindowLimiter(),
@@ -208,11 +220,39 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/status", s.handleAPIStatus)
 
 	// API JSON untuk frontend SPA (host terpisah). Cookie sesi sama dengan
-	// konsol SSR; mutasi nanti memakai header X-CSRF-Token.
+	// konsol SSR; semua mutasi memakai header X-CSRF-Token.
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/session", s.handleAPISessionGet)
 	api.HandleFunc("POST /api/v1/session", s.handleAPISessionPost)
 	api.HandleFunc("DELETE /api/v1/session", s.handleAPISessionDelete)
+
+	// Fase 2: katalog & key.
+	api.Handle("GET /api/v1/tracks", s.apiUserGET(s.handleAPITracks))
+	api.Handle("GET /api/v1/keys", s.apiUserGET(s.handleAPIKeysList))
+	api.Handle("POST /api/v1/keys", s.apiUserMutate(s.handleAPIKeysCreate))
+	api.Handle("POST /api/v1/keys/revoke-all", s.apiOwnerMutate(s.handleAPIKeysRevokeAll))
+	api.Handle("POST /api/v1/keys/{id}/revoke", s.apiUserMutate(s.handleAPIKeysRevoke))
+	api.Handle("POST /api/v1/keys/{id}/restore", s.apiOwnerMutate(s.handleAPIKeysRestore))
+	api.Handle("PATCH /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysPatch))
+	api.Handle("DELETE /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysDelete))
+
+	// Fase 3: pengguna, pengaturan, statistik, & event (owner-only).
+	api.Handle("GET /api/v1/users", s.apiOwnerGET(s.handleAPIUsersList))
+	api.Handle("POST /api/v1/users", s.apiOwnerMutate(s.handleAPIUsersCreate))
+	api.Handle("PATCH /api/v1/users/{id}", s.apiOwnerMutate(s.handleAPIUsersPatch))
+	api.Handle("GET /api/v1/settings", s.apiOwnerGET(s.handleAPISettingsGet))
+	api.Handle("PUT /api/v1/settings", s.apiOwnerMutate(s.handleAPISettingsPut))
+	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))
+	api.Handle("GET /api/v1/events", s.apiOwnerGET(s.handleAPIEvents))
+
+	// Fase 4: penjelajah storage & job indeks asinkron (owner-only).
+	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
+	api.Handle("POST /api/v1/storage/index", s.apiOwnerMutate(s.handleAPIStorageIndexStart))
+	api.Handle("GET /api/v1/storage/jobs/{id}", s.apiOwnerGET(s.handleAPIStorageJobGet))
+
+	api.HandleFunc("/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+	})
 	mux.Handle("/api/v1/", s.apiCORS(api))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.Handle("GET /static/", s.handleStatic())

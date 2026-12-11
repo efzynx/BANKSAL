@@ -1,0 +1,491 @@
+package console
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/store"
+)
+
+// ---- Fase 3: API pengguna, pengaturan, statistik, & event (owner-only) ----
+
+type apiUserDetail struct {
+	ID          int64  `json:"id"`
+	Username    string `json:"username"`
+	Display     string `json:"display"`
+	Role        string `json:"role"`
+	RoleText    string `json:"role_text"`
+	Initial     string `json:"initial"`
+	Disabled    bool   `json:"disabled"`
+	CreatedAt   int64  `json:"created_at"`
+	Created     string `json:"created"`
+	LastLoginAt *int64 `json:"last_login_at,omitempty"`
+	LastLogin   string `json:"last_login"`
+	IsSelf      bool   `json:"is_self"`
+	KeyCount    int    `json:"key_count"`
+	ActiveKeys  int    `json:"active_keys"`
+}
+
+func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
+	row := userRow(u)
+	row.IsSelf = u.ID == selfID
+	nowUnix := s.now().Unix()
+	if keys, err := store.KeysByUser(s.db, u.ID); err == nil {
+		row.KeyCount = len(keys)
+		for _, k := range keys {
+			if store.StatusOf(k, nowUnix) == store.Aktif {
+				row.ActiveKeys++
+			}
+		}
+	}
+	return apiUserDetail{
+		ID:          row.ID,
+		Username:    row.Username,
+		Display:     row.Display,
+		Role:        row.Role,
+		RoleText:    row.RoleText,
+		Initial:     row.Initial,
+		Disabled:    row.Disabled,
+		CreatedAt:   row.CreatedAt,
+		Created:     row.Created,
+		LastLoginAt: u.LastLoginAt,
+		LastLogin:   row.LastLogin,
+		IsSelf:      row.IsSelf,
+		KeyCount:    row.KeyCount,
+		ActiveKeys:  row.ActiveKeys,
+	}
+}
+
+// handleAPIUsersList mengembalikan daftar semua akun beserta ringkasannya.
+func (s *server) handleAPIUsersList(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	users, err := store.ListUsers(s.db)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list users"})
+		return
+	}
+
+	out := make([]apiUserDetail, 0, len(users))
+	var active, owners, members int
+	for _, u := range users {
+		item := s.toAPIUserDetail(u, sess.Identity.UserID)
+		if !item.Disabled {
+			active++
+		}
+		if u.Role == store.RoleOwner {
+			owners++
+		} else {
+			members++
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"users": out,
+		"summary": map[string]int{
+			"count":   len(out),
+			"active":  active,
+			"owners":  owners,
+			"members": members,
+		},
+		"self_id": sess.Identity.UserID,
+	})
+}
+
+// handleAPIUsersCreate membuat akun baru (khusus owner).
+func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	var body struct {
+		Username string `json:"username"`
+		Display  string `json:"display"`
+		Role     string `json:"role"`
+		Password string `json:"password"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	role := store.Role(strings.TrimSpace(body.Role))
+	if role == "" {
+		role = store.RoleMember
+	}
+	if !role.Valid() {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid role", Field: "role", Detail: "Peran harus owner atau member."})
+		return
+	}
+
+	created, err := store.CreateUser(s.db, store.CreateUserInput{
+		Username:    body.Username,
+		DisplayName: body.Display,
+		Password:    body.Password,
+		Role:        role,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrUserExists) {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "username already exists",
+				Field:  "username",
+				Detail: "Username itu sudah dipakai. Pilih yang lain.",
+			})
+			return
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid user", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to create user"})
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"user": s.toAPIUserDetail(created, sess.Identity.UserID),
+	})
+}
+
+// handleAPIUsersPatch menonaktifkan akun atau mereset kata sandinya (khusus owner).
+// Mendukung format eksplisit {"action":"disable"|"reset_password","password":"..."}
+// maupun deklaratif {"disabled":true} / {"password":"..."}.
+func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	id := atoi64(r.PathValue("id"))
+	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	var body struct {
+		Action   string  `json:"action"`
+		Disabled *bool   `json:"disabled"`
+		Password *string `json:"password"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	action := strings.TrimSpace(body.Action)
+	if action == "" {
+		switch {
+		case body.Disabled != nil && *body.Disabled:
+			action = "disable"
+		case body.Password != nil:
+			action = "reset_password"
+		}
+	}
+
+	switch action {
+	case "disable", "nonaktifkan":
+		if id == sess.Identity.UserID {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "cannot disable self",
+				Detail: "Akun sendiri tidak bisa dinonaktifkan dari halaman ini.",
+			})
+			return
+		}
+		if err := store.DisableUser(s.db, id); err != nil {
+			s.writeAPIUserUpdateErr(w, r, err)
+			return
+		}
+		s.sess.DestroyUser(id)
+
+	case "reset_password", "reset":
+		if body.Password == nil {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "password required",
+				Field:  "password",
+				Detail: "Kata sandi baru wajib diisi.",
+			})
+			return
+		}
+		if err := store.SetUserPassword(s.db, id, *body.Password); err != nil {
+			s.writeAPIUserUpdateErr(w, r, err)
+			return
+		}
+		s.sess.DestroyUser(id)
+
+	default:
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid action", Detail: "Aksi harus disable atau reset_password."})
+		return
+	}
+
+	updated, err := store.UserByID(s.db, id)
+	if err != nil {
+		s.writeAPIUserUpdateErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": s.toAPIUserDetail(updated, sess.Identity.UserID),
+	})
+}
+
+func (s *server) writeAPIUserUpdateErr(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrUserNotFound):
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+	case errors.Is(err, store.ErrInvalid):
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "invalid password",
+			Field:  "password",
+			Detail: "Kata sandi terlalu pendek. Minimal 8 karakter.",
+		})
+	default:
+		slogError(r, fmt.Errorf("console: api ubah user: %w", err))
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update user"})
+	}
+}
+
+// ---- pengaturan (/api/v1/settings) ----------------------------------------
+
+type apiSettingsValues struct {
+	DurasiMaksimalKey int `json:"durasi_maksimal_key"`
+	KuotaPerIP        int `json:"kuota_per_ip"`
+	KuotaMaksPerKey   int `json:"kuota_maks_per_key"`
+	BudgetHarian      int `json:"budget_harian"`
+	StreamBersamaan   int `json:"stream_bersamaan"`
+	BuatKeyPerJam     int `json:"buat_key_per_jam"`
+}
+
+func (s *server) settingsPayload() map[string]any {
+	st := s.settings()
+	lim := limitsOf(st)
+	day := wibDay(s.now())
+	used := s.budgetUsed(day)
+	return map[string]any{
+		"settings": apiSettingsValues{
+			DurasiMaksimalKey: st.DurasiMaksimalKey,
+			KuotaPerIP:        st.KuotaPerIP,
+			KuotaMaksPerKey:   st.KuotaMaksPerKey,
+			BudgetHarian:      st.BudgetHarian,
+			StreamBersamaan:   st.StreamBersamaan,
+			BuatKeyPerJam:     st.BuatKeyPerJam,
+		},
+		"budget_used":  used,
+		"budget_total": lim.BudgetBytes,
+	}
+}
+
+// handleAPISettingsGet mengembalikan enam setelan runtime + pemakaian budget hari ini.
+func (s *server) handleAPISettingsGet(w http.ResponseWriter, _ *http.Request, _ auth.Session, _ *store.User) {
+	writeJSON(w, http.StatusOK, s.settingsPayload())
+}
+
+// handleAPISettingsPut memvalidasi dan menyimpan enam setelan secara atomik,
+// menggunakan aturan validasi yang sama persis dengan form SSR.
+func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	var body struct {
+		DurasiMaksimalKey *int `json:"durasi_maksimal_key"`
+		KuotaPerIP        *int `json:"kuota_per_ip"`
+		KuotaMaksPerKey   *int `json:"kuota_maks_per_key"`
+		BudgetHarian      *int `json:"budget_harian"`
+		StreamBersamaan   *int `json:"stream_bersamaan"`
+		BuatKeyPerJam     *int `json:"buat_key_per_jam"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	inputs := []struct {
+		key string
+		val *int
+	}{
+		{store.SettingDurasiMaksimalKey, body.DurasiMaksimalKey},
+		{store.SettingKuotaPerIP, body.KuotaPerIP},
+		{store.SettingKuotaMaksPerKey, body.KuotaMaksPerKey},
+		{store.SettingBudgetHarian, body.BudgetHarian},
+		{store.SettingStreamBersamaan, body.StreamBersamaan},
+		{store.SettingBuatKeyPerJam, body.BuatKeyPerJam},
+	}
+
+	values := make(map[string]string, len(inputs))
+	for _, in := range inputs {
+		if in.val == nil || *in.val < 1 {
+			detail := "Nilai tidak valid."
+			if f, ok := flashFieldText[in.key]; ok {
+				detail = f.Text
+			}
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid setting",
+				Field:  in.key,
+				Detail: detail,
+			})
+			return
+		}
+		if in.key == store.SettingDurasiMaksimalKey && *in.val > 30 {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid setting",
+				Field:  in.key,
+				Detail: flashFieldText[store.SettingDurasiMaksimalKey].Text,
+			})
+			return
+		}
+		values[in.key] = strconv.Itoa(*in.val)
+	}
+
+	if err := store.SetSettings(s.db, values); err != nil {
+		slogWarn(r, err)
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "invalid setting",
+			Detail: err.Error(),
+		})
+		return
+	}
+	store.Invalidate()
+	writeJSON(w, http.StatusOK, s.settingsPayload())
+}
+
+// ---- statistik (/api/v1/stats) & event (/api/v1/events) -------------------
+
+type apiChartPoint struct {
+	Label string `json:"label"`
+	Value int64  `json:"value"`
+	Bar   int    `json:"bar"`
+	Tone  string `json:"tone"`
+	Today bool   `json:"today"`
+}
+
+type apiTopIP struct {
+	ID     string `json:"id"`
+	Full   string `json:"full"`
+	Tracks int64  `json:"tracks"`
+	Cap    int64  `json:"cap"`
+	Pct    int    `json:"pct"`
+	Tone   string `json:"tone"`
+}
+
+// handleAPIStats mengembalikan KPI ringkasan, seri 7 hari, dan IP paling aktif
+// dari view model yang sama dengan halaman /admin.
+func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	v := s.views()
+	p, err := v.ringkasan(r)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load stats"})
+		return
+	}
+	vm := p.Ringkasan
+	s.freshenBudget(v.day(), &vm.BudgetUsed)
+
+	expired := vm.Total - vm.Aktif - vm.Dicabut
+	if expired < 0 {
+		expired = 0
+	}
+
+	series := make([]apiChartPoint, 0, len(vm.Series))
+	for _, pt := range vm.Series {
+		series = append(series, apiChartPoint{
+			Label: pt.Label,
+			Value: pt.Value,
+			Bar:   pt.Bar,
+			Tone:  pt.Tone,
+			Today: pt.Today,
+		})
+	}
+	topIPs := make([]apiTopIP, 0, len(vm.Top))
+	for _, ip := range vm.Top {
+		topIPs = append(topIPs, apiTopIP{
+			ID:     ip.ID,
+			Full:   ip.Full,
+			Tracks: ip.Tracks,
+			Cap:    ip.Cap,
+			Pct:    ip.Pct,
+			Tone:   ip.Tone,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"keys": map[string]int64{
+			"total":   vm.Total,
+			"active":  vm.Aktif,
+			"revoked": vm.Dicabut,
+			"expired": expired,
+		},
+		"today": map[string]any{
+			"day":          v.day(),
+			"tracks":       vm.TracksToday,
+			"unique_ips":   vm.UniqueIPs,
+			"budget_used":  vm.BudgetUsed,
+			"budget_total": vm.BudgetTotal,
+			"budget_pct":   pct(vm.BudgetUsed, vm.BudgetTotal),
+		},
+		"limits":      toAPILimits(vm.Limits),
+		"series":      series,
+		"peak":        vm.Peak,
+		"has_traffic": vm.HasTraffic,
+		"top_ips":     topIPs,
+		"uptime":      uptimeText(s.now().Sub(s.startAt)),
+	})
+}
+
+type apiEvent struct {
+	ID     int64  `json:"id"`
+	AtUnix int64  `json:"at_unix"`
+	At     string `json:"at"`
+	Kind   string `json:"kind"`
+	Tone   string `json:"tone"`
+	Detail string `json:"detail"`
+	Actor  string `json:"actor,omitempty"`
+}
+
+// handleAPIEvents mengembalikan daftar event audit terbaru dengan label manusia
+// (bukan kode mentah). Default 50 event, maksimal 200.
+func (s *server) handleAPIEvents(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	limit := eventsLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid limit"})
+			return
+		}
+		if n > 200 {
+			n = 200
+		}
+		limit = n
+	}
+
+	events, err := store.RecentEvents(s.db, limit)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load events"})
+		return
+	}
+
+	names := make(map[int64]string, 4)
+	out := make([]apiEvent, 0, len(events))
+	for _, e := range events {
+		label, tone := eventLabel(e.Kind)
+		detail := ""
+		if e.Detail != nil {
+			detail = *e.Detail
+		}
+		actor := ""
+		if e.UserID != nil && !strings.HasPrefix(e.Kind, "user_") {
+			name, ok := names[*e.UserID]
+			if !ok {
+				if u, err := store.UserByID(s.db, *e.UserID); err == nil {
+					name = u.Username
+				}
+				names[*e.UserID] = name
+			}
+			actor = name
+		}
+		if e.KeyID != nil && detail == "" {
+			detail = fmt.Sprintf("key #%d", *e.KeyID)
+		}
+		if strings.HasPrefix(detail, "user #") {
+			detail = ""
+		}
+		out = append(out, apiEvent{
+			ID:     e.ID,
+			AtUnix: e.At,
+			At:     eventTime(e.At),
+			Kind:   label,
+			Tone:   tone,
+			Detail: detail,
+			Actor:  actor,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": out})
+}

@@ -1,7 +1,10 @@
 package console
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -44,6 +47,7 @@ type apiServer struct {
 
 type apiError struct {
 	Error  string `json:"error"`
+	Field  string `json:"field,omitempty"`
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -57,7 +61,7 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
-			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token")
 			h.Set("Access-Control-Max-Age", "600")
 			// Retry-After dibaca frontend saat 429 login supaya bisa menampilkan
@@ -146,8 +150,8 @@ func (s *server) handleAPISessionPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := store.UserByName(s.db, strings.TrimSpace(body.Username))
-	if err != nil || u == nil || !u.Active() || !auth.VerifyPassword(u.PasswordHash, body.Password) {
+	u, ok := s.loginAttempt(w, r, strings.TrimSpace(body.Username), body.Password)
+	if !ok {
 		// Satu pesan untuk semua kegagalan: username tidak dikenal, akun
 		// nonaktif, dan sandi salah tidak dibedakan.
 		s.login.Failed(ip)
@@ -183,4 +187,104 @@ func storageNameForAPI(cfg *config.Config) string {
 		return "r2"
 	}
 	return "disk"
+}
+
+// ---- middleware & helper API JSON -----------------------------------------
+
+// apiMaxJSONBytes membatasi ukuran badan JSON yang diterima endpoint API.
+const apiMaxJSONBytes int64 = 64 << 10
+
+type apiAuthHandler func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User)
+
+// apiUserGET mewajibkan sesi aktif (owner maupun member) tanpa pemeriksaan CSRF.
+func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, u, ok := s.apiAuthenticate(w, r)
+		if !ok {
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiUserMutate mewajibkan sesi aktif + header X-CSRF-Token yang cocok dengan sesi.
+func (s *server) apiUserMutate(h apiAuthHandler) http.Handler {
+	return s.apiUserGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !apiCheckCSRF(r, sess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiOwnerGET mewajibkan sesi aktif berperan owner.
+func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
+	return s.apiUserGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !u.IsOwner() {
+			slogWarn(r, errNotOwner)
+			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiOwnerMutate mewajibkan sesi aktif berperan owner + header X-CSRF-Token.
+func (s *server) apiOwnerMutate(h apiAuthHandler) http.Handler {
+	return s.apiOwnerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !apiCheckCSRF(r, sess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiAuthenticate memeriksa cookie sesi dan status aktif akun di DB. Gagal
+// selalu dijawab 401 JSON (tidak pernah 302 atau HTML).
+func (s *server) apiAuthenticate(w http.ResponseWriter, r *http.Request) (auth.Session, *store.User, bool) {
+	sess, ok := s.apiIdentity(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return auth.Session{}, nil, false
+	}
+	u, err := store.UserByID(s.db, sess.Identity.UserID)
+	if err != nil || !u.Active() {
+		s.sess.Destroy(w, r)
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return auth.Session{}, nil, false
+	}
+	return sess, u, true
+}
+
+// apiCheckCSRF membandingkan header X-CSRF-Token dengan token milik sesi secara
+// constant time.
+func apiCheckCSRF(r *http.Request, sess auth.Session) bool {
+	if sess.CSRF == "" {
+		return false
+	}
+	got := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
+	if got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(sess.CSRF)) == 1
+}
+
+// decodeAPIJSON membaca badan JSON dengan batas ukuran. Mengembalikan error
+// bila badan bukan JSON sah atau melebihi batas.
+func decodeAPIJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, apiMaxJSONBytes))
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return err
+		}
+		return err
+	}
+	return nil
+}
+
+// views membuat helper view model dengan jam milik server (konsisten dengan test).
+func (s *server) views() *views {
+	return &views{db: s.db, cfg: s.cfg, now: s.now()}
 }

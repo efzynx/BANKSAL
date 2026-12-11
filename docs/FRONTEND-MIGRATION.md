@@ -92,29 +92,47 @@ Autentikasi tetap memakai **cookie sesi** yang sudah ada (`HttpOnly`,
 - `BANKSAL_WEB_ORIGINS` berisi origin frontend (dipisah koma). Origin asing
   tidak mendapat header CORS; preflight dijawab 204 tanpa menjalankan handler.
 
-## Kontrak API (fase 1)
+## Kontrak API (fase 1–4)
 
-Semua endpoint JSON, tanpa redirect, `Cache-Control: no-store` untuk sesi.
+Semua endpoint JSON, tanpa redirect, `Cache-Control: no-store`. Semua mutasi
+setelah login wajib membawa header `X-CSRF-Token` yang nilainya sama dengan
+`csrf` pada respons sesi.
 
-| Method | Path | Keterangan |
-|---|---|---|
-| GET | `/api/v1/session` | `{authenticated, csrf?, user?, server{version,library_mode,storage}}` |
-| POST | `/api/v1/session` | `{username,password}` → 200 sesi / 401 `invalid credentials` / 429 |
-| DELETE | `/api/v1/session` | akhiri sesi |
+| Method | Path | Akses | Keterangan |
+|---|---|---|---|
+| GET | `/api/v1/session` | publik | `{authenticated, csrf?, user?, server{version,library_mode,storage,dashboard?}}` |
+| POST | `/api/v1/session` | publik | `{username,password}` → 200 sesi / 401 `invalid credentials` / 429 (`Retry-After`) |
+| DELETE | `/api/v1/session` | sesi | akhiri sesi |
+| GET | `/api/v1/tracks?q=&limit=` | member/owner | cari katalog (FTS5 lokal / upstream), field sama dengan `/search` BitChord |
+| GET | `/api/v1/keys` | member/owner | owner: semua (`q,status,sort,page,limit,scope=mine`); member: milik sendiri + `usage` |
+| POST | `/api/v1/keys` | member/owner + CSRF | buat key (`user_id` dari sesi); override kuota/durasi hanya owner (403 untuk member) |
+| POST | `/api/v1/keys/{id}/revoke` | member/owner + CSRF | cabut key; id milik akun lain → **404** |
+| PATCH | `/api/v1/keys/{id}` | owner + CSRF | ubah `note`/`name`, `status`, `days`, `unlimited`, `daily_tracks`, `daily_gb`/`daily_mb`, `slots` |
+| POST | `/api/v1/keys/{id}/restore` | owner + CSRF | pulihkan key yang dicabut |
+| DELETE | `/api/v1/keys/{id}` | owner + CSRF | hapus key permanen beserta usage |
+| POST | `/api/v1/keys/revoke-all` | owner + CSRF | cabut semua key aktif |
+| GET | `/api/v1/users` | owner | daftar akun + ringkasan + `self_id` |
+| POST | `/api/v1/users` | owner + CSRF | buat akun (`409` bila username sudah dipakai) |
+| PATCH | `/api/v1/users/{id}` | owner + CSRF | nonaktifkan (`{"disabled":true}`) atau reset sandi (`{"password":"..."}`), memutus sesi akun |
+| GET | `/api/v1/settings` | owner | enam setelan runtime + `budget_used` / `budget_total` |
+| PUT | `/api/v1/settings` | owner + CSRF | simpan enam setelan atomik (validasi sama dengan form SSR) |
+| GET | `/api/v1/stats` | owner | KPI key & hari ini + seri 7 hari + top IP + uptime |
+| GET | `/api/v1/events?limit=` | owner | event audit terakhir (default 50, label manusia + pelaku) |
+| GET | `/api/v1/storage?prefix=&status=&after=` | owner | daftar folder/objek R2 + status katalog + presigned download URL |
+| POST | `/api/v1/storage/index` | owner + CSRF | mulai job indeks asinkron (`keys` atau `mode:"belum"`) → `202 {job_id, job}`; 1 job aktif/sesi (`409`) |
+| GET | `/api/v1/storage/jobs/{id}` | owner | status progres job (`running`/`done`/`partial`/`failed`) + per item (`queued`/`running`/`ok`/`failed`), retensi 30 menit |
 
-Mutasi berikutnya (key, user, pengaturan, storage) memakai header
-`X-CSRF-Token` yang nilainya sama dengan `csrf` pada respons sesi. Aturan
-otorisasi tidak berubah: member → 404 untuk key orang lain, owner-only → 403,
-dan pesan login tetap seragam.
+Aturan otorisasi tidak berubah: member → 404 untuk key orang lain, owner-only
+→ 403, tanpa sesi → 401, dan pesan login tetap seragam.
 
 ## Urutan pekerjaan
 
-1. **API** (sedang berjalan): session ✅, lalu `keys`, `users`, `settings`,
-   `stats`, `storage` (list + indeks massal sebagai *job* dengan progres).
-2. **Frontend**: scaffold `frontend/` (Vite + Svelte 5), halaman login →
+1. **API** ✅: session, `tracks`, `keys`, `users`, `settings`, `stats`, `events`,
+   `storage` (list + indeks massal sebagai *job* dengan progres).
+2. **Frontend** (berikutnya): scaffold `frontend/` (Vite + Svelte 5), halaman login →
    `/saya` → admin keys → pengguna → pengaturan → storage.
-3. **Job storage**: `POST /api/v1/storage/index` mengembalikan `job_id`;
-   `GET /api/v1/jobs/{id}` (SSE atau polling 1 s) melaporkan per-berkas.
+3. **Job storage** ✅: `POST /api/v1/storage/index` mengembalikan `job_id`;
+   `GET /api/v1/storage/jobs/{id}` (polling 1 s) melaporkan per-berkas.
    Ini yang menggantikan request HTTP menggantung pada indeks massal.
 4. **Switch**: satu rilis menukar `BANKSAL_PORTAL_ADDR` root ke SPA; UI SSR
    tetap tersedia lewat flag sampai paritas terbukti.
