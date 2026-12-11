@@ -79,10 +79,12 @@
           type="range"
           class="dap-groove"
           aria-label="Posisi putar"
+          aria-valuetext={`${formatDuration(player.currentTime)} dari ${formatDuration(player.duration || cur.duration)}`}
           min={0}
           max={Math.max(1, player.duration || cur.duration || 1)}
           step={0.5}
           value={player.currentTime}
+          style={`--attr-min:0;--attr-max:${Math.max(1, player.duration || cur.duration || 1)};--control-value:${player.currentTime};`}
           oninput={handleSeek}
         />
         <span class="capsule-seek__time">{formatDuration(player.duration || cur.duration)}</span>
