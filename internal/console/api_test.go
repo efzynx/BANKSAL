@@ -6,11 +6,15 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -784,8 +788,10 @@ func (apiMemReader) Close() error { return nil }
 // apiFakeBucket menyimpan byte objek sungguhan di memori agar library.IndexObject
 // benar-benar mem-parse tag FLAC dan memasukkan track ke SQLite.
 type apiFakeBucket struct {
-	page    storage.ListPage
-	objects map[string][]byte
+	mu       sync.Mutex
+	page     storage.ListPage
+	objects  map[string][]byte
+	writable bool
 	// gate opsional: bila non-nil, Open menunggu hingga channel ditutup.
 	// Bila gateKey terisi, hanya key itu yang menunggu gate.
 	gate    chan struct{}
@@ -798,6 +804,8 @@ func (f *apiFakeBucket) Presign(context.Context, string, time.Duration) (string,
 	return "https://bucket.example/dl?sig=test", true, nil
 }
 func (f *apiFakeBucket) Head(_ context.Context, key string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	b, ok := f.objects[key]
 	if !ok {
 		return 0, storage.ErrNotExist
@@ -814,14 +822,29 @@ func (f *apiFakeBucket) Open(_ context.Context, key string, _ int64) (io.ReadSee
 		}
 		<-f.gate
 	}
+	f.mu.Lock()
 	b, ok := f.objects[key]
+	f.mu.Unlock()
 	if !ok {
 		return nil, storage.ErrNotExist
 	}
 	return apiMemReader{bytes.NewReader(b)}, nil
 }
-func (f *apiFakeBucket) Put(context.Context, string, io.Reader, int64, string, string) error {
-	return storage.ErrReadOnly
+func (f *apiFakeBucket) Put(_ context.Context, key string, r io.Reader, _ int64, _, _ string) error {
+	if !f.writable {
+		return storage.ErrReadOnly
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	if f.objects == nil {
+		f.objects = make(map[string][]byte)
+	}
+	f.objects[key] = data
+	f.mu.Unlock()
+	return nil
 }
 func (f *apiFakeBucket) List(context.Context, string, string, string, int) (storage.ListPage, error) {
 	return f.page, nil
@@ -1450,4 +1473,229 @@ func TestAPIStorageIndexJobCancelAndProgress(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("job kedua tidak kunjung selesai")
+}
+
+// makeRichFLAC menyusun FLAC lengkap dengan TITLE, ARTIST, ALBUM, ISRC, dan
+// sampul JPEG tersemat untuk menguji unggah web + deteksi metadata otomatis.
+func makeRichFLAC(t *testing.T, title, artist, album, isrc, tail string) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 24; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 250, G: 45, B: 72, A: 255})
+		}
+	}
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	art := jpg.Bytes()
+
+	const rate, channels, bits, seconds = 48000, 2, 24, 165
+	si := make([]byte, 34)
+	packed := uint64(rate)<<44 | uint64(channels-1)<<41 | uint64(bits-1)<<36 | uint64(rate*seconds)
+	binary.BigEndian.PutUint64(si[10:18], packed)
+
+	comments := [][2]string{
+		{"TITLE", title},
+		{"ARTIST", artist},
+		{"ALBUM", album},
+		{"ISRC", isrc},
+	}
+	vendor := "banksal-test"
+	vb := binary.LittleEndian.AppendUint32(nil, uint32(len(vendor)))
+	vb = append(vb, vendor...)
+	vb = binary.LittleEndian.AppendUint32(vb, uint32(len(comments)))
+	for _, c := range comments {
+		entry := c[0] + "=" + c[1]
+		vb = binary.LittleEndian.AppendUint32(vb, uint32(len(entry)))
+		vb = append(vb, entry...)
+	}
+
+	pic := make([]byte, 0, 32+len("image/jpeg")+len(art))
+	pic = binary.BigEndian.AppendUint32(pic, 3)
+	pic = binary.BigEndian.AppendUint32(pic, uint32(len("image/jpeg")))
+	pic = append(pic, "image/jpeg"...)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, 0)
+	pic = binary.BigEndian.AppendUint32(pic, uint32(len(art)))
+	pic = append(pic, art...)
+
+	out := []byte("fLaC")
+	out = append(out, 0x00, 0x00, 0x00, byte(len(si)))
+	out = append(out, si...)
+	out = append(out, 0x04, byte(len(vb)>>16), byte(len(vb)>>8), byte(len(vb)))
+	out = append(out, vb...)
+	out = append(out, 0x86, byte(len(pic)>>16), byte(len(pic)>>8), byte(len(pic)))
+	out = append(out, pic...)
+	return append(out, []byte(tail)...)
+}
+
+// TestAPIStorageChunkedUploadAndAutoOrganize menguji alur lengkap unggah chunked:
+// init → PUT chunk 1 & 2 → complete → simpan R2 berdasar Artis/Album → masuk
+// katalog SQLite beserta sampul & ISRC, serta deteksi metadata di /api/v1/storage.
+func TestAPIStorageChunkedUploadAndAutoOrganize(t *testing.T) {
+	flacBytes := makeRichFLAC(t, "bye", "Ariana Grande", "eternal sunshine", "USUM72401001", strings.Repeat("audio", 500))
+	bucket := &apiFakeBucket{
+		writable: true,
+		objects:  make(map[string][]byte),
+	}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Ekstensi tidak didukung → 400.
+	resp, _ := owner.do(http.MethodPost, "/api/v1/storage/uploads", map[string]any{
+		"filename":   "lagu.mp3",
+		"size_bytes": 1024,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ekstensi mp3 = %d, mau 400", resp.StatusCode)
+	}
+
+	// Mulai unggah dengan auto_organize=true.
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/uploads", map[string]any{
+		"filename":      "bye.flac",
+		"size_bytes":    len(flacBytes),
+		"prefix":        "",
+		"auto_organize": true,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("init upload = %d %s", resp.StatusCode, body)
+	}
+	var initRes struct {
+		UploadID  string `json:"upload_id"`
+		ChunkSize int64  `json:"chunk_size"`
+	}
+	_ = json.Unmarshal([]byte(body), &initRes)
+	if initRes.UploadID == "" || initRes.ChunkSize <= 0 {
+		t.Fatalf("initRes tidak lengkap: %+v", initRes)
+	}
+
+	// Kirim 2 chunk biner.
+	mid := len(flacBytes) / 2
+	for _, part := range []struct {
+		offset int
+		chunk  []byte
+	}{
+		{0, flacBytes[:mid]},
+		{mid, flacBytes[mid:]},
+	} {
+		req, err := http.NewRequest(http.MethodPut,
+			fmt.Sprintf("%s/api/v1/storage/uploads/%s?offset=%d", owner.base, initRes.UploadID, part.offset),
+			bytes.NewReader(part.chunk))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("X-CSRF-Token", owner.csrf)
+		cresp, err := owner.client.Do(req)
+		if err != nil {
+			t.Fatalf("PUT chunk offset %d: %v", part.offset, err)
+		}
+		cb, _ := io.ReadAll(cresp.Body)
+		cresp.Body.Close()
+		if cresp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT chunk offset %d = %d %s", part.offset, cresp.StatusCode, cb)
+		}
+	}
+
+	// Selesaikan unggahan → otomatis diunggah ke R2 & diindeks.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/uploads/"+initRes.UploadID+"/complete", nil, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("complete upload = %d %s", resp.StatusCode, body)
+	}
+	var done struct {
+		Key     string `json:"key"`
+		Outcome string `json:"outcome"`
+		Track   struct {
+			ID        string `json:"id"`
+			Title     string `json:"title"`
+			Artist    string `json:"artist"`
+			Album     string `json:"album"`
+			CoverHash string `json:"cover_hash"`
+			ISRC      string `json:"isrc"`
+		} `json:"track"`
+	}
+	_ = json.Unmarshal([]byte(body), &done)
+
+	const wantKey = "Ariana Grande/eternal sunshine/bye.flac"
+	if done.Key != wantKey || done.Outcome != "baru" {
+		t.Fatalf("complete = %+v, mau key=%q outcome=baru", done, wantKey)
+	}
+	if done.Track.Title != "bye" || done.Track.Artist != "Ariana Grande" || done.Track.Album != "eternal sunshine" {
+		t.Fatalf("metadata track = %+v", done.Track)
+	}
+	if done.Track.CoverHash == "" || done.Track.ISRC != "USUM72401001" {
+		t.Fatalf("cover/isrc tidak terisi: %+v", done.Track)
+	}
+	if !bytes.Equal(bucket.objects[wantKey], flacBytes) {
+		t.Fatalf("byte di R2 tidak cocok untuk key %q", wantKey)
+	}
+
+	// GET /api/v1/storage harus menampilkan metadata tag untuk berkas terindeks
+	// dan deteksi inferred untuk berkas yang belum terindeks.
+	bucket.page = storage.ListPage{
+		Objects: []storage.ObjectInfo{
+			{Key: wantKey, Size: int64(len(flacBytes))},
+			{Key: "Tulus/Manusia/01 - Tujuh Belas.flac", Size: 2048},
+			{Key: "Ariana Grande - warm.flac", Size: 1024},
+		},
+	}
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET storage = %d %s", resp.StatusCode, body)
+	}
+	var listed struct {
+		Objects []struct {
+			Key        string `json:"key"`
+			Title      string `json:"title"`
+			Artist     string `json:"artist"`
+			Album      string `json:"album"`
+			MetaSource string `json:"meta_source"`
+			CoverHash  string `json:"cover_hash"`
+		} `json:"objects"`
+	}
+	_ = json.Unmarshal([]byte(body), &listed)
+	if len(listed.Objects) != 3 {
+		t.Fatalf("objects = %d, mau 3", len(listed.Objects))
+	}
+	if listed.Objects[0].Artist != "Ariana Grande" || listed.Objects[0].Album != "eternal sunshine" ||
+		listed.Objects[0].MetaSource != "tag" || listed.Objects[0].CoverHash == "" {
+		t.Fatalf("objek terindeks = %+v", listed.Objects[0])
+	}
+	if listed.Objects[1].Artist != "Tulus" || listed.Objects[1].Album != "Manusia" ||
+		listed.Objects[1].Title != "Tujuh Belas" || listed.Objects[1].MetaSource != "inferred" {
+		t.Fatalf("objek folder inferred = %+v", listed.Objects[1])
+	}
+	if listed.Objects[2].Artist != "Ariana Grande" || listed.Objects[2].Title != "warm" ||
+		listed.Objects[2].MetaSource != "inferred" {
+		t.Fatalf("objek filename inferred = %+v", listed.Objects[2])
+	}
+
+	// Uji batal unggahan (DELETE /uploads/{id}) → 204.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/uploads", map[string]any{
+		"filename":   "batal.flac",
+		"size_bytes": 100,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("init batal = %d %s", resp.StatusCode, body)
+	}
+	var cancelInit struct {
+		UploadID string `json:"upload_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &cancelInit)
+	resp, _ = owner.do(http.MethodDelete, "/api/v1/storage/uploads/"+cancelInit.UploadID, nil, owner.csrfHeader())
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE upload = %d, mau 204", resp.StatusCode)
+	}
 }

@@ -3,6 +3,11 @@
   import Icon from './Icon.svelte';
   import { session, isOwner, dashboardPath, signOut } from '../lib/session.svelte';
   import { storageJob, resetStorageJobStore } from '../lib/storageJob.svelte';
+  import {
+    storageUpload,
+    storageUploadProgress,
+    resetStorageUploadStore,
+  } from '../lib/storageUpload.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
@@ -18,12 +23,14 @@
   let owner = $derived(isOwner());
   let home = $derived(dashboardPath());
   let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
+  let uploadProg = $derived(storageUpload.running ? storageUploadProgress() : null);
 
   async function handleLogout() {
     if (loggingOut) return;
     loggingOut = true;
     try {
       resetStorageJobStore();
+      resetStorageUploadStore();
       await signOut();
       showToast('Sesi diakhiri.', 'info');
       navigate('/masuk', { replace: true });
@@ -68,6 +75,17 @@
     </nav>
 
     <div class="header__right">
+      {#if owner && uploadProg && active !== 'storage'}
+        <a
+          class="pill pill--job"
+          href="/admin/storage"
+          title="Unggah audio berjalan di latar belakang — klik untuk melihat progres"
+          onclick={(e) => linkClick(e, '/admin/storage')}
+        >
+          <span class="pill__dot"></span>
+          <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
+        </a>
+      {/if}
       {#if owner && runningJob && active !== 'storage'}
         <a
           class="pill pill--job"
@@ -106,6 +124,17 @@
       <span class="brand__name">BANKSAL</span>
     </a>
     <div class="header__right">
+      {#if owner && uploadProg && active !== 'storage'}
+        <a
+          class="pill pill--job"
+          href="/admin/storage"
+          title="Unggah audio berjalan di latar belakang — klik untuk melihat progres"
+          onclick={(e) => linkClick(e, '/admin/storage')}
+        >
+          <span class="pill__dot"></span>
+          <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
+        </a>
+      {/if}
       {#if owner && runningJob && active !== 'storage'}
         <a
           class="pill pill--job"

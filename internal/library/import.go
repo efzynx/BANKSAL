@@ -27,6 +27,12 @@ var audioExt = map[string]bool{
 	".alac": true,
 }
 
+// IsAudioFilename melaporkan apakah nama berkas memakai ekstensi audio yang
+// didukung katalog (.flac, .m4a, .alac).
+func IsAudioFilename(name string) bool {
+	return audioExt[strings.ToLower(filepath.Ext(strings.TrimSpace(name)))]
+}
+
 // ImportOptions mengatur satu kali jalan importer.
 type ImportOptions struct {
 	// Dir adalah akar pustaka di disk. Path relatif terhadap dir inilah yang
@@ -357,6 +363,164 @@ func IndexObjectProgress(
 		return zero, out, err
 	}
 	return track, out, nil
+}
+
+// UploadAndIndexFile membaca tag + sampul dari berkas sementara hasil unggahan
+// web, menyusun kunci objek R2 (opsional otomatis berdasarkan Artis/Album),
+// mengunggah sekali ke storage R2, lalu menyimpannya ke katalog SQLite.
+// Tidak ada pengunduhan ulang dari R2 — seluruh hash & metadata dibaca langsung
+// dari berkas sementara sebelum dihapus oleh pemanggil.
+func UploadAndIndexFile(
+	ctx context.Context,
+	db *sql.DB,
+	st storage.Store,
+	tmp *os.File,
+	size int64,
+	prefix, filename string,
+	autoOrganize bool,
+) (store.Track, store.UpsertOutcome, error) {
+	var zero store.Track
+	if db == nil {
+		return zero, store.TrackNone, errors.New("library: unggah: db nil")
+	}
+	if st == nil {
+		return zero, store.TrackNone, errors.New("library: unggah: storage nil")
+	}
+	if tmp == nil || size <= 0 {
+		return zero, store.TrackNone, errors.New("library: unggah: berkas kosong")
+	}
+	base := sanitizePathSegment(filepath.Base(strings.ReplaceAll(filename, "\\", "/")))
+	if base == "" || !IsAudioFilename(base) {
+		return zero, store.TrackNone, fmt.Errorf("%w: hanya menerima .flac, .m4a, atau .alac", ErrUnsupported)
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
+	}
+
+	tags, err := ReadTags(tmp, size)
+	if err != nil {
+		return zero, store.TrackNone, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return zero, store.TrackNone, err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, &ctxReader{ctx: ctx, r: tmp}); err != nil {
+		return zero, store.TrackNone, err
+	}
+	shaHex := hex.EncodeToString(h.Sum(nil))
+
+	key := buildUploadKey(prefix, base, tags, autoOrganize)
+	if key == "" || strings.Contains(key, "..") {
+		return zero, store.TrackNone, errors.New("library: unggah: key tujuan tidak valid")
+	}
+
+	// Unggah ke R2 bila belum ada atau ukurannya berbeda.
+	needPut := true
+	if existingSize, err := st.Head(ctx, key); err == nil {
+		if existingSize == size {
+			needPut = false
+		}
+	} else if !errors.Is(err, storage.ErrNotExist) {
+		return zero, store.TrackNone, fmt.Errorf("periksa objek R2 %s: %w", key, err)
+	}
+	if needPut {
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return zero, store.TrackNone, err
+		}
+		if err := st.Put(ctx, key, tmp, size, mimeOfCodec(tags.Codec), shaHex); err != nil {
+			return zero, store.TrackNone, fmt.Errorf("unggah ke R2 %s: %w", key, err)
+		}
+	}
+
+	track := trackFromTags(base, key, size, tags, shaHex)
+	if len(tags.CoverData) > 0 {
+		if cover, ok := normalizeCover(tags.CoverData); ok {
+			if err := store.UpsertCover(db, cover); err != nil {
+				return zero, store.TrackNone, err
+			}
+			track.CoverHash = cover.Hash
+		}
+	}
+	out, err := store.UpsertTrack(db, track)
+	if err != nil {
+		return zero, out, err
+	}
+	if meta, merr := store.TracksMetaByPath(db, []string{key}); merr == nil {
+		if saved, ok := meta[key]; ok {
+			track = saved
+		}
+	}
+	return track, out, nil
+}
+
+// buildUploadKey menyusun kunci objek R2 tujuan. Bila autoOrganize aktif dan
+// tag memuat Artis (utamakan AlbumArtist agar album kompilasi/duet tetap satu
+// folder) serta Album, path menjadi <prefix/><Artis>/<Album>/<nama>.
+func buildUploadKey(prefix, base string, tags Tags, autoOrganize bool) string {
+	var parts []string
+	for _, seg := range strings.Split(strings.Trim(strings.ReplaceAll(prefix, "\\", "/"), "/"), "/") {
+		if s := sanitizePathSegment(seg); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	if autoOrganize {
+		artist := sanitizePathSegment(tags.AlbumArtist)
+		if artist == "" {
+			artist = sanitizePathSegment(tags.Artist)
+		}
+		album := sanitizePathSegment(tags.Album)
+		if artist != "" {
+			parts = append(parts, artist)
+			if album != "" {
+				parts = append(parts, album)
+			}
+		}
+	}
+	parts = append(parts, base)
+	return path.Clean(strings.Join(parts, "/"))
+}
+
+// sanitizePathSegment membersihkan satu segmen nama folder/berkas agar aman
+// sebagai key S3/R2 (bebas slash, traversal '..', karakter kontrol, dan tanda
+// ilegal lintas sistem operasi).
+func sanitizePathSegment(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := false
+	runes := 0
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			r = '-'
+		}
+		if r == ' ' || r == '\t' {
+			if lastSpace {
+				continue
+			}
+			lastSpace = true
+			r = ' '
+		} else {
+			lastSpace = false
+		}
+		b.WriteRune(r)
+		runes++
+		if runes >= 120 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), " .")
+	if out == "" || out == "." || out == ".." || strings.Contains(out, "..") {
+		return ""
+	}
+	return out
 }
 
 // ctxReader memeriksa pembatalan konteks sebelum tiap Read agar io.Copy
