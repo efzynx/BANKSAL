@@ -15,6 +15,7 @@
   import {
     storageJob,
     startStorageJob,
+    cancelStorageJob,
     resumeStorageJob,
     dismissStorageJob,
     onStorageJobFinished,
@@ -37,7 +38,18 @@
   let activeJob = $derived(storageJob.active);
   let jobRunning = $derived(storageJob.active?.status === 'running');
   let startingJob = $derived(storageJob.starting);
-  let jobPct = $derived(activeJob ? pct(activeJob.done, activeJob.total) : 0);
+  let cancelingJob = $derived(storageJob.canceling);
+  let jobPct = $derived(
+    activeJob
+      ? typeof activeJob.percent === 'number'
+        ? activeJob.percent
+        : pct(activeJob.done, activeJob.total)
+      : 0,
+  );
+
+  function formatMB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+  }
 
   async function load(nextPrefix = prefix, nextStatus = statusFilter, nextAfter = afterToken) {
     loading = true;
@@ -80,17 +92,22 @@
     }
   }
 
-  function itemBadge(status: ApiIndexJobItem['status']): {
+  function itemBadge(item: ApiIndexJobItem): {
     label: string;
     tone: 'success' | 'warning' | 'error' | 'neutral';
   } {
-    switch (status) {
+    switch (item.status) {
       case 'ok':
         return { label: 'Berhasil', tone: 'success' };
       case 'failed':
         return { label: 'Gagal', tone: 'error' };
+      case 'canceled':
+        return { label: 'Dibatalkan', tone: 'neutral' };
       case 'running':
-        return { label: 'Memproses', tone: 'warning' };
+        return {
+          label: item.percent && item.percent > 0 ? `Memproses · ${item.percent}%` : 'Memproses',
+          tone: 'warning',
+        };
       default:
         return { label: 'Antre', tone: 'neutral' };
     }
@@ -105,6 +122,8 @@
         return { label: 'Selesai', tone: 'success' };
       case 'partial':
         return { label: 'Sebagian gagal', tone: 'warning' };
+      case 'canceled':
+        return { label: 'Dibatalkan', tone: 'neutral' };
       case 'failed':
         return { label: 'Gagal', tone: 'error' };
       default:
@@ -142,13 +161,23 @@
         <div class="card__text">
           <h2 class="t-title-lg" id="job-progress-title">Progres indeks katalog</h2>
           <p class="t-body-md muted">
-            {activeJob.done} dari {activeJob.total} berkas diproses · {activeJob.ok} berhasil · {activeJob.failed} gagal.
+            {activeJob.done} dari {activeJob.total} berkas diproses · {activeJob.ok} berhasil · {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0} · {activeJob.canceled} dibatalkan{/if}.
             {#if jobRunning}Tetap berjalan walau kamu pindah halaman.{/if}
           </p>
         </div>
         <div class="job-panel__stats">
           <Badge label={jb.label} tone={jb.tone} />
-          {#if !jobRunning}
+          {#if jobRunning}
+            <button
+              type="button"
+              class="btn btn--destructive btn--sm"
+              disabled={cancelingJob}
+              onclick={() => void cancelStorageJob()}
+            >
+              <Icon name="close" size={14} />
+              <span>{cancelingJob ? 'Membatalkan...' : 'Batalkan'}</span>
+            </button>
+          {:else}
             <button
               type="button"
               class="btn btn--secondary btn--sm"
@@ -160,31 +189,39 @@
         </div>
       </div>
 
-      <div
-        class="track track--thick"
-        role="progressbar"
-        aria-label="Progres indeks berkas"
-        aria-valuenow={jobPct}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <span
-          class="track__fill"
-          class:track__fill--success={activeJob.status === 'done'}
-          class:track__fill--warning={activeJob.status === 'partial' || activeJob.status === 'running'}
-          class:track__fill--accent={activeJob.status === 'failed'}
-          style="width:{jobPct}%"
-        ></span>
+      <div class="job-progress-row">
+        <div
+          class="track track--thick"
+          role="progressbar"
+          aria-label="Progres indeks berkas"
+          aria-valuenow={jobPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <span
+            class="track__fill"
+            class:track__fill--success={activeJob.status === 'done'}
+            class:track__fill--warning={activeJob.status === 'partial' || activeJob.status === 'running'}
+            class:track__fill--accent={activeJob.status === 'failed'}
+            class:track__fill--tertiary={activeJob.status === 'canceled'}
+            style="width:{jobPct}%"
+          ></span>
+        </div>
+        <span class="job-progress-pct">{jobPct}%</span>
       </div>
 
       <ul class="job-items">
         {#each activeJob.items as item (item.key)}
-          {@const b = itemBadge(item.status)}
+          {@const b = itemBadge(item)}
           <li class="job-item">
             <div class="job-item__info">
               <span class="job-item__key">{item.key}</span>
               {#if item.error}
                 <span class="job-item__err">{item.error}</span>
+              {:else if item.status === 'running' && item.bytes_total && item.bytes_total > 0}
+                <span class="t-label-sm muted">
+                  Mengunduh {formatMB(item.bytes_done ?? 0)} / {formatMB(item.bytes_total)} ({item.percent ?? 0}%)
+                </span>
               {:else if item.outcome}
                 <span class="t-label-sm muted">Status katalog: {item.outcome}</span>
               {/if}

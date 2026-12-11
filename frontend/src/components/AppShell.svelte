@@ -76,7 +76,7 @@
           onclick={(e) => linkClick(e, '/admin/storage')}
         >
           <span class="pill__dot"></span>
-          <span>Indeks {runningJob.done}/{runningJob.total}</span>
+          <span>Indeks {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})</span>
         </a>
       {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
@@ -114,7 +114,7 @@
           onclick={(e) => linkClick(e, '/admin/storage')}
         >
           <span class="pill__dot"></span>
-          <span>Indeks {runningJob.done}/{runningJob.total}</span>
+          <span>Indeks {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})</span>
         </a>
       {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>

@@ -2604,8 +2604,30 @@ dialog::backdrop {
 .job-panel__stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
+}
+
+.job-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.job-progress-row .track {
+  flex: 1 1 auto;
+}
+
+.job-progress-pct {
+  flex: none;
+  min-width: 44px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
 }
 
 .job-items {

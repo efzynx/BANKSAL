@@ -787,8 +787,10 @@ type apiFakeBucket struct {
 	page    storage.ListPage
 	objects map[string][]byte
 	// gate opsional: bila non-nil, Open menunggu hingga channel ditutup.
-	gate chan struct{}
-	// entered opsional: dikirim saat Open pertama kali dipanggil.
+	// Bila gateKey terisi, hanya key itu yang menunggu gate.
+	gate    chan struct{}
+	gateKey string
+	// entered opsional: dikirim saat Open mencapai gate.
 	entered chan struct{}
 }
 
@@ -803,13 +805,13 @@ func (f *apiFakeBucket) Head(_ context.Context, key string) (int64, error) {
 	return int64(len(b)), nil
 }
 func (f *apiFakeBucket) Open(_ context.Context, key string, _ int64) (io.ReadSeekCloser, error) {
-	if f.entered != nil {
-		select {
-		case f.entered <- struct{}{}:
-		default:
+	if f.gate != nil && (f.gateKey == "" || f.gateKey == key) {
+		if f.entered != nil {
+			select {
+			case f.entered <- struct{}{}:
+			default:
+			}
 		}
-	}
-	if f.gate != nil {
 		<-f.gate
 	}
 	b, ok := f.objects[key]
@@ -1328,4 +1330,124 @@ func TestUnknownPathsAre404(t *testing.T) {
 			t.Fatalf("%s %s body = %v, mau JSON not found", tc.method, tc.path, got)
 		}
 	}
+}
+
+// TestAPIStorageIndexJobCancelAndProgress: progres persen realtime terhitung
+// saat job berjalan, cancel butuh CSRF, menghentikan sisa antrean, mempertahankan
+// track yang sudah masuk, dan langsung membebaskan slot sesi untuk job baru.
+func TestAPIStorageIndexJobCancelAndProgress(t *testing.T) {
+	f1 := makeMinimalFLAC(t, "Lagu Selesai", "Tulus", "bytes-satu")
+	f2 := makeMinimalFLAC(t, "Lagu Ditahan", "Tulus", "bytes-dua")
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	bucket := &apiFakeBucket{
+		objects: map[string][]byte{
+			"01.flac": f1,
+			"02.flac": f2,
+		},
+		gate:    gate,
+		gateKey: "02.flac",
+		entered: entered,
+	}
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	resp, body := owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"01.flac", "02.flac"},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start = %d %s", resp.StatusCode, body)
+	}
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &started)
+
+	// Tunggu berkas pertama selesai dan berkas kedua tertahan di gate.
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(gate)
+		t.Fatal("berkas kedua tidak masuk gate tepat waktu")
+	}
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage/jobs/"+started.JobID, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		close(gate)
+		t.Fatalf("GET job = %d %s", resp.StatusCode, body)
+	}
+	var mid struct {
+		Status  string `json:"status"`
+		Percent int    `json:"percent"`
+		Done    int    `json:"done"`
+		OK      int    `json:"ok"`
+	}
+	_ = json.Unmarshal([]byte(body), &mid)
+	if mid.Status != "running" || mid.Done != 1 || mid.OK != 1 || mid.Percent != 50 {
+		close(gate)
+		t.Fatalf("progres tengah = %+v, mau running/done=1/ok=1/percent=50", mid)
+	}
+
+	// Cancel tanpa CSRF → 403.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/storage/jobs/"+started.JobID+"/cancel", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		close(gate)
+		t.Fatalf("cancel tanpa CSRF = %d, mau 403", resp.StatusCode)
+	}
+
+	// Cancel dengan CSRF → 200 status=canceled.
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/jobs/"+started.JobID+"/cancel", nil, owner.csrfHeader())
+	close(gate)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel = %d %s", resp.StatusCode, body)
+	}
+	var canceled struct {
+		Status   string `json:"status"`
+		OK       int    `json:"ok"`
+		Canceled int    `json:"canceled"`
+		Items    []struct {
+			Key    string `json:"key"`
+			Status string `json:"status"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(body), &canceled)
+	if canceled.Status != "canceled" || canceled.OK != 1 || canceled.Canceled != 1 ||
+		canceled.Items[0].Status != "ok" || canceled.Items[1].Status != "canceled" {
+		t.Fatalf("hasil cancel tidak cocok: %+v", canceled)
+	}
+
+	// Track pertama yang sudah selesai tetap ada di katalog SQLite.
+	hits, err := store.SearchTracks(h.db, "tulus", 10)
+	if err != nil || len(hits) != 1 || hits[0].Path != "01.flac" {
+		t.Fatalf("SearchTracks setelah cancel = %+v (err=%v), mau hanya 01.flac", hits, err)
+	}
+
+	// Sesi langsung bebas memulai job baru (tidak kena 409).
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"01.flac"},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("job baru setelah cancel = %d %s, mau 202", resp.StatusCode, body)
+	}
+	var next struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &next)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, b := owner.do(http.MethodGet, "/api/v1/storage/jobs/"+next.JobID, nil, nil)
+		if strings.Contains(b, `"status":"done"`) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("job kedua tidak kunjung selesai")
 }
