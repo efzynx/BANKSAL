@@ -78,3 +78,9 @@ type Deleter interface {
 type Copier interface {
 	Copy(ctx context.Context, srcKey, dstKey string) error
 }
+
+// Streamer adalah storage yang dapat mengalirkan seluruh isi objek dalam satu
+// permintaan GET tunggal (tanpa memecah menjadi ratusan GET Range 32 KiB).
+type Streamer interface {
+	Stream(ctx context.Context, key string) (io.ReadCloser, int64, error)
+}

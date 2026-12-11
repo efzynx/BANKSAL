@@ -3,11 +3,17 @@ package library
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/efzynx/banksal/internal/storage"
+	"github.com/efzynx/banksal/internal/storage/r2"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -102,5 +108,52 @@ func TestIndexObjectMenolakKeyAneh(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("katalog berisi %d baris untuk key yang ditolak", n)
+	}
+}
+
+// TestIndexObjectUsesSingleStreamRequest membuktikan mengindeks FLAC 128 KiB
+// lewat r2.Client hanya mengirim tepat 1 request HTTP (1 Class B), bukan HEAD +
+// ratusan GET Range 32 KiB, sambil tetap melaporkan progres byte secara berkala.
+func TestIndexObjectUsesSingleStreamRequest(t *testing.T) {
+	db := newLibraryDB(t)
+	raw := flacFixture(t, strings.Repeat("audio-r2-stream-", 8192)) // > 128 KiB
+	var httpHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %s, mau hanya GET tunggal (tanpa HEAD)", r.Method)
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(raw)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := r2.New(r2.Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank-music", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("r2.New: %v", err)
+	}
+
+	var progressCalls int
+	var lastDone, lastTotal int64
+	track, out, err := IndexObjectProgress(context.Background(), db, client, "Tulus/Kelana.flac", func(done, total int64) {
+		progressCalls++
+		lastDone, lastTotal = done, total
+	})
+	if err != nil {
+		t.Fatalf("IndexObjectProgress: %v", err)
+	}
+	if out != store.TrackInserted || track.Title != "Kelana" {
+		t.Fatalf("hasil = %v %+v", out, track)
+	}
+	if got := httpHits.Load(); got != 1 {
+		t.Fatalf("total HTTP request ke R2 = %d, mau tepat 1 (1 operasi Class B)", got)
+	}
+	if progressCalls < 2 || lastDone != int64(len(raw)) || lastTotal != int64(len(raw)) {
+		t.Fatalf("progres tidak dilaporkan lengkap: calls=%d done=%d total=%d", progressCalls, lastDone, lastTotal)
 	}
 }

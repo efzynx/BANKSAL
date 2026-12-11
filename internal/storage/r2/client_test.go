@@ -301,6 +301,62 @@ func TestCopyObjectSignsCopySource(t *testing.T) {
 	}
 }
 
+// TestStreamUsesSingleGETRequest memastikan Stream membaca objek besar (256 KiB)
+// dalam tepat 1 permintaan HTTP GET (1 operasi Class B), bukan banyak GET Range 32 KiB.
+func TestStreamUsesSingleGETRequest(t *testing.T) {
+	payload := bytes.Repeat([]byte("FLACDATA"), 32<<10) // 256 KiB
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %s, mau GET", r.Method)
+		}
+		if r.URL.Path == "/bank/hilang.flac" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Range") != "" {
+			t.Errorf("Stream tidak boleh mengirim Range: %q", r.Header.Get("Range"))
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	rc, size, err := c.Stream(context.Background(), "lagu.flac")
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	defer rc.Close()
+	if size != int64(len(payload)) {
+		t.Fatalf("size = %d, mau %d", size, len(payload))
+	}
+	var dst bytes.Buffer
+	if _, err := io.Copy(&dst, rc); err != nil {
+		t.Fatalf("io.Copy: %v", err)
+	}
+	if !bytes.Equal(dst.Bytes(), payload) {
+		t.Fatalf("isi byte berbeda (%d vs %d)", dst.Len(), len(payload))
+	}
+	if hits != 1 {
+		t.Fatalf("jumlah HTTP request = %d, mau tepat 1 (1 operasi Class B)", hits)
+	}
+
+	if _, _, err := c.Stream(context.Background(), "hilang.flac"); !errors.Is(err, storage.ErrNotExist) {
+		t.Fatalf("404 error = %v, mau storage.ErrNotExist", err)
+	}
+}
+
 // TestListRejectsDotDot: prefix dari UI tidak boleh bisa keluar dari R2_PREFIX.
 func TestListRejectsDotDot(t *testing.T) {
 	_, c := fakeR2(t)
