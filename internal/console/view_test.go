@@ -85,6 +85,7 @@ func TestEventLabelSemuaJenis(t *testing.T) {
 	kinds := []string{
 		"create", "revoke", "revoke_portal", "revoke_all", "restore", "delete",
 		"update", "user_create", "user_disable", "user_password", "import", "import_notag",
+		"object_index", "object_index_bulk",
 	}
 	for _, k := range kinds {
 		label, tone := eventLabel(k)

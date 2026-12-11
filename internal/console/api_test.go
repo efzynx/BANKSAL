@@ -1091,3 +1091,241 @@ func TestAPIStorageIndexOneActiveJobPerSession(t *testing.T) {
 	}
 	t.Fatal("job pertama tidak kunjung selesai setelah gate dibuka")
 }
+
+// TestAPIStorageJobsCurrent: GET /api/v1/storage/jobs mengembalikan job aktif
+// atau terakhir milik sesi agar frontend dapat memulihkan progres lintas halaman.
+func TestAPIStorageJobsCurrent(t *testing.T) {
+	f1 := makeMinimalFLAC(t, "Lagu Pulih", "Artis", "pulih-bytes")
+	bucket := &apiFakeBucket{objects: map[string][]byte{"pulih.flac": f1}}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	resp, body := owner.do(http.MethodGet, "/api/v1/storage/jobs", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"job":null`) {
+		t.Fatalf("awal GET jobs = %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = owner.do(http.MethodPost, "/api/v1/storage/index", map[string]any{
+		"keys": []string{"pulih.flac"},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start job = %d %s", resp.StatusCode, body)
+	}
+	var started struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(body), &started)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, body = owner.do(http.MethodGet, "/api/v1/storage/jobs", nil, nil)
+		if resp.StatusCode == http.StatusOK && strings.Contains(body, started.JobID) && strings.Contains(body, `"status":"done"`) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("GET /api/v1/storage/jobs tidak mengembalikan job selesai: %s", body)
+}
+
+// TestAPILoginLockout: 5 percobaan gagal mengunci IP (429 + Retry-After),
+// sandi benar tetap ditolak selama terkunci, lalu pulih setelah 15 menit.
+func TestAPILoginLockout(t *testing.T) {
+	h := newHarness(t)
+	cli := newAPIClient(t, h)
+
+	wrongInput := strings.Repeat("z", 12)
+	for i := 0; i < 5; i++ {
+		resp, _ := cli.do(http.MethodPost, "/api/v1/session", map[string]string{
+			"username": testOwnerUsername,
+			"password": wrongInput,
+		}, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("gagal ke-%d = %d, mau 401", i+1, resp.StatusCode)
+		}
+	}
+
+	// Sandi benar sekalipun ditolak 429 + Retry-After selama terkunci.
+	resp, _ := cli.do(http.MethodPost, "/api/v1/session", map[string]string{
+		"username": testOwnerUsername,
+		"password": testAdminPassword,
+	}, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("terkunci = %d (Retry-After=%q), mau 429 + Retry-After", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+
+	// Majukan jam 16 menit → login kembali berhasil.
+	h.clock.Advance(16 * time.Minute)
+	cli.login(testOwnerUsername, testAdminPassword)
+}
+
+// TestAPIMemberCreateRateLimit: percobaan tidak sah tidak memakan kuota buat key;
+// melewati batas buat_key_per_jam dijawab 429 + Retry-After.
+func TestAPIMemberCreateRateLimit(t *testing.T) {
+	h := newHarness(t) // KeyCreatePerHour = 5
+	h.newMember("bunda", "rahasia-bunda")
+	bunda := newAPIClient(t, h)
+	bunda.login("bunda", "rahasia-bunda")
+
+	// 5 input tidak valid (nama kosong) tidak memakan jatah.
+	for i := 0; i < 5; i++ {
+		resp, _ := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": ""}, bunda.csrfHeader())
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid ke-%d = %d, mau 400", i+1, resp.StatusCode)
+		}
+	}
+
+	// 5 pembuatan sah berhasil, ke-6 ditolak 429.
+	for i := 0; i < 5; i++ {
+		resp, body := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": fmt.Sprintf("Key %d", i+1)}, bunda.csrfHeader())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("buat ke-%d = %d %s, mau 201", i+1, resp.StatusCode, body)
+		}
+	}
+	resp, _ := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Key 6"}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("buat ke-6 = %d (Retry-After=%q), mau 429", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
+// TestAPIKeyWorksWithAddon: key yang dibuat lewat /api/v1/keys sah di listener
+// addon dari IP mana pun, sementara key lama ber-ip_hash tetap dibatasi IP-nya.
+func TestAPIKeyWorksWithAddon(t *testing.T) {
+	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	bunda := newAPIClient(t, h)
+	bunda.login("bunda", "rahasia-bunda")
+
+	resp, body := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Multi IP"}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat key = %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal([]byte(body), &created)
+	row, err := store.FindByKey(h.db, created.Plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+
+	manifest := func(ip string) int {
+		req := httptest.NewRequest(http.MethodGet, "/"+created.Plain+"/manifest.json", nil)
+		req.RemoteAddr = ip + ":54321"
+		rec := httptest.NewRecorder()
+		h.addon.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, ip := range []string{"198.51.100.10", "203.0.113.20"} {
+		if code := manifest(ip); code != http.StatusOK {
+			t.Fatalf("manifest dari %s = %d, mau 200", ip, code)
+		}
+	}
+
+	if _, err := h.db.Exec(`UPDATE keys SET ip_hash = ? WHERE id = ?`, h.ipHashFor("198.51.100.10"), row.ID); err != nil {
+		t.Fatalf("UPDATE ip_hash: %v", err)
+	}
+	store.InvalidateKeys()
+	if code := manifest("198.51.100.10"); code != http.StatusOK {
+		t.Fatalf("manifest IP tercatat = %d, mau 200", code)
+	}
+	if code := manifest("203.0.113.20"); code != http.StatusNotFound {
+		t.Fatalf("manifest IP lain = %d, mau 404", code)
+	}
+}
+
+// TestAPIStatus: endpoint publik /api/status untuk BitChord tetap utuh.
+func TestAPIStatus(t *testing.T) {
+	h := newHarness(t)
+	h.newMember("bunda", "rahasia-bunda")
+	bunda := newAPIClient(t, h)
+	bunda.login("bunda", "rahasia-bunda")
+
+	resp, body := bunda.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Status Key"}, bunda.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat key = %d", resp.StatusCode)
+	}
+	var created struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal([]byte(body), &created)
+	row, err := store.FindByKey(h.db, created.Plain)
+	if err != nil {
+		t.Fatalf("FindByKey: %v", err)
+	}
+
+	day := config.WIBDay(h.clock.Now())
+	ipHash := h.ipHashFor("127.0.0.1")
+	_ = store.AddUsageIP(h.db, day, ipHash, 1500, 3)
+	_ = store.AddUsage(h.db, row.ID, day, 1500, 3)
+
+	resp, body = doJSON(t, h, http.MethodGet, "/api/status?key="+created.Plain, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("api/status = %d, mau 200", resp.StatusCode)
+	}
+	got := decodeJSONMap(t, body)
+	if got["valid"] != true || got["status"] != "aktif" || got["note"] != "Status Key" || got["tracks_today"] != float64(3) {
+		t.Fatalf("api/status = %v", got)
+	}
+	if strings.Contains(body, row.Hash) {
+		t.Fatal("api/status membocorkan hash")
+	}
+
+	resp, body = doJSON(t, h, http.MethodGet, "/api/status?key=bd_live_asing", nil, nil)
+	if resp.StatusCode != http.StatusOK || decodeJSONMap(t, body)["valid"] != false {
+		t.Fatalf("key asing = %d %s", resp.StatusCode, body)
+	}
+}
+
+// TestAPIStatusRateLimited: batas 10 permintaan/menit/IP di /api/status.
+func TestAPIStatusRateLimited(t *testing.T) {
+	h := newHarness(t)
+	for i := 1; i <= 10; i++ {
+		resp, _ := doJSON(t, h, http.MethodGet, "/api/status?key=bd_live_asing", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ke-%d = %d, mau 200", i, resp.StatusCode)
+		}
+	}
+	resp, body := doJSON(t, h, http.MethodGet, "/api/status?key=bd_live_asing", nil, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("ke-11 = %d %s, mau 429 + Retry-After", resp.StatusCode, body)
+	}
+}
+
+// TestHealthz: endpoint /healthz menjawab 200 JSON dengan status DB.
+func TestHealthz(t *testing.T) {
+	h := newHarness(t)
+	resp, body := doJSON(t, h, http.MethodGet, "/healthz", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz = %d", resp.StatusCode)
+	}
+	got := decodeJSONMap(t, body)
+	if got["ok"] != true || got["db"] != "ok" || got["version"] == "" || got["day"] == "" {
+		t.Fatalf("healthz = %v", got)
+	}
+}
+
+// TestUnknownPathsAre404: seluruh path tak dikenal dijawab 404 JSON (bukan 405/HTML).
+func TestUnknownPathsAre404(t *testing.T) {
+	h := newHarness(t)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/tidak-ada"},
+		{http.MethodPost, "/tidak-ada"},
+		{http.MethodGet, "/api/v1/tidak-ada"},
+		{http.MethodGet, "/masuk"},
+	} {
+		resp, body := doJSON(t, h, tc.method, tc.path, nil, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, mau 404", tc.method, tc.path, resp.StatusCode)
+		}
+		if got := decodeJSONMap(t, body); got["error"] != "not found" {
+			t.Fatalf("%s %s body = %v, mau JSON not found", tc.method, tc.path, got)
+		}
+	}
+}

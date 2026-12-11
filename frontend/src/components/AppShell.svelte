@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { session, isOwner, dashboardPath, signOut } from '../lib/session.svelte';
+  import { storageJob, resetStorageJobStore } from '../lib/storageJob.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
@@ -16,11 +17,13 @@
 
   let owner = $derived(isOwner());
   let home = $derived(dashboardPath());
+  let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
 
   async function handleLogout() {
     if (loggingOut) return;
     loggingOut = true;
     try {
+      resetStorageJobStore();
       await signOut();
       showToast('Sesi diakhiri.', 'info');
       navigate('/masuk', { replace: true });
@@ -65,6 +68,17 @@
     </nav>
 
     <div class="header__right">
+      {#if owner && runningJob && active !== 'storage'}
+        <a
+          class="pill pill--job"
+          href="/admin/storage"
+          title="Indeks katalog berjalan di latar belakang — klik untuk melihat progres"
+          onclick={(e) => linkClick(e, '/admin/storage')}
+        >
+          <span class="pill__dot"></span>
+          <span>Indeks {runningJob.done}/{runningJob.total}</span>
+        </a>
+      {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
         <span
           class="pill__dot"
@@ -92,6 +106,17 @@
       <span class="brand__name">BANKSAL</span>
     </a>
     <div class="header__right">
+      {#if owner && runningJob && active !== 'storage'}
+        <a
+          class="pill pill--job"
+          href="/admin/storage"
+          title="Indeks katalog berjalan di latar belakang — klik untuk melihat progres"
+          onclick={(e) => linkClick(e, '/admin/storage')}
+        >
+          <span class="pill__dot"></span>
+          <span>Indeks {runningJob.done}/{runningJob.total}</span>
+        </a>
+      {/if}
       <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
         <span
           class="pill__dot pill__dot--sm"

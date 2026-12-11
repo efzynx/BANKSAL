@@ -17,6 +17,7 @@
     isOwner,
     dashboardPath,
   } from './lib/session.svelte';
+  import { resumeStorageJob, resetStorageJobStore } from './lib/storageJob.svelte';
   import { router, startRouter, navigate } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
 
@@ -35,10 +36,15 @@
   $effect(() => {
     startRouter();
     initSessionApi(() => {
+      resetStorageJobStore();
       showToast('Sesi berakhir. Masuk lagi untuk melanjutkan.', 'warning');
       navigate('/masuk', { replace: true });
     });
-    void loadSession();
+    void loadSession().then((ok) => {
+      if (ok && isOwner()) {
+        void resumeStorageJob();
+      }
+    });
   });
 
   // Sinkronkan judul dokumen & redirect guard sesi/peran.

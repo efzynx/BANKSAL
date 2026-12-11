@@ -362,6 +362,9 @@ table {
   gap: 32px;
 }
 
+.col-12 {
+  grid-column: span 12;
+}
 .col-7 {
   grid-column: span 7;
 }
@@ -407,6 +410,13 @@ table {
   padding: 0;
   gap: 0;
   overflow: hidden;
+}
+.card--flush > .card__head {
+  padding: 20px 24px 16px;
+}
+.card--flush > .card__foot {
+  padding: 16px 24px;
+  border-top: 1px solid var(--border-soft);
 }
 .card--tight {
   padding: 16px;
@@ -1238,7 +1248,10 @@ button.pill:hover {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--gutter);
-  align-items: start;
+  align-items: stretch;
+}
+.kpi-row--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .kpi {
   display: flex;
@@ -1451,12 +1464,16 @@ button.pill:hover {
   text-align: left;
 }
 .keys-table td {
-  padding: 16px 24px;
+  padding: 14px 24px;
   vertical-align: middle;
+}
+.keys-table tbody tr + tr td {
+  border-top: 1px solid #ffffff0d;
 }
 .keys-table th:last-child,
 .keys-table td:last-child {
   text-align: right;
+  white-space: nowrap;
 }
 .keys-table .cell-name {
   font-size: 15px;
@@ -2082,12 +2099,14 @@ summary:focus-visible {
   .grid-12 {
     gap: 16px;
   }
+  .col-12,
   .col-7,
   .col-5,
   .col-3 {
     grid-column: span 12;
   }
-  .kpi-row {
+  .kpi-row,
+  .kpi-row--4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
   }
@@ -2116,6 +2135,13 @@ summary:focus-visible {
     background: transparent;
     border: 0;
     box-shadow: none;
+  }
+  .card--flush > .card__head {
+    padding: 0 0 12px;
+  }
+  .card--flush > .card__foot {
+    padding: 12px 0 0;
+    border-top: 0;
   }
   .toolbar {
     padding: 0 0 12px;
@@ -2639,7 +2665,52 @@ dialog::backdrop {
 }
 
 .storage-select-col {
-  width: 38px;
+  width: 44px;
+  padding-right: 0 !important;
+}
+
+.storage-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid #ffffff0d;
+}
+.event-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.event-row__main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.pill--job {
+  border-color: var(--warning-40);
+  color: var(--on-warning);
+}
+.pill--job .pill__dot {
+  background: var(--warning);
+}
+
+@media (max-width: 639px) {
+  .event-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
 }
 
 /* Loading state */

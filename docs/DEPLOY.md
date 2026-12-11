@@ -849,3 +849,80 @@ Konsekuensi yang perlu diterima:
   tidak katalog yang diimpor tidak terlihat oleh server.
 - Backup: `data/` (DB) cukup. Berkas audio ada di luar; ikutkan `~/Music` ke
   skema backup Anda sendiri.
+
+
+---
+
+## 16. Frontend SPA (Vercel + API)
+
+Antarmuka web BANKSAL berada di `frontend/` (Svelte 5 + Vite + TypeScript) dan
+berbicara ke listener `:8080` lewat `/api/v1/*`. Server Go tidak lagi menyajikan
+template HTML/HTMX.
+
+### 16.1 Topologi & Domain (wajib same-site)
+
+Cookie sesi memakai `HttpOnly; SameSite=Strict; Secure`. Karena itu frontend
+dan API **wajib berbagi root domain (same-site)** dan keduanya memakai HTTPS:
+
+| Subdomain | Tujuan | Cara routing |
+|---|---|---|
+| `banksal.bitchord-desktop.my.id` | Vercel (`frontend/`) | DNS `CNAME` ke Vercel (DNS only) |
+| `api.bitchord-desktop.my.id` | VPS `http://127.0.0.1:8080` | Cloudflare Tunnel (`cloudflared`) **atau** Caddy |
+| `addon1.bitchord-desktop.my.id` | VPS `http://127.0.0.1:8081` | Cloudflare Tunnel **atau** Caddy (tidak berubah) |
+
+> **Cloudflare Tunnel** direkomendasikan bila tidak ingin mengekspos IP VPS:
+> cukup tambahkan Public Hostname `api.bitchord-desktop.my.id → http://localhost:8080`
+> di tunnel yang sama dengan `addon1`. Jangan aktifkan Cloudflare Access pada
+> subdomain `api` agar preflight CORS (`OPTIONS`) tidak terhalang halaman login.
+
+### 16.2 Konfigurasi server (`.env`)
+
+```bash
+BANKSAL_WEB_ORIGINS=https://banksal.bitchord-desktop.my.id
+TRUSTED_PROXIES=127.0.0.1/32,::1/128
+BANKSAL_INSECURE=0
+```
+
+`internal/httpx` otomatis memprioritaskan `CF-Connecting-IP` selama koneksi
+`cloudflared`/Caddy masuk dari alamat di `TRUSTED_PROXIES`.
+
+### 16.3 Konfigurasi Vercel & Build Lokal
+
+Di project Vercel:
+- **Root Directory**: `frontend`
+- **Framework Preset**: `Vite` (`npm run build`, output `dist`)
+- **Environment Variable**: `VITE_API_BASE=https://api.bitchord-desktop.my.id`
+- **Custom Domain**: `banksal.bitchord-desktop.my.id`
+- `frontend/vercel.json` sudah memuat rewrite SPA dan header CSP `connect-src`.
+
+Build & uji lokal:
+
+```bash
+cd frontend
+npm install
+npm run check
+npm test
+npm run build
+```
+
+### 16.4 Verifikasi & Troubleshooting Cookie/CORS
+
+Uji preflight CORS dari terminal:
+
+```bash
+curl -i -X OPTIONS https://api.bitchord-desktop.my.id/api/v1/session \
+  -H 'Origin: https://banksal.bitchord-desktop.my.id' \
+  -H 'Access-Control-Request-Method: POST'
+```
+
+Harus menjawab `204 No Content` dengan `Access-Control-Allow-Origin: https://banksal.bitchord-desktop.my.id`
+dan `Access-Control-Allow-Credentials: true`.
+
+- **Login sukses lalu langsung kembali ke `/masuk`**: pastikan mengakses lewat
+  custom domain `https://banksal.…` (bukan `*.vercel.app`) dan `BANKSAL_INSECURE=0`
+  di HTTPS (atau `BANKSAL_INSECURE=1` khusus dev `http://localhost`).
+- **Firefox `CORS request did not succeed. Status code: (null)`**: request
+  gagal di lapisan DNS/jaringan sebelum sampai ke server (cek `dig @1.1.1.1 api.…`,
+  flush cache DNS lokal/browser, dan pastikan Cloudflare Access tidak dipasang di `api.…`).
+- **403 pada mutasi (`POST`/`PUT`/`PATCH`/`DELETE`)**: pastikan frontend
+  mengirim header `X-CSRF-Token` dari respons `GET /api/v1/session`.

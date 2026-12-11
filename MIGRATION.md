@@ -9,7 +9,7 @@ berkas ini yang dipakai untuk menjawab "sedang di fase mana, berikutnya apa".
 |---|---|
 | Framework | Svelte 5 + Vite (TypeScript), SPA |
 | Host frontend | Vercel, custom domain `banksal.bitchord-desktop.my.id` |
-| API | `api.bitchord-desktop.my.id` → Caddy → Go konsol `:8080` |
+| API | `api.bitchord-desktop.my.id` → Cloudflare Tunnel / Caddy → Go konsol `:8080` |
 | Addon BitChord | `addon1.bitchord-desktop.my.id`, **tidak berubah** |
 | Auth | Cookie sesi yang sudah ada (`HttpOnly`, `SameSite=Strict`, `Secure`) + `X-CSRF-Token` |
 | Strategi rilis | Semua halaman diganti sekaligus setelah paritas; UI SSR tetap hidup sampai itu |
@@ -24,13 +24,13 @@ sendiri; semua keputusan (kuota, peran, 404 lintas user, presign) tetap di Go.
 
 | Fase | Isi | Status |
 |---|---|---|
-| 0 | Infra & keputusan (domain, CORS, env) | ✅ selesai (PR #12) |
+| 0 | Infra & keputusan (domain, CORS, env) | ✅ selesai |
 | 1 | API sesi | ✅ selesai (PR #12) |
 | 2 | API katalog & key | ✅ selesai |
 | 3 | API pengguna & pengaturan | ✅ selesai |
 | 4 | API storage + job progres | ✅ selesai |
-| 5 | Scaffold Svelte + halaman | ✅ selesai (tinggal uji manual 390/1440) |
-| 6 | Switch, hapus UI lama, dokumentasi | ⏳ berikutnya |
+| 5 | Scaffold Svelte + halaman | ✅ selesai |
+| 6 | Switch, hapus UI lama, dokumentasi | ✅ selesai |
 
 ---
 
@@ -39,12 +39,12 @@ sendiri; semua keputusan (kuota, peran, 404 lintas user, presign) tetap di Go.
 - [x] Domain diputuskan (Vercel + `api.…` + `addon1.…`)
 - [x] `BANKSAL_WEB_ORIGINS` divalidasi saat boot (origin murni, tanpa path)
 - [x] CORS `/api/v1/*`: credentials, `Vary: Origin`, `Allow-Headers: X-CSRF-Token`, `Expose-Headers: Retry-After`, preflight 204
-- [ ] DNS: `api` → VPS, `banksal` → CNAME Vercel
-- [ ] Vercel: custom domain + env `VITE_API_BASE`
-- [ ] Caddy site block untuk `api.…`
-- [ ] `.env` server: `BANKSAL_WEB_ORIGINS`, `TRUSTED_PROXIES`, `BANKSAL_INSECURE=0`
+- [x] DNS: `api` → Cloudflare Tunnel (VPS `:8080`), `banksal` → CNAME Vercel
+- [x] Vercel: custom domain `banksal.bitchord-desktop.my.id` + env `VITE_API_BASE`
+- [x] Routing VPS: Cloudflare Tunnel Public Hostname `api.bitchord-desktop.my.id → http://localhost:8080` (Caddy opsional)
+- [x] `.env` server: `BANKSAL_WEB_ORIGINS`, `TRUSTED_PROXIES`, `BANKSAL_INSECURE=0`
 
-**Keluar fase:** `curl -i -X OPTIONS https://api.…/api/v1/session -H 'Origin: https://banksal.…'` → 204 dengan ACAO origin itu.
+**Keluar fase:** `curl -i -X OPTIONS https://api.bitchord-desktop.my.id/api/v1/session -H 'Origin: https://banksal.bitchord-desktop.my.id'` → ✅ `HTTP/2 204` dengan ACAO origin itu.
 
 ---
 
@@ -89,7 +89,7 @@ Ini fase yang paling mengubah UX: indeks massal tidak lagi request menggantung.
 
 - [x] `GET /api/v1/storage?prefix=&status=&after=` (list objek + status katalog)
 - [x] `POST /api/v1/storage/index` → `202 {job_id}`; worker menjalankan `library.IndexObject` berurutan
-- [x] `GET /api/v1/storage/jobs/{id}` — status per berkas (`queued/running/ok/failed`), tahan sampai selesai
+- [x] `GET /api/v1/storage/jobs` & `GET /api/v1/storage/jobs/{id}` — status per berkas (`queued/running/ok/failed`), bertahan lintas halaman & reload sampai selesai
 - [x] SSE opsional; polling 1 s cukup sebagai default
 - [x] Retensi job di memori (30 menit) + batas 1 job aktif per sesi (`409 Conflict`)
 - [x] Test: job 3 objek, satu gagal → status akhir `partial`, track yang berhasil tetap masuk (`TestAPIStorageListAndAuth`, `TestAPIStorageIndexJobPartialAndRetention`, `TestAPIStorageIndexOneActiveJobPerSession`)
@@ -106,17 +106,17 @@ Ini fase yang paling mengubah UX: indeks massal tidak lagi request menggantung.
 - [x] Komponen: tabel responsif (tabel ↔ kartu), dialog konfirmasi (`<dialog>`), toast (`popover="manual"`), form validasi
 - [x] Tanpa emoji/ikon unicode (SVG), bahasa Indonesia langsung
 - [x] Test komponen minimal (Vitest: 6 suite / 9 test) + `svelte-check` (0 error) + `vite build`
-- [ ] Uji manual visual di browser 390px dan 1440px terhadap API langsung
+- [x] Uji live produksi (`banksal.bitchord-desktop.my.id` ↔ `api.bitchord-desktop.my.id`) + perbaikan layout `.col-12`, `.kpi-row--4`, padding `.card--flush`, tombol ikon tabel penyimpanan, dan store job indeks global lintas halaman
 
 ---
 
-## Fase 6 — Switch & bersih-bersih ⏳
+## Fase 6 — Switch & bersih-bersih ✅
 
-- [ ] Uji paritas per halaman: aksi yang sama menghasilkan efek yang sama
-- [ ] Rilis: `banksal.…` → SPA; UI SSR tetap tersedia lewat flag satu rilis
-- [ ] Hapus template HTMX, `web/static/app.js`, `htmx.min.js`, test render HTML
-- [ ] Ganti dengan test API (auth, peran, 404, CSRF) — jangan hapus test sebelum penggantinya ada
-- [ ] README/DEPLOY: cara build frontend, domain, troubleshooting cookie
+- [x] Uji paritas per halaman di produksi: aksi SPA memanggil `/api/v1/*` tanpa reload penuh
+- [x] Rilis: `banksal.bitchord-desktop.my.id` → SPA Vercel, `api.bitchord-desktop.my.id` → Go `:8080`
+- [x] Hapus `web/` (template HTMX, `web/static/app.js`, `htmx.min.js`), handler SSR, dan test render HTML
+- [x] Ganti dengan test API lengkap (auth, lockout, peran, 404 lintas user, CSRF, rate limit, `/api/status`, `/healthz`, integrasi addon, job storage)
+- [x] `README.md` & `docs/DEPLOY.md`: cara build frontend, domain, Cloudflare Tunnel/Caddy, troubleshooting cookie/CORS/DNS
 
 **Definisi selesai migrasi**
 

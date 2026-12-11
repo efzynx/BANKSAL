@@ -6,9 +6,11 @@
 
 BANKSAL adalah **bank musik pribadi**: koleksi FLAC/ALAC milikmu sendiri,
 diputar di BitChord sebagai addon. Satu binary Go menjalankan dua listener —
-konsol web (akun, key, pemakaian) dan endpoint addon — tanpa Node, tanpa
-dependensi sistem, SQLite sudah di dalam binary. Setiap orang punya akun
-sendiri; tidak ada portal publik yang menerbitkan key tanpa login.
+API konsol (`/api/v1/*`, `/api/status`, `/healthz`) dan endpoint addon — tanpa
+dependensi sistem di server (SQLite sudah di dalam binary). Antarmuka panel
+admin berupa SPA Svelte 5 + Vite di folder `frontend/` (di-host di Vercel atau
+static host lain). Setiap orang punya akun sendiri; tidak ada portal publik
+yang menerbitkan key tanpa login.
 
 Yang kamu butuhkan: **VPS kecil** (server hanya mengirim katalog dan URL
 bertanda tangan, byte audio tidak diproksi), **bucket Cloudflare R2** untuk
@@ -32,9 +34,10 @@ Status: fase 0–3 selesai, `go build`/`vet`/`gofmt` bersih, `go test ./...` hij
 
 | Hal | Keterangan |
 |---|---|
-| Go **1.27** | hanya untuk build; binary hasilnya statis (`CGO_ENABLED=0`) |
-| Dua port bebas | `8080` konsol, `8081` addon (bisa diubah) |
-| SQLite / Node / npm / Python | **tidak perlu** |
+| Go **1.27** | hanya untuk build server; binary hasilnya statis (`CGO_ENABLED=0`) |
+| Node **20+** | hanya saat build/dev SPA di `frontend/` (tidak perlu di VPS produksi) |
+| Dua port bebas | `8080` API konsol, `8081` addon (bisa diubah) |
+| SQLite / Python | **tidak perlu** |
 | systemd (opsional) | untuk menjalankan sebagai service |
 
 ## 2. Menjalankan
@@ -61,7 +64,21 @@ dihidupkan ulang otomatis (`Restart=always`, jeda 2 detik), reboot pun ikut
 > `./run.sh --foreground` menjalankan loop auto-restart di latar depan.
 > Detail: `docs/DEPLOY.md` §0 dan §5.
 
-### Dev manual
+### Dev frontend SPA (`frontend/`)
+
+```bash
+cd frontend
+npm install
+npm run dev           # http://localhost:5173 (otomatis proxy /api -> 127.0.0.1:8080)
+npm run check         # svelte-check + TypeScript
+npm test              # Vitest
+npm run build         # output statis ke frontend/dist/
+```
+
+Untuk produksi di Vercel, lihat [`docs/DEPLOY.md`](docs/DEPLOY.md#16-frontend-spa-vercel--api)
+dan [`docs/FRONTEND-MIGRATION.md`](docs/FRONTEND-MIGRATION.md).
+
+### Dev manual backend
 
 ```bash
 cd ~/Project/banksal
@@ -329,8 +346,8 @@ Catatan yang bukan bug, supaya tidak dikejar:
 
 - Listener addon hanya punya `/<key>/healthz` (bentuk field mengikuti PARITY #17).
   Probe systemd/uptime pakai `http://127.0.0.1:8080/healthz`.
-- `/admin/key` memakai HTMX, dengan fallback tanpa JS lewat `?dialog=` dan
-  `partials/fallback.html`.
+- Panel web di `frontend/` membutuhkan JavaScript (Svelte 5 SPA); UI SSR/HTMX
+  lama telah dihapus pada Fase 6 migrasi (`MIGRATION.md`).
 - Angka "GB" adalah GiB (20 × 1024³).
 
 ## 10. Troubleshooting
@@ -338,7 +355,9 @@ Catatan yang bukan bug, supaya tidak dikejar:
 | Gejala | Sebab / solusi |
 |---|---|
 | proses keluar, log `BANKSAL_ADMIN_PASSWORD: wajib diisi` | isi kata sandi admin |
-| login berhasil tapi langsung kembali ke `/masuk` | cookie `Secure` di HTTP → `BANKSAL_INSECURE=1` (dev saja) |
+| login berhasil tapi langsung kembali ke `/masuk` | cookie `Secure` di HTTP → `BANKSAL_INSECURE=1` (dev saja), atau produksi memakai `*.vercel.app` (beda *site* → browser blokir cookie `SameSite=Strict`; wajib custom domain same-site mis. `banksal.…` ↔ `api.…`) |
+| Firefox `CORS request did not succeed. Status code: (null)` | request gagal sebelum sampai ke server (biasanya negative DNS cache `NXDOMAIN` untuk subdomain `api.…` atau Cloudflare Access aktif di `api.…`) |
+| preflight `OPTIONS` ditolak browser | pastikan `BANKSAL_WEB_ORIGINS` memuat origin frontend persis (tanpa path/trailing slash), lalu restart server |
 | `403 daily-tracks` / `daily-budget` | kuota hari itu habis; lihat `/<key>/healthz` → `daily`; pulih 00:00 WIB |
 | `429` saat buat key | batas pembuatan key per akun (`buat_key_per_jam`) |
 | port dipakai | ubah `BANKSAL_PORTAL_ADDR` / `BANKSAL_ADDON_ADDR` |
@@ -376,5 +395,5 @@ Ahmad Fauzan Adiman, 2026. Karena tidak ada klausa "or later" pada notice,
 lisensinya versi 3 saja, bukan "3 atau lebih baru".
 
 `packaging/PKGBUILD` memakai `license=('GPL-3.0-only')`. Tiga font di
-`web/static/fonts/` berlisensi SIL OFL dan lisensinya disertakan terpisah
-(`web/static/fonts/LICENSE.md`); berkas font itu tetap di bawah OFL, bukan GPL.
+`frontend/public/fonts/` berlisensi SIL OFL dan lisensinya disertakan terpisah
+(`frontend/public/fonts/LICENSE.md`); berkas font itu tetap di bawah OFL, bukan GPL.

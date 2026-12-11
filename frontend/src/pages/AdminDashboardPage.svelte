@@ -76,11 +76,11 @@
           <span class="icon-tile icon-tile--sm"><Icon name="vpn_key" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(stats.keys.total)}</span>
-        <div class="kpi__deltas">
+        <div class="kpi__delta">
           <span class="success-ink">{rp(stats.keys.active)} aktif</span>
-          <span class="muted">{rp(stats.keys.revoked)} dicabut</span>
+          <span class="muted">· {rp(stats.keys.revoked)} dicabut</span>
           {#if stats.keys.expired > 0}
-            <span class="warning-ink only-desktop">{rp(stats.keys.expired)} kedaluwarsa</span>
+            <span class="warning-ink only-desktop">· {rp(stats.keys.expired)} kedaluwarsa</span>
           {/if}
         </div>
       </div>
@@ -91,7 +91,7 @@
           <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="query_stats" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(stats.today.tracks)}</span>
-        <div class="kpi__deltas">
+        <div class="kpi__delta">
           <span class="muted">{rp(stats.today.unique_ips)} alamat IP unik</span>
         </div>
       </div>
@@ -114,9 +114,9 @@
         >
           <span class="track__fill track__fill--tertiary" style="width:{stats.today.budget_pct}%"></span>
         </div>
-        <div class="kpi__deltas">
+        <div class="kpi__delta">
           <span class="tertiary-ink">{stats.today.budget_pct}% terpakai</span>
-          <span class="muted">pulih 00:00 WIB</span>
+          <span class="muted">· pulih 00:00 WIB</span>
         </div>
       </div>
     </div>
@@ -230,10 +230,10 @@
         </div>
 
         {#if events.length > 0}
-          <ul class="stack gap-12">
+          <ul class="stack">
             {#each events as ev (ev.id)}
-              <li class="spread">
-                <div class="row gap-12">
+              <li class="event-row">
+                <div class="event-row__main">
                   <Badge label={ev.kind} tone={ev.tone} small />
                   {#if ev.detail}<span class="t-body-md">{ev.detail}</span>{/if}
                   {#if ev.actor}<span class="t-label-sm muted">oleh {ev.actor}</span>{/if}

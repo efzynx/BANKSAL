@@ -154,7 +154,7 @@
   {#if loading}
     <div class="loading-shell">Memuat daftar pengguna...</div>
   {:else}
-    <div class="kpi-row">
+    <div class="kpi-row kpi-row--4">
       <div class="kpi">
         <div class="kpi__head">
           <span class="kpi__label">Akun</span>
