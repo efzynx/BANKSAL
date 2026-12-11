@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import AdminStoragePage from './AdminStoragePage.svelte';
 import { session } from '../lib/session.svelte';
-import { resetStorageJobStore } from '../lib/storageJob.svelte';
+import { resetStorageJobStore, storageJob } from '../lib/storageJob.svelte';
 
 describe('AdminStoragePage', () => {
   const fetchMock = vi.fn();
@@ -241,5 +241,90 @@ describe('AdminStoragePage', () => {
     expect(canceled).toBe(true);
     expect((await screen.findAllByText('Dibatalkan')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('50%')).toBeInTheDocument();
+  });
+
+  it('tidak memuat ulang daftar atau mereset filter & centang saat progres job polling diperbarui', async () => {
+    const user = userEvent.setup();
+    let listCalls = 0;
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ job: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      listCalls++;
+      const status = url.includes('status=sudah') ? 'sudah' : '';
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            available: true,
+            bucket: 'bank-musik',
+            prefix: '',
+            status,
+            next: '',
+            truncated: false,
+            count_sudah: 1,
+            count_belum: 1,
+            segments: [],
+            folders: [],
+            objects: [
+              {
+                key: 'sudah.flac',
+                name: 'sudah.flac',
+                size: '15.0 MB',
+                size_bytes: 15728640,
+                modified: '11 Des 2026, 12:00',
+                download_url: '',
+                track_id: 'trk-1',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    render(AdminStoragePage);
+    expect(await screen.findAllByText('sudah.flac')).toHaveLength(2);
+    expect(listCalls).toBe(1);
+
+    // Terapkan filter "Sudah terindeks" lalu centang berkas.
+    await user.click(screen.getByRole('button', { name: /Sudah terindeks/i }));
+    expect(listCalls).toBe(2);
+
+    const checkboxes = screen.getAllByRole('checkbox', { name: 'Pilih sudah.flac' });
+    await user.click(checkboxes[0]);
+    expect(screen.getByRole('button', { name: /Indeks terpilih \(1\)/i })).toBeEnabled();
+
+    // Simulasikan beberapa kali pembaruan polling progres job:
+    // daftar storage TIDAK boleh di-fetch ulang dan centang+filter harus tetap utuh.
+    storageJob.active = {
+      id: 'job-poll',
+      status: 'running',
+      percent: 25,
+      total: 4,
+      done: 1,
+      ok: 1,
+      failed: 0,
+      created_at: 1733875200,
+      items: [{ key: 'sudah.flac', status: 'running', percent: 25 }],
+    };
+    await Promise.resolve();
+    storageJob.active = {
+      ...storageJob.active,
+      percent: 55,
+      items: [{ key: 'sudah.flac', status: 'running', percent: 55 }],
+    };
+    await Promise.resolve();
+
+    expect(listCalls).toBe(2);
+    expect(screen.getByRole('button', { name: /Indeks terpilih \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sudah terindeks/i })).toHaveClass('btn--primary');
   });
 });

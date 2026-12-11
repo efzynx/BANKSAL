@@ -2490,34 +2490,54 @@ dialog::backdrop {
   flex-shrink: 0;
 }
 
-/* Popover-based toast region (persistent-toast-notifications) */
-.toast-region {
+/* Popover-based toast region: popover="manual" dipasang pada wadah tumpukan
+   agar seluruh toast tampil di Top Layer (di atas <dialog>) sekaligus tersusun
+   vertikal rapi di pojok kanan bawah tanpa menimpa satu sama lain. */
+.toast-region,
+.toast-region[popover] {
   position: fixed;
+  top: auto;
+  left: auto;
   right: 24px;
   bottom: 24px;
+  inset: auto 24px 24px auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
   z-index: 60;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  align-items: flex-end;
-  max-width: min(420px, calc(100vw - 32px));
+  gap: 10px;
+  align-items: stretch;
+  width: min(400px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  height: auto;
   pointer-events: none;
+}
+
+.toast-region[popover]:not(:popover-open) {
+  display: none;
+}
+
+.toast-region[popover]:is(:popover-open, .\:popover-open) {
+  display: flex;
 }
 
 .toast-popover {
   pointer-events: auto;
-  position: static;
-  inset: auto;
-  margin: 0;
-  width: auto;
-  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px 12px 18px;
+  width: 100%;
+  padding: 12px 12px 12px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   color: var(--ink);
   font-size: 14px;
   line-height: 20px;
@@ -2525,11 +2545,26 @@ dialog::backdrop {
   box-shadow: var(--shadow-card), var(--shadow-inset);
   overflow-wrap: anywhere;
   transition: opacity 180ms var(--ease), transform 180ms var(--ease);
-  transition-behavior: allow-discrete;
 }
 
-.toast-popover[popover]:is(:popover-open, .\:popover-open) {
-  display: flex;
+.toast-popover__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.toast-popover .icon--success {
+  color: var(--success);
+}
+.toast-popover .icon--warning {
+  color: var(--warning);
+}
+.toast-popover .icon--info {
+  color: var(--tertiary);
+}
+.toast-popover .icon--error {
+  color: var(--error);
 }
 
 .toast-popover--error {
@@ -2540,6 +2575,9 @@ dialog::backdrop {
 }
 .toast-popover--success {
   border-color: var(--success-30);
+}
+.toast-popover--info {
+  border-color: var(--border-solid);
 }
 
 .toast-popover__text {
@@ -2554,8 +2592,11 @@ dialog::backdrop {
   justify-content: center;
   width: 28px;
   height: 28px;
+  border: 0;
+  background: transparent;
   border-radius: var(--radius-pill);
   color: var(--soft);
+  cursor: pointer;
   transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }
 
@@ -2572,11 +2613,13 @@ dialog::backdrop {
 }
 
 @media (max-width: 639px) {
-  .toast-region {
+  .toast-region,
+  .toast-region[popover] {
+    inset: auto 16px 84px 16px;
     left: 16px;
     right: 16px;
     bottom: 84px;
-    align-items: stretch;
+    width: auto;
     max-width: none;
   }
 }

@@ -9,18 +9,32 @@ describe('ToastHost', () => {
     clearToasts();
   });
 
-  it('menampilkan toast popover=manual dengan tombol tutup dan bisa ditutup', async () => {
+  it('merender satu wadah popover=manual saat ada toast, menumpuk beberapa toast, dan menghapus wadah saat kosong', async () => {
     const user = userEvent.setup();
     const { container } = render(ToastHost);
 
-    showToast('Pengaturan disimpan.', 'success');
+    // Saat tidak ada toast, tidak boleh ada elemen popover di DOM.
+    expect(container.querySelector('[popover="manual"]')).not.toBeInTheDocument();
 
-    const popoverEl = await screen.findByRole('group');
-    expect(popoverEl).toHaveAttribute('popover', 'manual');
-    expect(popoverEl).toHaveTextContent('Pengaturan disimpan.');
+    showToast('Pengaturan disimpan.', 'success');
+    showToast('Key baru dibuat.', 'info');
+
+    const items = await screen.findAllByRole('group');
+    expect(items).toHaveLength(2);
+    expect(items[0]).not.toHaveAttribute('popover');
+    expect(items[0]).toHaveTextContent('Pengaturan disimpan.');
+    expect(items[1]).toHaveTextContent('Key baru dibuat.');
+
+    const popovers = container.querySelectorAll('[popover="manual"]');
+    expect(popovers).toHaveLength(1);
+    expect(popovers[0]).toHaveClass('toast-region');
 
     const liveRegion = container.querySelector('[aria-live="polite"]');
-    expect(liveRegion).toHaveTextContent('Pengaturan disimpan.');
+    expect(liveRegion).toHaveTextContent('Key baru dibuat.');
+
+    const closeBtns = screen.getAllByRole('button', { name: 'Tutup notifikasi' });
+    await user.click(closeBtns[0]);
+    expect(screen.getAllByRole('group')).toHaveLength(1);
 
     await user.click(screen.getByRole('button', { name: 'Tutup notifikasi' }));
     expect(container.querySelector('[popover="manual"]')).not.toBeInTheDocument();

@@ -366,7 +366,8 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		return
 	}
 	vm := p.Ringkasan
-	s.freshenBudget(v.day(), &vm.BudgetUsed)
+	s.freshenStats(v.day(), &vm.BudgetUsed, &vm.TracksToday, &vm.UniqueIPs)
+	vm.HasTraffic = vm.TracksToday > 0
 
 	expired := vm.Total - vm.Aktif - vm.Dicabut
 	if expired < 0 {

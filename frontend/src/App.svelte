@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import ToastHost from './components/ToastHost.svelte';
   import Alert from './components/Alert.svelte';
   import AppShell from './components/AppShell.svelte';
@@ -33,7 +34,7 @@
     '/admin/storage': 'Penyimpanan · BANKSAL',
   };
 
-  $effect(() => {
+  onMount(() => {
     startRouter();
     initSessionApi(() => {
       resetStorageJobStore();

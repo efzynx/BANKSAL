@@ -26,7 +26,7 @@
       try {
         node.showPopover();
       } catch {
-        // Ignore if already open or unsupported in test DOM.
+        // Abaikan bila sudah terbuka atau tidak didukung DOM uji.
       }
     }
     return {
@@ -35,7 +35,7 @@
           try {
             node.hidePopover();
           } catch {
-            // Ignore already hidden.
+            // Abaikan bila sudah tertutup.
           }
         }
       },
@@ -57,34 +57,41 @@
   }
 </script>
 
-<!-- Region konsisten untuk toast + fallback ARIA live region -->
-<div class="toast-region" role="region" aria-label="Notifikasi">
-  <p class="sr-only">Pengumuman notifikasi</p>
-  <div class="sr-only" aria-live="polite" aria-atomic="true">
-    {toastState.announcement}
-  </div>
-
-  {#each toastState.items as item, idx (item.id)}
-    <div
-      class="toast-popover toast-popover--{item.kind}"
-      role="group"
-      popover="manual"
-      use:popoverAction
-      onmouseenter={() => pauseDismiss(item.id)}
-      onmouseleave={() => !item.persistent && scheduleDismiss(item.id, 3000)}
-      onfocusin={() => pauseDismiss(item.id)}
-      onfocusout={() => !item.persistent && scheduleDismiss(item.id, 3000)}
-    >
-      <Icon name={iconFor(item.kind)} size={16} class="icon--{item.kind}" />
-      <span class="toast-popover__text">{item.text}</span>
-      <button
-        type="button"
-        class="toast-popover__close"
-        aria-label="Tutup notifikasi"
-        onclick={(e) => handleDismiss(item.id, idx, e)}
-      >
-        <Icon name="close" size={14} />
-      </button>
-    </div>
-  {/each}
+<!-- Fallback ARIA live region selalu hadir di DOM agar screen reader menerima pembaruan -->
+<div class="sr-only" aria-live="polite" aria-atomic="true">
+  {toastState.announcement}
 </div>
+
+{#if toastState.items.length > 0}
+  <div
+    class="toast-region"
+    role="region"
+    aria-label="Notifikasi"
+    popover="manual"
+    use:popoverAction
+  >
+    {#each toastState.items as item, idx (item.id)}
+      <div
+        class="toast-popover toast-popover--{item.kind}"
+        role="group"
+        onmouseenter={() => pauseDismiss(item.id)}
+        onmouseleave={() => !item.persistent && scheduleDismiss(item.id, 3000)}
+        onfocusin={() => pauseDismiss(item.id)}
+        onfocusout={() => !item.persistent && scheduleDismiss(item.id, 3000)}
+      >
+        <span class="toast-popover__icon">
+          <Icon name={iconFor(item.kind)} size={16} class="icon--{item.kind}" />
+        </span>
+        <span class="toast-popover__text">{item.text}</span>
+        <button
+          type="button"
+          class="toast-popover__close"
+          aria-label="Tutup notifikasi"
+          onclick={(e) => handleDismiss(item.id, idx, e)}
+        >
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+    {/each}
+  </div>
+{/if}
