@@ -463,4 +463,101 @@ describe('AdminStoragePage', () => {
     expect(screen.queryByText('Monokrom')).not.toBeInTheDocument();
     expect(screen.getAllByText('bye').length).toBeGreaterThanOrEqual(1);
   });
+
+  it('mendukung hapus berkas satuan dan massal dengan konfirmasi <dialog>', async () => {
+    const user = userEvent.setup();
+    let objects = [
+      {
+        key: 'Ariana Grande/bye.flac',
+        name: 'bye.flac',
+        size: '21.8 MB',
+        size_bytes: 22858956,
+        modified: '11 Des 2026, 13:30',
+        download_url: '',
+        track_id: 'trk-1',
+        title: 'bye',
+        artist: 'Ariana Grande',
+        album: 'eternal sunshine',
+        meta_source: 'tag',
+      },
+      {
+        key: 'Ariana Grande/warm.flac',
+        name: 'warm.flac',
+        size: '19.0 MB',
+        size_bytes: 19922944,
+        modified: '11 Des 2026, 13:31',
+        download_url: '',
+        track_id: 'trk-2',
+        title: 'warm',
+        artist: 'Ariana Grande',
+        album: 'eternal sunshine',
+        meta_source: 'tag',
+      },
+    ];
+    const deletedBatches: string[][] = [];
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
+        return new Response(JSON.stringify({ job: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/storage/delete' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { keys: string[] };
+        deletedBatches.push(parsed.keys);
+        const drop = new Set(parsed.keys);
+        objects = objects.filter((o) => !drop.has(o.key));
+        return new Response(
+          JSON.stringify({
+            deleted: parsed.keys,
+            failed: [],
+            deleted_count: parsed.keys.length,
+            failed_count: 0,
+            pruned_covers: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          available: true,
+          bucket: 'bank-musik',
+          prefix: '',
+          status: '',
+          next: '',
+          truncated: false,
+          count_sudah: objects.length,
+          count_belum: 0,
+          segments: [],
+          folders: [],
+          objects,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    render(AdminStoragePage);
+    expect(await screen.findAllByText('bye')).toHaveLength(2);
+
+    // Hapus satuan lewat tombol ikon delete pada baris pertama.
+    const delBtns = screen.getAllByRole('button', { name: 'Hapus bye.flac' });
+    await user.click(delBtns[0]);
+    expect(await screen.findByText('Hapus berkas permanen?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Hapus permanen/i }));
+
+    expect(deletedBatches).toEqual([['Ariana Grande/bye.flac']]);
+    expect(screen.queryByText('bye')).not.toBeInTheDocument();
+
+    // Hapus berkas tersisa lewat tombol massal "Hapus terpilih (1)".
+    const warmCheck = screen.getAllByRole('checkbox', { name: 'Pilih warm.flac' });
+    await user.click(warmCheck[0]);
+    await user.click(screen.getByRole('button', { name: /Hapus terpilih \(1\)/i }));
+    await user.click(screen.getByRole('button', { name: /Hapus permanen/i }));
+
+    expect(deletedBatches).toEqual([['Ariana Grande/bye.flac'], ['Ariana Grande/warm.flac']]);
+    expect(await screen.findByText('Tidak ada objek')).toBeInTheDocument();
+  });
 });

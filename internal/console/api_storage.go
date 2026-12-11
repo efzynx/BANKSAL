@@ -30,6 +30,8 @@ const (
 	indexJobItemTimeout = 5 * time.Minute
 	// apiMaxIndexJobKeys adalah batas maksimum objek dalam satu job indeks.
 	apiMaxIndexJobKeys = 500
+	// apiMaxDeleteKeys adalah batas maksimum objek dalam satu permintaan hapus.
+	apiMaxDeleteKeys = 200
 )
 
 type apiStorageCrumb struct {
@@ -134,6 +136,121 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		Segments:   segments,
 		Folders:    folders,
 		Objects:    objects,
+	})
+}
+
+type apiStorageDeleteFailure struct {
+	Key   string `json:"key"`
+	Error string `json:"error"`
+}
+
+// handleAPIStorageDelete menghapus satu atau banyak objek dari bucket R2
+// (secara default) serta menghapus entri katalog SQLite dan memangkas sampul
+// yatim. Bila delete_file=false, hanya entri katalog SQLite yang dihapus.
+func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	if s.blob == nil || !s.cfg.R2Configured() {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "storage unavailable",
+			Detail: "Penghapusan objek hanya tersedia saat LIBRARY_MODE=local dengan R2 terkonfigurasi.",
+		})
+		return
+	}
+
+	var body struct {
+		Keys       []string `json:"keys"`
+		DeleteFile *bool    `json:"delete_file"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+
+	deleteFile := true
+	if body.DeleteFile != nil {
+		deleteFile = *body.DeleteFile
+	}
+
+	var deleter storage.Deleter
+	if deleteFile {
+		d, ok := s.blob.(storage.Deleter)
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, apiError{
+				Error:  "storage delete unsupported",
+				Detail: "Storage yang aktif tidak mendukung penghapusan objek.",
+			})
+			return
+		}
+		deleter = d
+	}
+
+	keys := dedupeObjectKeys(body.Keys)
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "keys required",
+			Field:  "keys",
+			Detail: "Pilih minimal satu berkas untuk dihapus.",
+		})
+		return
+	}
+	if len(keys) > apiMaxDeleteKeys {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "too many keys",
+			Field:  "keys",
+			Detail: fmt.Sprintf("Maksimal %d berkas dalam satu permintaan hapus.", apiMaxDeleteKeys),
+		})
+		return
+	}
+	for _, k := range keys {
+		if strings.Contains(k, "..") {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid key",
+				Field:  "keys",
+				Detail: "Key objek tidak boleh memuat '..'.",
+			})
+			return
+		}
+	}
+
+	deleted := make([]string, 0, len(keys))
+	failed := make([]apiStorageDeleteFailure, 0)
+	for _, key := range keys {
+		if deleteFile {
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			err := deleter.Delete(ctx, key)
+			cancel()
+			if err != nil {
+				slog.Warn("console: hapus objek R2 gagal", "key", key, "err", err.Error())
+				failed = append(failed, apiStorageDeleteFailure{Key: key, Error: err.Error()})
+				continue
+			}
+		}
+		if err := store.DeleteTrackByPath(s.db, key); err != nil {
+			slog.Warn("console: hapus track katalog gagal", "key", key, "err", err.Error())
+			failed = append(failed, apiStorageDeleteFailure{Key: key, Error: err.Error()})
+			continue
+		}
+		deleted = append(deleted, key)
+	}
+
+	var prunedCovers int64
+	if len(deleted) > 0 {
+		if n, err := store.PruneOrphanCovers(s.db); err == nil {
+			prunedCovers = n
+		}
+		uid := sess.Identity.UserID
+		if len(deleted) == 1 {
+			store.LogEventUser(s.db, "object_delete", &uid, nil, nil, deleted[0])
+		} else {
+			store.LogEventUser(s.db, "object_delete_bulk", &uid, nil, nil, fmt.Sprintf("%d objek dihapus", len(deleted)))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":       deleted,
+		"failed":        failed,
+		"deleted_count": len(deleted),
+		"failed_count":  len(failed),
+		"pruned_covers": prunedCovers,
 	})
 }
 

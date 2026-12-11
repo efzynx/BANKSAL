@@ -258,6 +258,14 @@ export interface ApiUploadCompleteResponse {
   };
 }
 
+export interface ApiStorageDeleteResponse {
+  deleted: string[];
+  failed: Array<{ key: string; error: string }>;
+  deleted_count: number;
+  failed_count: number;
+  pruned_covers: number;
+}
+
 export interface ApiStorageResponse {
   available: boolean;
   reason?: string;
@@ -638,4 +646,7 @@ export const api = {
 
   cancelStorageUpload: (uploadId: string) =>
     request<void>('DELETE', `/api/v1/storage/uploads/${encodeURIComponent(uploadId)}`),
+
+  deleteStorageObjects: (input: { keys: string[]; delete_file?: boolean }) =>
+    request<ApiStorageDeleteResponse>('POST', '/api/v1/storage/delete', input),
 };

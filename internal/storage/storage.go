@@ -67,3 +67,8 @@ type Browser interface {
 	// delimiter "/" menghasilkan common prefix satu tingkat (folder semu).
 	List(ctx context.Context, prefix, delimiter, token string, max int) (ListPage, error)
 }
+
+// Deleter adalah storage yang mendukung penghapusan objek berdasarkan key (R2).
+type Deleter interface {
+	Delete(ctx context.Context, key string) error
+}

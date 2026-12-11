@@ -155,8 +155,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))
 	api.Handle("GET /api/v1/events", s.apiOwnerGET(s.handleAPIEvents))
 
-	// Penjelajah storage R2, unggah audio ber-chunk, & job indeks asinkron (owner-only)
+	// Penjelajah storage R2, unggah audio ber-chunk, hapus objek, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
+	api.Handle("POST /api/v1/storage/delete", s.apiOwnerMutate(s.handleAPIStorageDelete))
 	api.Handle("POST /api/v1/storage/index", s.apiOwnerMutate(s.handleAPIStorageIndexStart))
 	api.Handle("GET /api/v1/storage/jobs", s.apiOwnerGET(s.handleAPIStorageJobsCurrent))
 	api.Handle("GET /api/v1/storage/jobs/{id}", s.apiOwnerGET(s.handleAPIStorageJobGet))
