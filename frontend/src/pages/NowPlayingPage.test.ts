@@ -33,6 +33,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
+    window.localStorage.removeItem('banksal_now_art_view');
     resetPlayer();
     session.authenticated = true;
     session.loading = false;
@@ -71,6 +72,21 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(screen.getAllByRole('button', { name: 'Simpan offline' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
+
+    // Telemetri sinyal hi-res & aria-valuetext slider aktif.
+    expect(screen.getByText('FLAC')).toBeInTheDocument();
+    expect(screen.getByText('24-bit / 96 kHz')).toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'Posisi lagu' })).toHaveAttribute('aria-valuetext');
+    expect(screen.getByRole('slider', { name: 'Volume' })).toHaveAttribute('aria-valuetext');
+
+    // Switch tampilan Piringan <-> Sampul bekerja tanpa duplikasi tombol.
+    const discBtn = screen.getByRole('button', { name: 'Piringan' });
+    const sleeveBtn = screen.getByRole('button', { name: 'Sampul' });
+    expect(discBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(sleeveBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(sleeveBtn);
+    expect(sleeveBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(discBtn).toHaveAttribute('aria-pressed', 'false');
 
     // Klik Lirik -> buka/tutup drawer lirik.
     const lyricsBtn = screen.getByRole('button', { name: 'Tampilkan lirik' });
