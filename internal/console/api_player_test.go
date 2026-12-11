@@ -24,8 +24,10 @@ import (
 // memR2Store adalah tiruan bucket R2 dalam memori yang memenuhi Store, Browser,
 // Deleter, dan Streamer untuk menguji Vault Pribadi dan BYO R2 tanpa jaringan.
 type memR2Store struct {
-	mu      sync.Mutex
-	objects map[string][]byte
+	mu          sync.Mutex
+	objects     map[string][]byte
+	openCalls   int
+	streamCalls int
 }
 
 func newMemR2Store() *memR2Store {
@@ -44,6 +46,7 @@ func (m *memR2Store) Presign(_ context.Context, key string, _ time.Duration) (st
 
 func (m *memR2Store) Open(_ context.Context, key string, _ int64) (io.ReadSeekCloser, error) {
 	m.mu.Lock()
+	m.openCalls++
 	data, ok := m.objects[key]
 	m.mu.Unlock()
 	if !ok {
@@ -54,6 +57,7 @@ func (m *memR2Store) Open(_ context.Context, key string, _ int64) (io.ReadSeekCl
 
 func (m *memR2Store) Stream(_ context.Context, key string) (io.ReadCloser, int64, error) {
 	m.mu.Lock()
+	m.streamCalls++
 	data, ok := m.objects[key]
 	m.mu.Unlock()
 	if !ok {
@@ -510,5 +514,83 @@ func TestAPIVaultUploadQuotaAndBYOR2(t *testing.T) {
 	stResp.Body.Close()
 	if stResp.StatusCode != http.StatusFound || !strings.Contains(stResp.Header.Get("Location"), "BYO/Dandelion.flac") {
 		t.Fatalf("stream BYO via OpenSubsonic = %d loc=%q, mau 302 ke BYO/Dandelion.flac", stResp.StatusCode, stResp.Header.Get("Location"))
+	}
+}
+
+// TestAPILibraryTrackMediaProxyFallback memastikan endpoint /media tetap redirect
+// 302 secara default, sementara ?proxy=1 melayani byte audio lewat CORS API
+// memakai Stream() tunggal (tanpa Open/Range berulang) serta menjaga isolasi akun.
+func TestAPILibraryTrackMediaProxyFallback(t *testing.T) {
+	fakeMain := newMemR2Store()
+	audioPayload := []byte("fLaC-mock-audio-stream-payload-1234567890")
+	fakeMain.seed("Global/Billie.flac", audioPayload)
+	fakeMain.seed("vault/bob/Private.flac", []byte("fLaC-bob-secret"))
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.WebOrigins = []string{"https://banksal.my.id"}
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "bank-music-flac"
+	}, fakeMain)
+
+	alice := h.newMember("alice", "rahasia-alice-123")
+	bob := h.newMember("bob", "rahasia-bob-123")
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-proxy-g1", Path: "Global/Billie.flac", Title: "Getting Older",
+		Artist: "Billie Eilish", Album: "Happier Than Ever", Codec: "flac",
+		SampleRate: 44100, BitDepth: 16, Channels: 2,
+		SizeBytes: int64(len(audioPayload)), ContentHash: "h-proxy-g1",
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-proxy-bob", Path: "vault/bob/Private.flac", Title: "Bob Only",
+		Artist: "Bob", Album: "Private", Codec: "flac",
+		SizeBytes: 15, ContentHash: "h-proxy-bob",
+		Scope: store.TrackScopePersonal, OwnerUserID: &bob.ID,
+	})
+
+	_ = alice
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+
+	// Default tanpa ?proxy=1: 302 ke presigned R2 URL.
+	resp, _ := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-proxy-g1/media", nil, nil)
+	if resp.StatusCode != http.StatusFound || !strings.Contains(resp.Header.Get("Location"), "Global/Billie.flac") {
+		t.Fatalf("default media = %d loc=%q, mau 302", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Dengan ?proxy=1 dan Origin SPA: 200 OK + CORS header + Stream() tunggal (bukan Open Range).
+	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-proxy-g1/media?proxy=1", nil, map[string]string{
+		"Origin": "https://banksal.my.id",
+	})
+	if resp.StatusCode != http.StatusOK || body != string(audioPayload) {
+		t.Fatalf("proxy media = %d len=%d, mau 200 len=%d", resp.StatusCode, len(body), len(audioPayload))
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "https://banksal.my.id" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, mau https://banksal.my.id", got)
+	}
+	if exposed := resp.Header.Get("Access-Control-Expose-Headers"); !strings.Contains(exposed, "Content-Length") {
+		t.Fatalf("Access-Control-Expose-Headers = %q, harus mengekspos Content-Length", exposed)
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != strconv.Itoa(len(audioPayload)) {
+		t.Fatalf("Content-Length = %q, mau %d", cl, len(audioPayload))
+	}
+	if fakeMain.streamCalls != 1 || fakeMain.openCalls != 0 {
+		t.Fatalf("streamCalls=%d openCalls=%d, mau 1 stream tunggal tanpa Open Range", fakeMain.streamCalls, fakeMain.openCalls)
+	}
+
+	// Range request tetap memakai Open/ServeContent (206 Partial Content).
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-proxy-g1/media?proxy=1", nil, map[string]string{
+		"Range": "bytes=0-3",
+	})
+	if resp.StatusCode != http.StatusPartialContent || body != "fLaC" {
+		t.Fatalf("proxy range = %d %q, mau 206 'fLaC'", resp.StatusCode, body)
+	}
+
+	// Isolasi lintas akun tetap berlaku.
+	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-proxy-bob/media?proxy=1", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("alice proxy track bob = %d, mau 404", resp.StatusCode)
 	}
 }

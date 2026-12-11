@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -322,7 +323,8 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 }
 
 // handleAPILibraryTrackMedia menyajikan byte audio Range langsung untuk mode
-// disk lokal (atau 302 redirect ke presigned R2) dengan isolasi per akun.
+// disk lokal (atau 302 redirect ke presigned R2), serta mendukung ?proxy=1
+// untuk fallback unduhan offline saat bucket R2 belum mengatur header CORS.
 func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	t, err := store.GetTrackVisible(s.db, id, u.ID)
@@ -340,10 +342,40 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable", Detail: err.Error()})
 		return
 	}
-	if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
-		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, presigned, http.StatusFound)
-		return
+	proxy := r.URL.Query().Get("proxy") == "1"
+	if !proxy {
+		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, presigned, http.StatusFound)
+			return
+		}
+	}
+
+	container := apiContainerOf(t.Codec)
+	contentType := mimeForCodec(t.Codec, container)
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+		if streamer, ok := st.(storage.Streamer); ok {
+			rc, size, serr := streamer.Stream(r.Context(), t.Path)
+			if serr != nil {
+				if errors.Is(serr, storage.ErrNotExist) {
+					writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+					return
+				}
+				slogError(r, serr)
+				writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
+				return
+			}
+			defer rc.Close()
+
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+			if size > 0 {
+				w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, rc)
+			return
+		}
 	}
 
 	f, err := st.Open(r.Context(), t.Path, t.SizeBytes)
@@ -358,8 +390,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 	defer f.Close()
 
-	container := apiContainerOf(t.Codec)
-	w.Header().Set("Content-Type", mimeForCodec(t.Codec, container))
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, "", time.Unix(t.UpdatedAt, 0), f)
 }
