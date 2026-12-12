@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import NowPlayingPage from './NowPlayingPage.svelte';
 import App from '../App.svelte';
@@ -213,5 +213,115 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(closeBtn).toBeInTheDocument();
     await user.click(closeBtn);
     expect(player.nowOpen).toBe(false);
+  });
+
+  it('mengubah tombol tengah Click-Wheel antara kontrol putar dan aksi utilitas', async () => {
+    player.current = { ...sampleTrack };
+    player.queue = [{ ...sampleTrack }];
+    player.queueIndex = 0;
+
+    const user = userEvent.setup();
+    const { container } = render(NowPlayingPage);
+
+    const surface = container.querySelector('.dap-controls-surface');
+    expect(surface).toHaveAttribute('data-wheel-mode', 'transport');
+
+    const openQuickMenuBtn = screen.getByRole('button', { name: 'Buka menu aksi cepat' });
+    expect(openQuickMenuBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(openQuickMenuBtn);
+
+    expect(surface).toHaveAttribute('data-wheel-mode', 'utility');
+    const backToTransportBtn = screen.getByRole('button', { name: 'Kembali ke kontrol putar' });
+    expect(backToTransportBtn).toHaveAttribute('aria-pressed', 'true');
+
+    expect(screen.getAllByRole('button', { name: 'Favorit' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Simpan offline' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Mode ulang:/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
+
+    await user.click(backToTransportBtn);
+    expect(surface).toHaveAttribute('data-wheel-mode', 'transport');
+    expect(screen.getByRole('button', { name: 'Buka menu aksi cepat' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('membuka layar Antrean dan Lirik gaya pendamping penuh dari kontrol pemutar utama', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/session')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              csrf: 'csrf-test',
+              user: session.user,
+              server: { version: '2.0.0', library_mode: 'hybrid', storage: 'r2' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/library/albums')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ albums: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/v1/library/tracks')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ tracks: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    navigate('/player');
+    player.current = { ...sampleTrack };
+    player.queue = [
+      { ...sampleTrack },
+      { ...sampleTrack, id: 'trk-now-2', title: 'We Can’t Be Friends' },
+    ];
+    player.queueIndex = 0;
+
+    const user = userEvent.setup();
+    render(App);
+
+    await user.click(
+      await screen.findByRole('button', { name: /Buka pemutar utama: Eternal Sunshine/i }),
+    );
+    expect(player.nowOpen).toBe(true);
+
+    // Buka Antrean dari Main Player -> tampilkan layout pendamping antrean bernomor.
+    const queueBtn = await screen.findByRole('button', { name: 'Tampilkan antrean' });
+    await user.click(queueBtn);
+
+    const closeQueueBtn = await screen.findByRole('button', { name: 'Tutup antrean putar' });
+    const queueSheet = closeQueueBtn.closest('dialog')!;
+    expect(within(queueSheet).getByRole('button', { name: 'Tambah ke favorit' })).toBeInTheDocument();
+    expect(within(queueSheet).getByRole('button', { name: 'Unduh lagu offline' })).toBeInTheDocument();
+    expect(within(queueSheet).getByText('1')).toBeInTheDocument();
+    expect(within(queueSheet).getByText('2')).toBeInTheDocument();
+    expect(within(queueSheet).getByText('We Can’t Be Friends')).toBeInTheDocument();
+
+    // Pindah langsung ke Lirik dari tombol switch di mini-bar bawah companion sheet.
+    await user.click(within(queueSheet).getByRole('button', { name: 'Buka lirik lagu' }));
+    expect(screen.queryByRole('button', { name: 'Tutup antrean putar' })).not.toBeInTheDocument();
+
+    const closeLyricsBtn = await screen.findByRole('button', { name: 'Tutup lirik lagu' });
+    const lyricsSheet = closeLyricsBtn.closest('dialog')!;
+    expect(within(lyricsSheet).getByRole('button', { name: 'Buka antrean putar' })).toBeInTheDocument();
+
+    // Klik mini-bar track untuk kembali ke Main Player deck.
+    await user.click(within(lyricsSheet).getByTitle('Kembali ke tampilan putar utama'));
+    expect(screen.queryByRole('button', { name: 'Tutup lirik lagu' })).not.toBeInTheDocument();
+    expect(player.nowOpen).toBe(true);
   });
 });

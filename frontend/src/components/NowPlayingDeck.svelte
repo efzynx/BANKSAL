@@ -45,8 +45,31 @@
   const initialArt = loadInitialArtView();
   let artView = $state<ArtViewMode>(initialArt.mode);
   let artExplicit = $state(initialArt.explicit);
+  let wheelMode = $state<'transport' | 'utility'>('transport');
   let fallbackMenuOpen = $state(false);
   let menuPopoverEl: HTMLElement | undefined = $state();
+
+  $effect(() => {
+    if (!player.nowOpen) {
+      wheelMode = 'transport';
+    }
+  });
+
+  function toggleWheelMode() {
+    wheelMode = wheelMode === 'utility' ? 'transport' : 'utility';
+  }
+
+  function openLyricsFromDeck() {
+    const next = !player.lyricsOpen;
+    player.queueOpen = false;
+    player.lyricsOpen = next;
+  }
+
+  function openQueueFromDeck() {
+    const next = !player.queueOpen;
+    player.lyricsOpen = false;
+    player.queueOpen = next;
+  }
 
   function setArtView(mode: ArtViewMode) {
     artView = mode;
@@ -390,123 +413,137 @@
             </div>
           </div>
 
-          <!-- Transport Controls: Linear Horizontal di Desktop, Click-Wheel Dial di Mobile -->
-          <div class="dap-controls">
-            <button
-              type="button"
-              class="tactile-round tactile-round--sm wheel-shuffle"
-              class:tactile-round--active={player.shuffle}
-              aria-label="Acak antrean"
-              aria-pressed={player.shuffle}
-              onclick={toggleShuffle}
-            >
-              <Icon name="shuffle" size={18} />
-            </button>
-            <button
-              type="button"
-              class="tactile-round wheel-prev"
-              aria-label="Lagu sebelumnya"
-              onclick={() => void prevTrack()}
-            >
-              <Icon name="skip_previous" size={22} />
-            </button>
-            <span class="click-wheel__hub" aria-hidden="true"></span>
-            <button
-              type="button"
-              class="tactile-round tactile-round--play wheel-play"
-              aria-label={player.playing ? 'Jeda' : 'Putar'}
-              onclick={() => void togglePlay()}
-            >
-              <Icon name={player.playing ? 'pause' : 'play'} size={28} />
-            </button>
-            <button
-              type="button"
-              class="tactile-round wheel-next"
-              aria-label="Lagu berikutnya"
-              onclick={() => void nextTrack()}
-            >
-              <Icon name="skip_next" size={22} />
-            </button>
-          </div>
-
-          <div class="dap-utility-row">
-            <div class="dap-utility-actions">
+          <!-- Transport Controls & Center Hub Toggle (Mobile Click-Wheel <-> Desktop Console) -->
+          <div class="dap-controls-surface" data-wheel-mode={wheelMode}>
+            <div class="dap-controls">
               <button
                 type="button"
-                class="tactile-icon-btn"
-                class:tactile-icon-btn--active={cur.favorite}
-                aria-label="Favorit"
-                aria-pressed={cur.favorite}
-                onclick={() => void toggleTrackFavorite(cur)}
+                class="tactile-round tactile-round--sm wheel-transport wheel-shuffle"
+                class:tactile-round--active={player.shuffle}
+                aria-label="Acak antrean"
+                aria-pressed={player.shuffle}
+                onclick={toggleShuffle}
               >
-                <Icon name={cur.favorite ? 'favorite' : 'favorite_border'} size={18} />
+                <Icon name="shuffle" size={18} />
               </button>
               <button
                 type="button"
-                class="tactile-icon-btn"
-                class:tactile-icon-btn--vault={cached}
-                aria-label={cached ? 'Hapus cache offline' : 'Simpan offline'}
-                aria-pressed={cached}
-                onclick={() => void handleOfflineToggle()}
+                class="tactile-round wheel-transport wheel-prev"
+                aria-label="Lagu sebelumnya"
+                onclick={() => void prevTrack()}
               >
-                <Icon name={cached ? 'offline_pin' : 'download'} size={18} />
+                <Icon name="skip_previous" size={22} />
               </button>
               <button
                 type="button"
-                class="tactile-icon-btn"
-                class:tactile-icon-btn--active={player.repeat !== 'off'}
-                aria-label={`Mode ulang: ${player.repeat}`}
-                aria-pressed={player.repeat !== 'off'}
-                onclick={cycleRepeat}
+                class="click-wheel__hub"
+                aria-label={wheelMode === 'utility' ? 'Kembali ke kontrol putar' : 'Buka menu aksi cepat'}
+                aria-pressed={wheelMode === 'utility'}
+                onclick={toggleWheelMode}
               >
-                <Icon name={player.repeat === 'one' ? 'repeat_one' : 'repeat'} size={18} />
+                <span class="click-wheel__hub-core" aria-hidden="true">
+                  {#if wheelMode === 'utility'}
+                    <Icon name="chevron_left" size={16} />
+                  {/if}
+                </span>
               </button>
               <button
                 type="button"
-                class="dap-utility-btn"
-                class:dap-utility-btn--active={player.lyricsOpen}
-                aria-label="Tampilkan lirik"
-                aria-pressed={player.lyricsOpen}
-                onclick={() => (player.lyricsOpen = !player.lyricsOpen)}
+                class="tactile-round tactile-round--play wheel-transport wheel-play"
+                aria-label={player.playing ? 'Jeda' : 'Putar'}
+                onclick={() => void togglePlay()}
               >
-                <Icon name="lyrics" size={16} />
-                <span>Lirik</span>
+                <Icon name={player.playing ? 'pause' : 'play'} size={28} />
               </button>
               <button
                 type="button"
-                class="dap-utility-btn"
-                class:dap-utility-btn--active={player.queueOpen}
-                aria-label="Tampilkan antrean"
-                aria-pressed={player.queueOpen}
-                onclick={() => (player.queueOpen = !player.queueOpen)}
+                class="tactile-round wheel-transport wheel-next"
+                aria-label="Lagu berikutnya"
+                onclick={() => void nextTrack()}
               >
-                <Icon name="queue_music" size={16} />
-                <span>Antrean{#if player.queue.length > 0} ({player.queue.length}){/if}</span>
+                <Icon name="skip_next" size={22} />
               </button>
             </div>
 
-            <div class="dap-utility-volume">
-              <button
-                type="button"
-                class="tactile-icon-btn"
-                aria-label={player.muted ? 'Nyalakan suara' : 'Bisukan suara'}
-                onclick={toggleMute}
-              >
-                <Icon name={player.muted || player.volume === 0 ? 'volume_off' : 'volume_up'} size={17} />
-              </button>
-              <input
-                type="range"
-                class="dap-groove"
-                aria-label="Volume"
-                aria-valuetext={`${Math.round(effectiveVol * 100)} persen`}
-                min={0}
-                max={1}
-                step={0.02}
-                value={effectiveVol}
-                style={`--attr-min:0;--attr-max:1;--control-value:${effectiveVol};`}
-                oninput={onVol}
-              />
-              <span class="dap-vol-pct">{Math.round(effectiveVol * 100)}%</span>
+            <div class="dap-utility-row">
+              <div class="dap-utility-actions">
+                <button
+                  type="button"
+                  class="tactile-icon-btn wheel-util wheel-util--fav"
+                  class:tactile-icon-btn--active={cur.favorite}
+                  aria-label="Favorit"
+                  aria-pressed={cur.favorite}
+                  onclick={() => void toggleTrackFavorite(cur)}
+                >
+                  <Icon name={cur.favorite ? 'favorite' : 'favorite_border'} size={18} />
+                </button>
+                <button
+                  type="button"
+                  class="tactile-icon-btn wheel-util wheel-util--offline"
+                  class:tactile-icon-btn--vault={cached}
+                  aria-label={cached ? 'Hapus cache offline' : 'Simpan offline'}
+                  aria-pressed={cached}
+                  onclick={() => void handleOfflineToggle()}
+                >
+                  <Icon name={cached ? 'offline_pin' : 'download'} size={18} />
+                </button>
+                <button
+                  type="button"
+                  class="tactile-icon-btn wheel-util wheel-util--repeat"
+                  class:tactile-icon-btn--active={player.repeat !== 'off'}
+                  aria-label={`Mode ulang: ${player.repeat}`}
+                  aria-pressed={player.repeat !== 'off'}
+                  onclick={cycleRepeat}
+                >
+                  <Icon name={player.repeat === 'one' ? 'repeat_one' : 'repeat'} size={18} />
+                </button>
+                <button
+                  type="button"
+                  class="dap-utility-btn wheel-util wheel-util--lyrics"
+                  class:dap-utility-btn--active={player.lyricsOpen}
+                  aria-label="Tampilkan lirik"
+                  aria-pressed={player.lyricsOpen}
+                  onclick={openLyricsFromDeck}
+                >
+                  <Icon name="lyrics" size={16} />
+                  <span class="wheel-util-label">Lirik</span>
+                </button>
+                <button
+                  type="button"
+                  class="dap-utility-btn wheel-util wheel-util--queue"
+                  class:dap-utility-btn--active={player.queueOpen}
+                  aria-label="Tampilkan antrean"
+                  aria-pressed={player.queueOpen}
+                  onclick={openQueueFromDeck}
+                >
+                  <Icon name="queue_music" size={16} />
+                  <span class="wheel-util-label">Antrean{#if player.queue.length > 0} ({player.queue.length}){/if}</span>
+                </button>
+              </div>
+
+              <div class="dap-utility-volume">
+                <button
+                  type="button"
+                  class="tactile-icon-btn"
+                  aria-label={player.muted ? 'Nyalakan suara' : 'Bisukan suara'}
+                  onclick={toggleMute}
+                >
+                  <Icon name={player.muted || player.volume === 0 ? 'volume_off' : 'volume_up'} size={17} />
+                </button>
+                <input
+                  type="range"
+                  class="dap-groove"
+                  aria-label="Volume"
+                  aria-valuetext={`${Math.round(effectiveVol * 100)} persen`}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={effectiveVol}
+                  style={`--attr-min:0;--attr-max:1;--control-value:${effectiveVol};`}
+                  oninput={onVol}
+                />
+                <span class="dap-vol-pct">{Math.round(effectiveVol * 100)}%</span>
+              </div>
             </div>
           </div>
         </div>
