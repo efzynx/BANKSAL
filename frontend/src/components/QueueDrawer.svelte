@@ -1,77 +1,61 @@
 <script lang="ts">
+  import CompanionPlayerSheet from './CompanionPlayerSheet.svelte';
   import Icon from './Icon.svelte';
   import { formatDuration } from '../lib/format';
   import { player, playTrack, removeFromQueue, clearQueue } from '../lib/player.svelte';
 
-  let dialogEl: HTMLDialogElement | undefined = $state();
-
-  $effect(() => {
-    const el = dialogEl;
-    if (!el) return;
-    if (player.queueOpen) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') {
-          el.showModal();
-        } else {
-          el.setAttribute('open', '');
-        }
-      }
-    } else if (el.open) {
-      el.close();
-    }
-  });
-
-  function handleClose() {
+  function closeQueue() {
     player.queueOpen = false;
   }
 
-  let closedByAttrs = $derived<Record<string, unknown>>({ closedby: 'any' });
+  function switchToLyrics() {
+    player.queueOpen = false;
+    player.lyricsOpen = true;
+  }
 </script>
 
-<dialog
-  bind:this={dialogEl}
-  class="queue-drawer"
-  aria-label="Antrean putar"
-  onclose={handleClose}
-  {...closedByAttrs}
+<CompanionPlayerSheet
+  open={player.queueOpen}
+  ariaLabel="Antrean putar"
+  emptyTitle="Antrean Putar"
+  switchTarget="lyrics"
+  onClose={closeQueue}
+  onSwitch={switchToLyrics}
 >
-  <div class="lyrics-sheet__head">
-    <div>
-      <h2 class="t-title-lg">Antrean Putar</h2>
-      <p class="t-label-sm muted">{player.queue.length} lagu dalam daftar</p>
-    </div>
-    <div style="display:flex;align-items:center;gap:6px;">
-      {#if player.queue.length > 1}
-        <button
-          type="button"
-          class="btn btn--ghost"
-          style="padding:6px 10px;font-size:12px;"
-          onclick={clearQueue}
-        >
-          Bersihkan
-        </button>
-      {/if}
+  {#snippet headerAction()}
+    {#if player.queue.length > 1}
       <button
         type="button"
-        class="tactile-round tactile-round--sm"
-        aria-label="Tutup antrean"
-        onclick={() => (player.queueOpen = false)}
+        class="btn btn--ghost companion-clear-btn"
+        onclick={clearQueue}
       >
-        <Icon name="close" size={16} />
+        Bersihkan
       </button>
-    </div>
-  </div>
+    {/if}
+  {/snippet}
 
-  <div class="queue-drawer__list">
+  <div class="queue-drawer__list album-detail-list">
     {#if player.queue.length === 0}
-      <p class="muted" style="padding:20px;text-align:center;">Belum ada lagu di antrean.</p>
+      <p class="muted" style="padding:28px 16px;text-align:center;">Belum ada lagu di antrean.</p>
     {:else}
       {#each player.queue as item, idx (`${item.id}-${idx}`)}
+        {@const isCurrent = idx === player.queueIndex}
         <div
-          class="track-row"
-          class:track-row--active={idx === player.queueIndex}
-          style="grid-template-columns:minmax(0,1fr) auto auto;"
+          class="track-row track-row--numbered"
+          class:track-row--active={isCurrent}
         >
+          <button
+            type="button"
+            class="album-track-num"
+            aria-label={`Putar antrean ${idx + 1}: ${item.title}`}
+            onclick={() => void playTrack(item, player.queue)}
+          >
+            {#if isCurrent && player.playing}
+              <Icon name="pause" size={14} />
+            {:else}
+              <span>{idx + 1}</span>
+            {/if}
+          </button>
           <button
             type="button"
             class="track-row__meta"
@@ -87,10 +71,10 @@
             aria-label={`Hapus ${item.title} dari antrean`}
             onclick={() => removeFromQueue(idx)}
           >
-            <Icon name="close" size={14} />
+            <Icon name="close" size={15} />
           </button>
         </div>
       {/each}
     {/if}
   </div>
-</dialog>
+</CompanionPlayerSheet>

@@ -619,6 +619,12 @@
 }
 
 /* ---- Main Player Overlay (<dialog>) & Overlay Header Bar ----------------- */
+html:has(dialog.now-overlay[open]),
+html:has(dialog.companion-sheet[open]),
+html:has(.now-standalone) {
+  overflow: hidden;
+}
+
 dialog.now-overlay {
   inline-size: 100%;
   max-inline-size: none;
@@ -629,7 +635,8 @@ dialog.now-overlay {
   border: 0;
   background: var(--canvas);
   color: var(--ink);
-  overflow-y: auto;
+  overflow: clip;
+  opacity: 0;
   opacity: 0;
   transition-property: opacity, transform, display, overlay;
   transition-duration: 240ms;
@@ -675,7 +682,8 @@ dialog.now-overlay::backdrop {
 }
 
 .now-standalone {
-  min-block-size: 100dvb;
+  block-size: 100dvb;
+  overflow: clip;
   display: flex;
   flex-direction: column;
   background: var(--canvas);
@@ -687,16 +695,18 @@ dialog.now-overlay::backdrop {
   position: relative;
   isolation: isolate;
   inline-size: 100%;
-  min-block-size: 100dvb;
-  padding: max(12px, env(safe-area-inset-top, 12px))
-    max(16px, env(safe-area-inset-right, 16px))
-    max(20px, env(safe-area-inset-bottom, 20px))
-    max(16px, env(safe-area-inset-left, 16px));
+  block-size: 100dvb;
+  min-block-size: 0;
+  overflow: clip;
+  padding: max(8px, env(safe-area-inset-top, 8px))
+    max(14px, env(safe-area-inset-right, 14px))
+    max(12px, env(safe-area-inset-bottom, 12px))
+    max(14px, env(safe-area-inset-left, 14px));
   display: grid;
   grid-template-rows: auto 1fr;
   justify-items: center;
   align-items: center;
-  gap: 14px;
+  gap: 6px;
 }
 
 .now-topbar {
@@ -856,13 +866,13 @@ dialog.now-overlay::backdrop {
 .dap-chassis {
   inline-size: min(420px, 100%);
   border-radius: 30px;
-  padding: 20px 18px 18px;
+  padding: 14px 16px 14px;
   background: var(--surface);
   box-shadow: var(--tactile-extrude);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .dap-bay,
@@ -876,19 +886,19 @@ dialog.now-overlay::backdrop {
 
 .dap-bay {
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .dap-console-col {
-  gap: 16px;
+  gap: 10px;
 }
 
 .dap-display {
-  gap: 12px;
+  gap: 8px;
 }
 
 .dap-deck {
-  gap: 16px;
+  gap: 10px;
 }
 
 /* Mobile-first: header switcher & bay footer disembunyikan di compact DAP (muncul di desktop bento) */
@@ -952,10 +962,10 @@ dialog.now-overlay::backdrop {
 
 .dap-disc-well {
   position: relative;
-  inline-size: min(264px, 68vw);
+  inline-size: min(216px, 54vw, 29dvh);
   aspect-ratio: 1 / 1;
   border-radius: 50%;
-  padding: 14px;
+  padding: 10px;
   background: var(--lowest);
   box-shadow: var(--tactile-recess);
   display: grid;
@@ -1260,15 +1270,24 @@ dialog.now-overlay::backdrop {
 }
 
 /* Hardware Click-Wheel Dial di Mobile (< 760px container) -> Linear Row di Desktop */
-.dap-controls {
-  inline-size: min(214px, 58vw);
+.dap-controls-surface {
+  position: relative;
+  inline-size: min(212px, 56vw, 30dvh);
   aspect-ratio: 1 / 1;
   margin-inline: auto;
   border-radius: 50%;
-  padding: 12px;
   background: var(--base);
   box-shadow: var(--tactile-extrude);
   border: 1px solid var(--border);
+}
+
+.dap-controls {
+  position: relative;
+  z-index: 1;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  padding: 10px;
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   grid-template-rows: 1fr 1fr 1fr;
@@ -1286,13 +1305,124 @@ dialog.now-overlay::backdrop {
 
 .click-wheel__hub {
   grid-area: hub;
-  display: block;
-  inline-size: 68px;
-  block-size: 68px;
+  position: relative;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  inline-size: 64px;
+  block-size: 64px;
   border-radius: 50%;
   background: var(--surface);
   box-shadow: var(--tactile-recess);
   border: 1px solid var(--border-soft);
+  cursor: pointer;
+  transition: transform 120ms var(--ease), box-shadow 140ms var(--ease), border-color 140ms var(--ease);
+}
+.click-wheel__hub:hover {
+  border-color: var(--accent-45);
+}
+.click-wheel__hub:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.click-wheel__hub:active {
+  transform: scale(0.95);
+}
+.click-wheel__hub[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: var(--tactile-recess), 0 0 0 2px var(--accent-15);
+}
+
+.click-wheel__hub-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--soft);
+  opacity: 0.35;
+  transition: background 140ms var(--ease), opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+.click-wheel__hub[aria-pressed="true"] .click-wheel__hub-dot {
+  background: var(--accent);
+  opacity: 1;
+  transform: scale(1.15);
+}
+
+/* Mode Toggle Click-Wheel Mobile: sembunyikan aksi bawah di mode transport; tampilkan melingkar di mode utility */
+.dap-controls-surface[data-wheel-mode="transport"] .dap-utility-row {
+  display: none;
+}
+
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-transport {
+  display: none;
+}
+
+.dap-controls-surface[data-wheel-mode="utility"] .dap-utility-row {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+.dap-controls-surface[data-wheel-mode="utility"] .dap-utility-actions {
+  display: contents;
+}
+
+.dap-controls-surface[data-wheel-mode="utility"] .dap-utility-volume,
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util-label {
+  display: none;
+}
+
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util {
+  position: absolute;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  inline-size: 44px;
+  block-size: 44px;
+  min-block-size: 44px;
+  padding: 0;
+  border-radius: 50%;
+  justify-content: center;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: var(--ink);
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util:hover {
+  background: var(--accent-15);
+  color: var(--accent);
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util:active {
+  transform: translate(-50%, -50%) scale(0.92);
+  background: var(--accent-15);
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util.dap-utility-btn--active {
+  color: var(--accent);
+  background: var(--accent-15);
+  box-shadow: none;
+}
+
+/* 5 posisi melingkar 72 derajat mengelilingi hub tengah */
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util--repeat {
+  inset-inline-start: 50%;
+  inset-block-start: 17.5%;
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util--offline {
+  inset-inline-start: 80.9%;
+  inset-block-start: 40%;
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util--queue {
+  inset-inline-start: 69.1%;
+  inset-block-start: 76.3%;
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util--lyrics {
+  inset-inline-start: 30.9%;
+  inset-block-start: 76.3%;
+}
+.dap-controls-surface[data-wheel-mode="utility"] .wheel-util--fav {
+  inset-inline-start: 19.1%;
+  inset-block-start: 40%;
 }
 
 .tactile-round {
@@ -1456,8 +1586,8 @@ dialog.now-overlay::backdrop {
     padding: 24px 30px;
   }
   .dap-disc-well {
-    inline-size: clamp(248px, 28vw, 356px);
-    padding: 16px;
+    inline-size: min(340px, clamp(220px, 26vw, 340px), 38dvh);
+    padding: 14px;
   }
   .dap-track-info {
     text-align: left;
@@ -1517,8 +1647,71 @@ dialog.now-overlay::backdrop {
   .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
     display: flex;
   }
+  .dap-controls-surface {
+    inline-size: 100%;
+    aspect-ratio: auto;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .dap-controls-surface .dap-utility-row,
+  .dap-controls-surface[data-wheel-mode="transport"] .dap-utility-row,
+  .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-row {
+    position: static;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    padding-block-start: 12px;
+    border-top: 1px solid var(--border);
+    pointer-events: auto;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-actions {
+    display: flex;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-volume {
+    display: flex;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util-label {
+    display: inline;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util {
+    position: static;
+    transform: none;
+    inline-size: auto;
+    block-size: auto;
+    min-block-size: 34px;
+    padding: 0 11px;
+    border-radius: 10px;
+    background: var(--base);
+    color: var(--soft);
+    border: 1px solid var(--border);
+    box-shadow: var(--tactile-extrude);
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:hover {
+    color: var(--ink);
+    background: var(--high);
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:active {
+    transform: none;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util.dap-utility-btn--active {
+    color: var(--accent);
+    border-color: var(--accent-45);
+    box-shadow: var(--tactile-recess);
+    background: var(--base);
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-transport {
+    display: grid;
+  }
   .dap-controls {
     inline-size: 100%;
+    block-size: auto;
     aspect-ratio: auto;
     border-radius: 0;
     padding: 0;
@@ -1562,13 +1755,14 @@ dialog.now-overlay::backdrop {
     }
     .dap-chassis {
       inline-size: min(420px, 100%);
-      padding: 20px 18px 18px;
+      padding: 14px 16px 14px;
       background: var(--surface);
       border: 1px solid var(--border);
       box-shadow: var(--tactile-extrude);
       border-radius: 30px;
       display: flex;
       flex-direction: column;
+      gap: 10px;
     }
     .dap-bay,
     .dap-display,
@@ -1580,8 +1774,8 @@ dialog.now-overlay::backdrop {
       padding: 0;
     }
     .dap-disc-well {
-      inline-size: min(256px, 66vw);
-      padding: 12px;
+      inline-size: min(216px, 54vw, 29dvh);
+      padding: 10px;
     }
     .dap-chassis[data-art-explicit="auto"] .dap-disc-well {
       border-radius: 26px;
@@ -1595,21 +1789,75 @@ dialog.now-overlay::backdrop {
     .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
       display: none;
     }
-    .dap-controls {
-      inline-size: min(214px, 58vw);
+    .dap-controls-surface {
+      inline-size: min(212px, 56vw, 30dvh);
       aspect-ratio: 1 / 1;
       border-radius: 50%;
-      padding: 12px;
       background: var(--base);
       box-shadow: var(--tactile-extrude);
       border: 1px solid var(--border);
+      display: block;
+      gap: 0;
+    }
+    .dap-controls-surface[data-wheel-mode="transport"] .dap-utility-row {
+      display: none;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-transport {
+      display: none;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-row {
+      position: absolute;
+      inset: 0;
+      padding: 0;
+      border: 0;
+      pointer-events: none;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-actions {
+      display: contents;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-volume,
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util-label {
+      display: none;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      inline-size: 44px;
+      block-size: 44px;
+      min-block-size: 44px;
+      padding: 0;
+      border-radius: 50%;
+      background: transparent;
+      box-shadow: none;
+      border: 0;
+      color: var(--ink);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:hover {
+      background: var(--accent-15);
+      color: var(--accent);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:active {
+      transform: translate(-50%, -50%) scale(0.92);
+      background: var(--accent-15);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util.dap-utility-btn--active {
+      color: var(--accent);
+      background: var(--accent-15);
+      box-shadow: none;
+    }
+    .dap-controls {
+      inline-size: 100%;
+      block-size: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
+      padding: 10px;
       display: grid;
       grid-template-columns: 1fr 1fr 1fr;
       grid-template-rows: 1fr 1fr 1fr;
       gap: 0;
     }
     .click-wheel__hub {
-      display: block;
+      display: grid;
     }
     .dap-controls .tactile-round,
     .dap-controls .tactile-round--play {
@@ -1676,8 +1924,8 @@ dialog.now-overlay::backdrop {
       padding: 24px 30px;
     }
     .dap-disc-well {
-      inline-size: min(360px, max(236px, 28cqi), 44dvh);
-      padding: 16px;
+      inline-size: min(340px, max(220px, 26cqi), 38dvh);
+      padding: 14px;
     }
     .dap-chassis[data-art-explicit="auto"] .dap-disc-well {
       border-radius: 50%;
@@ -1708,8 +1956,71 @@ dialog.now-overlay::backdrop {
       display: flex;
       justify-content: space-between;
     }
+    .dap-controls-surface {
+      inline-size: 100%;
+      aspect-ratio: auto;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      border: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .dap-controls-surface .dap-utility-row,
+    .dap-controls-surface[data-wheel-mode="transport"] .dap-utility-row,
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-row {
+      position: static;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 12px;
+      padding-block-start: 12px;
+      border-top: 1px solid var(--border);
+      pointer-events: auto;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-actions {
+      display: flex;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .dap-utility-volume {
+      display: flex;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util-label {
+      display: inline;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util {
+      position: static;
+      transform: none;
+      inline-size: auto;
+      block-size: auto;
+      min-block-size: 34px;
+      padding: 0 11px;
+      border-radius: 10px;
+      background: var(--base);
+      color: var(--soft);
+      border: 1px solid var(--border);
+      box-shadow: var(--tactile-extrude);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:hover {
+      color: var(--ink);
+      background: var(--high);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util:active {
+      transform: none;
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-util.dap-utility-btn--active {
+      color: var(--accent);
+      border-color: var(--accent-45);
+      box-shadow: var(--tactile-recess);
+      background: var(--base);
+    }
+    .dap-controls-surface[data-wheel-mode="utility"] .wheel-transport {
+      display: grid;
+    }
     .dap-controls {
       inline-size: 100%;
+      block-size: auto;
       aspect-ratio: auto;
       border-radius: 0;
       padding: 0;
@@ -1854,56 +2165,140 @@ dialog.now-overlay::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Immersive Synced Lyrics Sheet (<dialog>) ---------------------------- */
-dialog.lyrics-sheet {
-  width: min(760px, calc(100vw - 24px));
-  max-width: 100%;
-  height: min(86vh, 820px);
-  max-height: 92vh;
-  margin: auto;
+/* ---- Companion Queue & Synced Lyrics Dialog (<dialog>) ------------------ */
+dialog.companion-sheet {
+  width: 100%;
+  max-width: none;
+  height: 100dvb;
+  max-height: none;
+  margin: 0;
   padding: 0;
-  border-radius: 28px;
-  border: 1px solid var(--border-solid);
+  border-radius: 0;
+  border: 0;
   background:
-    radial-gradient(34rem 24rem at 15% 5%, var(--accent-30), transparent 62%),
-    radial-gradient(28rem 24rem at 85% 95%, var(--vault-soft), transparent 60%),
-    var(--surface);
+    radial-gradient(28rem 20rem at 50% 0%, var(--accent-15), transparent 64%),
+    var(--canvas);
   color: var(--ink);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
+  overflow: clip;
 }
-dialog.lyrics-sheet[open] {
+dialog.companion-sheet[open] {
   display: flex;
   flex-direction: column;
 }
-dialog.lyrics-sheet::backdrop {
-  background: rgba(8, 8, 10, 0.72);
+dialog.companion-sheet:modal {
+  overscroll-behavior: contain;
+}
+dialog.companion-sheet::backdrop {
+  background: rgba(8, 8, 10, 0.78);
   backdrop-filter: blur(12px);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
-.lyrics-sheet__head {
+@media (min-width: 900px) {
+  dialog.companion-sheet {
+    width: min(560px, calc(100vw - 32px));
+    height: min(86dvb, 820px);
+    max-height: 92dvb;
+    margin: auto;
+    border-radius: 28px;
+    border: 1px solid var(--border-solid);
+    box-shadow: var(--shadow-card);
+  }
+}
+
+.companion-head {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) minmax(40px, auto);
+  align-items: center;
+  gap: 10px;
+  padding: max(12px, env(safe-area-inset-top, 12px))
+    max(16px, env(safe-area-inset-right, 16px))
+    10px
+    max(16px, env(safe-area-inset-left, 16px));
+  flex-shrink: 0;
+}
+.companion-head__eyebrow {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.companion-head__right {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--border);
+  justify-content: flex-end;
+}
+.companion-clear-btn {
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--soft);
+  background: transparent;
+  transition: color 140ms var(--ease), background 140ms var(--ease);
+}
+.companion-clear-btn:hover {
+  color: var(--ink);
+  background: var(--glass);
 }
 
-.lyrics-sheet__body {
+.companion-hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(20px, 6vw, 34px);
+  padding: 8px 20px 18px;
+  flex-shrink: 0;
+}
+.companion-hero__btn {
+  inline-size: 46px;
+  block-size: 46px;
+}
+.companion-hero__cover {
+  inline-size: clamp(104px, 28vw, 132px);
+  aspect-ratio: 1 / 1;
+  border-radius: 22px;
+  padding: 8px;
+  background: var(--lowest);
+  box-shadow: var(--tactile-recess);
+  border: 1px solid var(--border-soft);
+}
+.companion-hero__cover img,
+.companion-hero__cover .album-card__fallback {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 15px;
+  object-fit: cover;
+}
+
+.companion-body {
   flex: 1;
+  min-block-size: 0;
   overflow-y: auto;
-  padding: 28px 26px 48px;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  padding: 4px 16px 14px;
+}
+
+.lyrics-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  scroll-behavior: smooth;
+  gap: 12px;
+  padding: 8px 6px 28px;
 }
 
 .lyric-line {
   text-align: left;
   font-family: var(--font-display);
-  font-size: clamp(20px, 3vw, 28px);
+  font-size: clamp(20px, 3vw, 26px);
   line-height: 1.38;
   color: var(--soft);
   opacity: 0.45;
@@ -1930,34 +2325,85 @@ dialog.lyrics-sheet::backdrop {
   cursor: default;
 }
 
-/* ---- Queue Drawer (<dialog>) --------------------------------------------- */
-dialog.queue-drawer {
-  width: min(400px, calc(100vw - 24px));
-  height: min(82vh, 720px);
-  margin: auto 18px auto auto;
-  padding: 0;
-  border-radius: 24px;
-  border: 1px solid var(--border-solid);
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-}
-dialog.queue-drawer[open] {
-  display: flex;
-  flex-direction: column;
-}
-dialog.queue-drawer::backdrop {
-  background: rgba(8, 8, 10, 0.52);
-  backdrop-filter: blur(6px);
-}
 .queue-drawer__list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px 16px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+}
+.queue-drawer__list .track-row {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.queue-drawer__list .track-row:hover {
+  background: var(--glass);
+}
+.queue-drawer__list .track-row--active {
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: var(--tactile-extrude);
+}
+.queue-drawer__list .track-row--numbered {
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
+}
+
+.companion-mini-bar {
+  margin: 6px max(14px, env(safe-area-inset-right, 14px))
+    max(14px, env(safe-area-inset-bottom, 14px))
+    max(14px, env(safe-area-inset-left, 14px));
+  padding: 8px 10px 8px 8px;
+  border-radius: 18px;
+  background: var(--low);
+  border: 1px solid var(--border);
+  box-shadow: var(--tactile-extrude);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.companion-mini-bar__track {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  color: var(--ink);
+}
+.companion-mini-bar__thumb {
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--lowest);
+  display: grid;
+  place-items: center;
+}
+.companion-mini-bar__thumb img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+.companion-mini-bar__title {
+  min-inline-size: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.companion-mini-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.companion-mini-bar__play {
+  color: var(--ink);
 }
 
 /* ---- Vault Upload Dropzone & BYO Cards ----------------------------------- */
@@ -2061,7 +2507,8 @@ dialog.queue-drawer::backdrop {
   .track-row {
     grid-template-columns: 42px minmax(0, 1fr) auto;
   }
-  .track-row--numbered {
+  .track-row--numbered,
+  .queue-drawer__list .track-row--numbered {
     grid-template-columns: 28px minmax(0, 1fr) auto;
     gap: 10px;
     padding: 9px 10px;
@@ -2118,11 +2565,23 @@ dialog.queue-drawer::backdrop {
     padding: 6px 16px 28px;
   }
   .dap-chassis {
-    padding: 22px 18px 20px;
+    padding: 14px 14px 14px;
     border-radius: 26px;
+    gap: 8px;
   }
   .dap-utility-volume {
     flex: 1 1 100%;
+  }
+}
+
+@media (max-block-size: 560px) {
+  dialog.now-overlay,
+  .now-standalone {
+    overflow-y: auto;
+  }
+  .now-stage {
+    block-size: auto;
+    min-block-size: 100dvb;
   }
 }
 
@@ -2135,6 +2594,14 @@ dialog.queue-drawer::backdrop {
     gap: 8px;
   }
   .dap-groove {
+    block-size: 36px;
+  }
+  .click-wheel__hub {
+    min-inline-size: 48px;
+    min-block-size: 48px;
+  }
+  .dap-controls-surface[data-wheel-mode="utility"] .wheel-util {
+    inline-size: 44px;
     block-size: 44px;
   }
   .tactile-icon-btn,
@@ -2154,7 +2621,7 @@ dialog.queue-drawer::backdrop {
   .now-aura__img {
     transition: none !important;
   }
-  .lyrics-sheet__body {
+  .companion-body {
     scroll-behavior: auto;
   }
 }
