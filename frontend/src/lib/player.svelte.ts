@@ -27,6 +27,7 @@ export interface PlayerState {
   shuffle: boolean;
   repeat: RepeatMode;
   fromOfflineCache: boolean;
+  nowOpen: boolean;
   lyricsOpen: boolean;
   queueOpen: boolean;
   lyricsLoading: boolean;
@@ -62,6 +63,7 @@ export const player: PlayerState = $state({
   shuffle: false,
   repeat: 'off',
   fromOfflineCache: false,
+  nowOpen: false,
   lyricsOpen: false,
   queueOpen: false,
   lyricsLoading: false,
@@ -507,6 +509,17 @@ export function activeLyricLineIndex(): number {
   return idx;
 }
 
+export function openNowPlaying() {
+  if (!player.current) return;
+  player.lyricsOpen = false;
+  player.queueOpen = false;
+  player.nowOpen = true;
+}
+
+export function closeNowPlaying() {
+  player.nowOpen = false;
+}
+
 export function resetPlayer() {
   loadSeq++;
   if (audioEl) {
@@ -522,6 +535,7 @@ export function resetPlayer() {
   player.currentTime = 0;
   player.duration = 0;
   player.fromOfflineCache = false;
+  player.nowOpen = false;
   player.lyricsOpen = false;
   player.queueOpen = false;
   player.lyricsLines = [];

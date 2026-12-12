@@ -112,4 +112,106 @@ describe('PlayerPage (BANKSAL v2 Hybrid Library)', () => {
     expect(await screen.findByText('Bye')).toBeInTheDocument();
     expect(screen.getByText('Eternal Sunshine')).toBeInTheDocument();
   });
+
+  it('membuka detail album dengan tata letak simetris dan daftar track bernomor', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/library/tracks') && url.includes('album=Nicole')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tracks: [
+                {
+                  id: 'trk-alb-1',
+                  title: 'Before',
+                  artist: 'NIKI',
+                  album: 'Nicole',
+                  track_no: 1,
+                  duration_ms: 230000,
+                  duration: 230,
+                  codec: 'flac',
+                  container: 'flac',
+                  quality: 'HI_RES_LOSSLESS',
+                  sample_rate: 96000,
+                  bit_depth: 24,
+                  size_bytes: 40000000,
+                  scope: 'global',
+                  has_lyrics: false,
+                  lyrics_synced: false,
+                  favorite: false,
+                  added_at: 1700000000,
+                },
+                {
+                  id: 'trk-alb-2',
+                  title: 'High School in Jakarta',
+                  artist: 'NIKI',
+                  album: 'Nicole',
+                  track_no: 2,
+                  duration_ms: 219000,
+                  duration: 219,
+                  codec: 'flac',
+                  container: 'flac',
+                  quality: 'HI_RES_LOSSLESS',
+                  sample_rate: 96000,
+                  bit_depth: 24,
+                  size_bytes: 38000000,
+                  scope: 'global',
+                  has_lyrics: false,
+                  lyrics_synced: false,
+                  favorite: false,
+                  added_at: 1700000000,
+                },
+              ],
+              total: 2,
+              scope: 'all',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/library/albums')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              albums: [
+                {
+                  album: 'Nicole',
+                  artist: 'NIKI',
+                  year: 2022,
+                  track_count: 2,
+                  duration_ms: 449000,
+                  scope: 'global',
+                  added_at: 1700000000,
+                },
+              ],
+              total: 1,
+              scope: 'all',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/library/tracks')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ tracks: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const user = userEvent.setup();
+    render(PlayerPage);
+
+    const albumCard = await screen.findByText('Nicole');
+    await user.click(albumCard);
+
+    expect(await screen.findByRole('button', { name: 'Kembali ke Album' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Putar album' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Simpan album offline' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Putar track 1: Before' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Putar track 2: High School in Jakarta' })).toBeInTheDocument();
+  });
 });
