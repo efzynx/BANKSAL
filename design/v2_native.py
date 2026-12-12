@@ -268,11 +268,11 @@ def screen_native_settings_desktop(t=DARK):
     return _native_desktop_shell(t, "N03 · Native Desktop — Setelan Player", "settings", content, with_inspector=False, with_capsule=True)
 
 
-# ── N04 · Native Desktop Profil, Switch Akun, Logout & Riwayat Pemutaran ─────
+# ── N04 · Native Desktop Profil, Switch Akun, Logout & Statistik Dengar ──────
 def screen_native_profile_desktop(t=DARK):
     body_w = DESK_W - RAIL_W
-    left_w = 480
-    right_w = 792
+    left_w = 456
+    right_w = 816
 
     avatar = F("Profile Avatar", {
         "layout": "horizontal", "mainAlign": "center", "crossAlign": "center",
@@ -335,36 +335,103 @@ def screen_native_profile_desktop(t=DARK):
 
     left_col = V("Left Column", {"width": left_w, "gap": 20}, [card_session, card_switch])
 
-    history_tracks = [
-        (1, "I Wanna Be Yours", "Arctic Monkeys · AM · Baru saja", "3:08", 0, True),
-        (2, "Instant Crush", "Daft Punk · Random Access Memories · 18m lalu", "5:37", 2, False),
-        (3, "Let It Happen", "Tame Impala · Currents · 1j lalu", "7:47", 4, False),
-        (4, "Weird Fishes", "Radiohead · In Rainbows · Kemarin", "5:18", 3, False),
-        (5, "Nights", "Frank Ocean · Blonde · Kemarin", "5:07", 5, False),
-        (6, "Black Treacle", "Arctic Monkeys · Suck It And See · 2h lalu", "3:35", 1, False),
+    # Right column: Listening Statistics (KPIs + Top Artis + Top Lagu + Top Album)
+    kpi_w = (right_w - 36) // 4
+    def kpi_tile(lbl, val, sub, color):
+        return surface_card(t, f"KPI/{lbl}", pad=[14, 16, 14, 16], gap=4, radius=18, width=kpi_w, children=[
+            T(lbl, "label_sm", t["soft"], fill_w=True),
+            T(val, "display_md", color, fill_w=True),
+            T(sub, "mono_xs", t["soft"], fill_w=True),
+        ])
+
+    kpi_row = H("Stats KPI Row", {"gap": 12}, [
+        kpi_tile("Total Putar", "48x", "32 lagu unik", t["ink"]),
+        kpi_tile("Waktu Dengar", "3j 14m", "8 artis unik", t["accent"]),
+        kpi_tile("Dominasi", "68%", "Hi-Res Lossless", t["vault"]),
+        kpi_tile("Top Album", "AM", "Arctic Monkeys · 16x", t["ink"]),
+    ])
+
+    col_stat_w = (right_w - 16) // 2
+    top_artists = [
+        (1, "Arctic Monkeys", "16x · 54m", 1.0, t["accent"]),
+        (2, "Ariana Grande", "11x · 36m", 0.69, t["vault"]),
+        (3, "Billie Eilish", "9x · 31m", 0.56, t["vault"]),
+        (4, "Avenged Sevenfold", "7x · 38m", 0.44, t["soft"]),
+        (5, "Daft Punk", "5x · 25m", 0.31, t["soft"]),
     ]
-    right_col = surface_card(t, "Riwayat Pemutaran", pad=22, gap=10, width=right_w, children=[
-        H("History Head", {"mainAlign": "spaceBetween", "crossAlign": "center"}, [
-            T("Riwayat pemutaran", "headline_md", t["ink"]),
-            H("Acts", {"gap": 8, "crossAlign": "center"}, [
-                btn_secondary(t, "Putar semua", icon="play", pad=(7, 14)),
-                icon_btn(t, "delete", size=34),
-            ], sizing_h="hug"),
+    artist_rows = []
+    bar_w = col_stat_w - 40
+    for rank, aname, stat_s, ratio, bar_col in top_artists:
+        artist_rows.append(V(f"TopArtist/{rank}", {"gap": 5}, [
+            H("Head", {"mainAlign": "spaceBetween", "crossAlign": "center"}, [
+                H("L", {"gap": 8, "crossAlign": "center"}, [
+                    T(f"{rank:02d}.", "mono_xs", t["accent"] if rank == 1 else t["soft"]),
+                    T(aname, "label_lg", t["ink"], maxlines=1),
+                ]),
+                T(stat_s, "mono_xs", t["soft"]),
+            ]),
+            F("Bar", {"width": bar_w, "height": 6, "sizingH": "fixed", "sizingV": "fixed",
+                      "fill": t["lowest"], "cornerRadius": 999, "clip": True}, [
+                R("Fill", max(10, round(bar_w * ratio)), 6, bar_col, 999),
+            ]),
+        ]))
+
+    card_top_artists = surface_card(t, "Top Artis", pad=20, gap=12, width=col_stat_w, children=[
+        H("H", {"mainAlign": "spaceBetween", "crossAlign": "center"}, [
+            T("Top artis", "headline_md", t["ink"]),
+            T("Berdasarkan jumlah putar", "mono_xs", t["soft"]),
         ]),
         divider(t),
-        V("History Rows", {"gap": 4}, [
-            track_row_numbered(t, i, ti, su, du, sd, active=act) for i, ti, su, du, sd, act in history_tracks
+        V("Artist List", {"gap": 12}, artist_rows),
+    ])
+
+    top_songs = [
+        (1, "bye", "Ariana Grande · Hi-Res Lossless", "9x", True),
+        (2, "I Wanna Be Yours", "Arctic Monkeys · Hi-Res Lossless", "7x", False),
+        (3, "Happier Than Ever", "Billie Eilish · Lossless", "6x", False),
+        (4, "Hail to the King", "Avenged Sevenfold · Lossless", "5x", False),
+        (5, "Instant Crush", "Daft Punk · Hi-Res Lossless", "4x", False),
+    ]
+    song_rows = []
+    for rank, stitle, ssub, plays, act in top_songs:
+        song_rows.append(H(f"TopSong/{rank}", {
+            "gap": 10, "padding": [8, 10, 8, 10], "cornerRadius": 12,
+            "mainAlign": "spaceBetween", "crossAlign": "center",
+            "fill": t["low"] if act else "#00000000",
+            "stroke": t["accent_45"] if act else "#00000000", "strokeWeight": 1,
+        }, [
+            H("L", {"gap": 10, "crossAlign": "center"}, [
+                T(f"{rank:02d}.", "mono_xs", t["accent"] if act else t["soft"]),
+                V("M", {"gap": 1}, [
+                    T(stitle, "label_lg", t["accent"] if act else t["ink"], maxlines=1, fill_w=True),
+                    T(ssub, "caption", t["soft"], maxlines=1, fill_w=True),
+                ]),
+            ]),
+            badge(t, plays, "accent" if act else "neutral", size="sm"),
+        ]))
+
+    card_top_songs = surface_card(t, "Top Lagu", pad=20, gap=10, width=col_stat_w, children=[
+        H("H", {"mainAlign": "spaceBetween", "crossAlign": "center"}, [
+            T("Top lagu", "headline_md", t["ink"]),
+            btn_secondary(t, "Putar Top", icon="play", pad=(5, 11)),
         ]),
+        divider(t),
+        V("Song List", {"gap": 4}, song_rows),
+    ])
+
+    right_col = V("Stats Right Column", {"width": right_w, "gap": 16}, [
+        kpi_row,
+        H("Top Two Cols", {"gap": 16, "crossAlign": "min"}, [card_top_artists, card_top_songs]),
     ])
 
     content = V("Native Profile", {"width": body_w, "height": DESK_H - 38, "gap": 22, "padding": [28, 36, 94, 36]}, [
         H("Head", {"mainAlign": "spaceBetween", "crossAlign": "center"}, [
-            T("Profil", "display_lg", t["ink"]),
-            T("owner · api.banksal.my.id", "mono_xs", t["soft"]),
+            T("Profil & Statistik", "display_lg", t["ink"]),
+            T("owner · api.banksal.my.id · VVIP", "mono_xs", t["soft"]),
         ]),
         H("Profile Columns", {"gap": 24, "crossAlign": "min"}, [left_col, right_col]),
     ])
-    return _native_desktop_shell(t, "N04 · Native Desktop — Profil, Akun & Riwayat", "profile", content, with_inspector=False, with_capsule=True)
+    return _native_desktop_shell(t, "N04 · Native Desktop — Profil, Akun & Statistik", "profile", content, with_inspector=False, with_capsule=True)
 
 
 # ── N05 · Mobile Native Login & Koneksi Server ───────────────────────────────
