@@ -650,6 +650,7 @@ button.pill:hover {
 .subnav {
   display: flex;
   align-items: center;
+  gap: 4px;
   padding: 4px;
   border: 1px solid var(--border-solid);
   border-radius: var(--radius-pill);
@@ -1043,50 +1044,31 @@ button.pill:hover {
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  border-radius: 6px;
   background: var(--high);
   color: var(--ink);
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
   line-height: 16px;
   font-weight: 500;
   white-space: nowrap;
 }
-.badge::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--soft);
-}
 .badge--sm {
-  padding: 2px 8px;
-  gap: 4px;
+  padding: 1px 7px;
+  font-size: 10.5px;
 }
 .badge--success {
   background: var(--success-c);
   color: var(--on-success);
 }
-.badge--success::before {
-  background: var(--success);
-}
 .badge--warning {
   background: var(--warning-c);
   color: var(--on-warning);
 }
-.badge--warning::before {
-  background: var(--warning);
-}
 .badge--error {
   background: var(--error-c);
   color: var(--on-error);
-}
-.badge--error::before {
-  background: var(--error);
-}
-.badge--neutral::before {
-  background: var(--soft);
 }
 
 /* ---- meters / progress ------------------------------------------------- */
@@ -2257,15 +2239,17 @@ summary:focus-visible {
   }
   .subnav {
     width: 100%;
-    justify-content: space-between;
+    justify-content: flex-start;
+    gap: 4px;
   }
   .subnav__item {
-    flex: 1 1 0;
+    flex: 0 0 auto;
     justify-content: center;
-    padding: 8px 6px;
-    font-size: 12px;
+    padding: 8px 12px;
+    gap: 6px;
+    font-size: 13px;
     line-height: 16px;
-    min-height: 44px;
+    min-height: 40px;
   }
   /* Label hari grafik hanya untuk desktop; desain mobile tidak memakainya. */
   .chart__day {

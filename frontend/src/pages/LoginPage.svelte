@@ -65,12 +65,8 @@
 </script>
 
 <main class="auth" id="main">
-  <span class="pill" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
-    <span
-      class="pill__dot"
-      style={session.healthy ? undefined : 'background:var(--error)'}
-    ></span>
-    <span>BANKSAL v{session.server.version}</span>
+  <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
+    BANKSAL v{session.server.version}
   </span>
 
   <div class="auth__card">
@@ -78,8 +74,7 @@
       <span class="brand__mark" style="width:40px;height:40px">
         <Icon name="graphic_eq" filled size={20} />
       </span>
-      <h1 class="t-headline-md">Masuk ke BANKSAL</h1>
-      <p class="t-body-md muted">Pustaka & pemutar audio lossless pribadi.</p>
+      <h1 class="t-headline-md">Masuk</h1>
     </div>
 
     <form class="auth__form" onsubmit={handleSubmit} novalidate>

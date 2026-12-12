@@ -90,7 +90,10 @@
         aria-current={active === 'player' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/player')}
       >
-        <Icon name="library_music" size={20} />
+        <span class="rail-btn__icon">
+          <Icon name="library_music" size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">Jelajah</span>
       </a>
       <a
         class="rail-btn"
@@ -100,7 +103,10 @@
         aria-current={active === 'koleksi' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/koleksi')}
       >
-        <Icon name="queue_music" size={20} />
+        <span class="rail-btn__icon">
+          <Icon name="queue_music" size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">Koleksi</span>
       </a>
       <a
         class="rail-btn"
@@ -110,7 +116,10 @@
         aria-current={active === 'vault' || active === 'saya' || active === 'saya_key' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/vault')}
       >
-        <Icon name="cloud" size={20} />
+        <span class="rail-btn__icon">
+          <Icon name="cloud" size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">Vault</span>
       </a>
       <a
         class="rail-btn"
@@ -120,10 +129,13 @@
         aria-current={active === 'offline' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/offline')}
       >
-        <Icon name="offline_pin" size={20} />
-        {#if offlineCount > 0}
-          <span class="rail-btn__badge" aria-hidden="true"></span>
-        {/if}
+        <span class="rail-btn__icon">
+          <Icon name="offline_pin" size={20} />
+          {#if offlineCount > 0}
+            <span class="rail-btn__badge" aria-hidden="true"></span>
+          {/if}
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">Offline</span>
       </a>
 
       {#if owner}
@@ -136,7 +148,10 @@
           aria-current={nav === 'admin' ? 'page' : undefined}
           onclick={(e) => linkClick(e, '/admin')}
         >
-          <Icon name="admin_panel_settings" filled={nav === 'admin'} size={20} />
+          <span class="rail-btn__icon">
+            <Icon name="admin_panel_settings" filled={nav === 'admin'} size={20} />
+          </span>
+          <span class="rail-btn__label" aria-hidden="true">Admin</span>
         </a>
       {/if}
     </nav>
@@ -207,7 +222,6 @@
             href="/admin/storage"
             onclick={(e) => linkClick(e, '/admin/storage')}
           >
-            <span class="pill__dot"></span>
             <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
           </a>
         {/if}
@@ -217,7 +231,6 @@
             href="/admin/storage"
             onclick={(e) => linkClick(e, '/admin/storage')}
           >
-            <span class="pill__dot"></span>
             <span>
               {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
             </span>
@@ -226,31 +239,31 @@
 
         <button
           type="button"
-          class="pill pill--icon"
+          class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only"
+          title={themeState.resolved === 'dark' ? 'Beralih ke tema terang' : 'Beralih ke tema gelap'}
           aria-label={themeState.resolved === 'dark' ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
           onclick={toggleTheme}
         >
-          <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={14} />
-          <span>{themeState.resolved === 'dark' ? 'Terang' : 'Gelap'}</span>
+          <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={16} />
         </button>
 
-        <span class="pill" title={session.healthy ? 'Server BANKSAL terhubung' : 'Server tidak terjangkau'}>
-          <span
-            class="pill__dot"
-            style={session.healthy ? undefined : 'background:var(--error)'}
-          ></span>
-          <span>BANKSAL v{session.server.version}</span>
+        <span
+          class="spatial-topbar__ver spatial-topbar__mobile-only"
+          title={session.healthy ? 'Server BANKSAL terhubung' : 'Server tidak terjangkau'}
+        >
+          v{session.server.version}
         </span>
 
         {#if session.user}
           <button
             type="button"
-            class="pill pill--icon"
+            class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only"
+            title="Keluar dari akun"
+            aria-label="Keluar"
             disabled={loggingOut}
             onclick={handleLogout}
           >
-            <Icon name="logout" size={13} />
-            <span>Keluar</span>
+            <Icon name="logout" size={16} />
           </button>
         {/if}
       </div>
