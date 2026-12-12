@@ -257,6 +257,14 @@ Setiap fase dirancang agar menghasilkan *deliverable* yang teruji (`go test -rac
 - [x] Perbarui `docs/DEPLOY.md`, `run.sh` (`backup`/`restore`/`doctor`), dan panduan backup/migrasi SQLite (`banksal backup`, `store.BackupTo`).
 - [x] Versi 2.0.0 (PKGBUILD, frontend), `CHANGELOG.md`, dan `README.md` v2.
 
+> **Status penutupan (12 Des 2026)**: seluruh item Fase 5 sudah ada di `main`.
+> Rilis v2.0.0 masuk lewat PR #26; pekerjaan lanjutan setelahnya — domain
+> `api.banksal.my.id` + CSP, overlay Main Player, Click-Wheel mobile, dan
+> penyelarasan UI ke spesifikasi FigCraft — masuk lewat PR #29–#34. Fase 5
+> dinyatakan selesai; satu-satunya item yang masih terbuka di dokumen ini ada di
+> Fase 3 (uji klien OpenSubsonic sungguhan) dan Fase 6 (billing, sengaja
+> dikerjakan paling akhir).
+
 ### Fase 6 — Monetisasi & Billing Otomatis (Lanjutan)
 - [ ] Integrasi payment gateway (misal **Mayar** — QRIS, Virtual Account, langganan) + webhook terverifikasi untuk upgrade otomatis Tier Pro/VVIP (tambahan kuota GB) dan unlock BYO R2 (Rp 5.000/bulan) beserta perpanjangan & masa tenggang (*grace period* read-only jika kedaluwarsa).
 

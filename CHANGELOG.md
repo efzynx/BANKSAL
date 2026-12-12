@@ -5,6 +5,14 @@ versi mengikuti `packaging/PKGBUILD`.
 
 ## [Unreleased]
 
+### Diubah
+- Main Player Web/PWA jadi overlay layar penuh dengan tata letak Click-Wheel di
+  mobile, companion sheet antrean/lirik, dan kunci scroll halaman di belakangnya.
+- Seluruh permukaan Web Player, Main Player, dan Panel Admin diselaraskan ke
+  spesifikasi desain FigCraft v2 (spacing, kartu, rail, dan dock mobile).
+- Kartu profil di mockup native N04 kini memuat statistik dengar (KPI, top
+  artis, top lagu, top album) menggantikan daftar riwayat.
+
 ## [2.0.0] — BANKSAL v2 (Mandiri)
 
 Rilis besar: BANKSAL lepas dari BitChord dan menjadi pustaka + pemutar lossless
