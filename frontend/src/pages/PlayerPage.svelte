@@ -114,26 +114,6 @@
     }
   }
 
-  async function playAlbumQuick(ev: MouseEvent, alb: ApiAlbumSummary) {
-    ev.stopPropagation();
-    try {
-      const res = await api.listLibraryTracks({
-        scope,
-        artist: alb.artist,
-        album: alb.album === 'Single / Tanpa Album' ? undefined : alb.album,
-        limit: 120,
-      });
-      const list = res.tracks ?? [];
-      if (list.length === 0) {
-        showToast('Album ini belum memiliki track.', 'info');
-        return;
-      }
-      await playTrack(list[0], list);
-    } catch {
-      showToast('Gagal memutar album.', 'error');
-    }
-  }
-
   async function handleSaveAlbumOffline() {
     if (savingAlbumOffline || albumTracks.length === 0) return;
     savingAlbumOffline = true;
@@ -218,9 +198,9 @@
   {#if !selectedAlbum}
     <div class="page-head">
       <div class="page-head__text">
-        <h1 class="t-display-md">Pustaka Lossless</h1>
-        <p class="t-body-md muted">
-          Putar koleksi FLAC bit-perfect dari Katalog Global maupun Vault Pribadi & BYO R2 milikmu.
+        <h1 class="t-display-md">Pustaka</h1>
+        <p class="t-label-sm muted">
+          {albums.length} album · {rp(totalTracks)} lagu
         </p>
       </div>
       {#if tracks.length > 0}
@@ -230,7 +210,7 @@
           onclick={() => void playTrack(tracks[0], tracks)}
         >
           <Icon name="play" size={16} />
-          <span>Putar Semua ({rp(totalTracks)})</span>
+          <span>Putar semua ({rp(totalTracks)})</span>
         </button>
       {/if}
     </div>
@@ -308,7 +288,7 @@
         <span class="album-hero__eyebrow">
           {selectedAlbum.artist} · {selectedAlbum.album}
         </span>
-        <span class="spec-pill">
+        <span class="track-spec-text">
           {selectedAlbum.year ? `${selectedAlbum.year} · ` : ''}{selectedAlbum.track_count} lagu
         </span>
       </div>
@@ -384,10 +364,10 @@
                 <div class="track-row__title">{t.title}</div>
                 <div class="track-row__sub">{t.artist}</div>
               </button>
-              <div class="track-row__spec-col" style="display:flex;gap:6px;align-items:center;">
-                <span class="spec-pill">{formatAudioBadge(t)}</span>
+              <div class="track-row__spec-col" style="display:flex;gap:8px;align-items:center;">
+                <span class="track-spec-text">{formatAudioBadge(t)}</span>
                 {#if t.scope === 'personal'}
-                  <span class="spec-pill spec-pill--vault">Vault</span>
+                  <span class="track-spec-text track-spec-text--vault">Vault</span>
                 {/if}
               </div>
               <span class="track-row__dur">{formatDuration(t.duration)}</span>
@@ -488,24 +468,13 @@
                   <Icon name="album" size={40} />
                 </div>
               {/if}
-              <span
-                class="album-card__scope"
-                class:album-card__scope--personal={alb.scope === 'personal'}
-              >
-                {alb.scope === 'personal' ? 'VAULT' : alb.scope === 'mixed' ? 'HYBRID' : 'GLOBAL'}
-              </span>
-              <button
-                type="button"
-                class="album-card__play"
-                aria-label={`Putar album ${alb.album}`}
-                onclick={(e) => void playAlbumQuick(e, alb)}
-              >
-                <Icon name="play" size={18} />
-              </button>
             </div>
             <div class="album-card__title">{alb.album}</div>
-            <div class="album-card__sub">
-              {alb.artist}{alb.year ? ` · ${alb.year}` : ''} · {alb.track_count} lagu
+            <div
+              class="album-card__sub"
+              class:album-card__sub--vault={alb.scope === 'personal'}
+            >
+              {alb.artist} · {alb.scope === 'personal' ? 'Vault' : alb.year ? alb.year : `${alb.track_count} lagu`}
             </div>
           </div>
         {/each}
@@ -555,13 +524,13 @@
               </div>
             </button>
 
-            <div class="track-row__spec-col" style="display:flex;gap:6px;align-items:center;">
-              <span class="spec-pill">{formatAudioBadge(t)}</span>
+            <div class="track-row__spec-col" style="display:flex;gap:8px;align-items:center;">
+              <span class="track-spec-text">{formatAudioBadge(t)}</span>
               {#if t.scope === 'personal'}
-                <span class="spec-pill spec-pill--vault">Vault</span>
+                <span class="track-spec-text track-spec-text--vault">Vault</span>
               {/if}
               {#if cached}
-                <span class="spec-pill spec-pill--offline">Offline</span>
+                <span class="track-spec-text track-spec-text--offline">Offline</span>
               {/if}
             </div>
 

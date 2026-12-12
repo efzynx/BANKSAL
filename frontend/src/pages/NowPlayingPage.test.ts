@@ -5,6 +5,7 @@ import NowPlayingPage from './NowPlayingPage.svelte';
 import App from '../App.svelte';
 import { session } from '../lib/session.svelte';
 import { player, resetPlayer } from '../lib/player.svelte';
+import { setDepthAura } from '../lib/theme.svelte';
 import { navigate } from '../lib/router.svelte';
 import type { ApiPlayerTrack } from '../lib/api';
 
@@ -34,7 +35,8 @@ describe('NowPlayingPage & App mini-player visibility', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
-    window.localStorage.removeItem('banksal_now_art_view');
+    window.localStorage.clear();
+    setDepthAura(true);
     resetPlayer();
     session.authenticated = true;
     session.loading = false;
@@ -74,20 +76,32 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
 
-    // Telemetri sinyal hi-res & aria-valuetext slider aktif.
-    expect(screen.getByText('FLAC')).toBeInTheDocument();
-    expect(screen.getByText('24-bit / 96 kHz')).toBeInTheDocument();
+    // Spesifikasi audio sebaris bersih & aria-valuetext slider aktif.
+    expect(screen.getByText(/Eternal Sunshine · FLAC · 24-bit \/ 96 kHz/i)).toBeInTheDocument();
     expect(screen.getByRole('slider', { name: 'Posisi lagu' })).toHaveAttribute('aria-valuetext');
     expect(screen.getByRole('slider', { name: 'Volume' })).toHaveAttribute('aria-valuetext');
 
-    // Switch tampilan Piringan <-> Sampul bekerja tanpa duplikasi tombol.
-    const discBtn = screen.getByRole('button', { name: 'Piringan' });
-    const sleeveBtn = screen.getByRole('button', { name: 'Sampul' });
-    expect(discBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(sleeveBtn).toHaveAttribute('aria-pressed', 'false');
-    await user.click(sleeveBtn);
-    expect(sleeveBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(discBtn).toHaveAttribute('aria-pressed', 'false');
+    // Tab inline desktop ANTREAN | LIRIK bekerja.
+    const tabQueue = screen.getByRole('tab', { name: /ANTREAN/i });
+    const tabLyrics = screen.getByRole('tab', { name: /LIRIK/i });
+    expect(tabQueue).toHaveAttribute('aria-selected', 'true');
+    expect(tabLyrics).toHaveAttribute('aria-selected', 'false');
+    await user.click(tabLyrics);
+    expect(tabLyrics).toHaveAttribute('aria-selected', 'true');
+    expect(tabQueue).toHaveAttribute('aria-selected', 'false');
+
+    // Pilihan Piringan/Sampul tidak lagi ada di menu ⋮ (otomatis Piringan desktop / Sampul mobile),
+    // digantikan pengaturan Latar kedalaman.
+    expect(screen.queryByRole('button', { name: 'Piringan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sampul' })).not.toBeInTheDocument();
+    const auraBtn = screen.getByRole('button', { name: /Latar kedalaman/i });
+    expect(auraBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(document.querySelector('.now-aura')).toBeInTheDocument();
+    await user.click(auraBtn);
+    expect(auraBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(document.querySelector('.now-aura')).not.toBeInTheDocument();
+    await user.click(auraBtn);
+    expect(auraBtn).toHaveAttribute('aria-pressed', 'true');
 
     // Klik Lirik -> buka/tutup drawer lirik.
     const lyricsBtn = screen.getByRole('button', { name: 'Tampilkan lirik' });

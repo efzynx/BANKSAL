@@ -366,9 +366,9 @@
   <div class="page-head">
     <div class="page-head__text">
       <h1 class="t-display-lg">Penyimpanan</h1>
-      <p class="t-body-lg muted">
-        Unggah audio langsung ke R2 beserta indeks katalog &amp; sampul otomatis, atau kelola berkas yang sudah ada.
-      </p>
+      {#if data?.available}
+        <p class="t-label-sm muted" style="font-family:var(--font-mono);">{data.bucket}</p>
+      {/if}
     </div>
     {#if data?.available}
       <div class="row gap-8" style="align-items:center;flex-wrap:wrap">
@@ -381,7 +381,6 @@
           <Icon name="folder_open" size={15} />
           <span>{loadingOrganize ? 'Memeriksa...' : 'Auto-sync folder'}</span>
         </button>
-        <span class="pill">{data.bucket}</span>
       </div>
     {/if}
   </div>
@@ -420,10 +419,10 @@
         </span>
         <div class="upload-drop__text">
           <h2 class="t-title-md" id="upload-drop-title">
-            {dragOver ? 'Lepaskan berkas untuk langsung unggah & indeks' : 'Tarik & lepas file audio ke sini'}
+            {dragOver ? 'Lepaskan file untuk unggah' : 'Tarik & lepas file audio'}
           </h2>
           <p class="t-body-md muted">
-            Mendukung <strong>.flac</strong>, <strong>.m4a</strong>, dan <strong>.alac</strong> (hingga 512 MB/berkas, unggah bertahap otomatis). Tag judul, artis, album, ISRC, dan cover langsung masuk katalog.
+            Format <strong>.flac</strong>, <strong>.m4a</strong>, <strong>.alac</strong> (maks 512 MB). Tag &amp; cover otomatis terindeks.
           </p>
         </div>
         <button
@@ -443,10 +442,10 @@
             class="storage-check"
             bind:checked={autoOrganize}
           />
-          <span class="t-body-md">Susun folder otomatis <strong>Artis / Album</strong> dari tag audio</span>
+          <span class="t-body-md">Susun folder <strong>Artis / Album</strong> otomatis</span>
         </label>
         <span class="t-label-sm muted">
-          Tujuan: {prefix || 'Akar bucket'}{autoOrganize ? ' / <Artis> / <Album>' : ''}
+          {prefix || 'Akar bucket'}{autoOrganize ? ' / <Artis> / <Album>' : ''}
         </span>
       </div>
     </section>
@@ -459,8 +458,7 @@
         <div class="card__text">
           <h2 class="t-title-lg" id="upload-progress-title">Antrean unggah &amp; indeks otomatis</h2>
           <p class="t-body-md muted">
-            {uploadProg.done} dari {uploadProg.total} berkas selesai · {uploadProg.ok} berhasil · {uploadProg.failed} gagal{#if uploadProg.canceled > 0} · {uploadProg.canceled} dibatalkan{/if}.
-            {#if uploadRunning}Tetap berjalan walau kamu pindah halaman.{/if}
+            {uploadProg.done} dari {uploadProg.total} berkas ({uploadProg.ok} ok, {uploadProg.failed} gagal{#if uploadProg.canceled > 0}, {uploadProg.canceled} batal{/if})
           </p>
         </div>
         <div class="job-panel__stats">
@@ -558,8 +556,7 @@
             {isOrganizeJob ? 'Progres auto-sync folder' : 'Progres indeks katalog'}
           </h2>
           <p class="t-body-md muted">
-            {activeJob.done} dari {activeJob.total} berkas {isOrganizeJob ? 'dipindahkan' : 'diproses'} · {activeJob.ok} berhasil · {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0} · {activeJob.canceled} dibatalkan{/if}.
-            {#if jobRunning}Tetap berjalan walau kamu pindah halaman.{/if}
+            {activeJob.done} dari {activeJob.total} berkas {isOrganizeJob ? 'dipindahkan' : 'diproses'} ({activeJob.ok} ok, {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0}, {activeJob.canceled} batal{/if})
           </p>
         </div>
         <div class="job-panel__stats">

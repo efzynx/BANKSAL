@@ -17,7 +17,7 @@
   } from '../lib/api';
   import { formatAudioBadge, formatBytes, formatDuration, pct } from '../lib/format';
   import { playTrack } from '../lib/player.svelte';
-  import { themeState, setThemePreference, type ThemePreference } from '../lib/theme.svelte';
+  import { themeState, setThemePreference, setDepthAura, type ThemePreference } from '../lib/theme.svelte';
   import { loadSession } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
@@ -342,14 +342,11 @@
 <AppShell nav="saya" active="vault">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-md">Vault Pribadi & Klien</h1>
-      <p class="t-body-md muted">
-        Kelola koleksi FLAC pribadimu, hubungkan bucket BYO Cloudflare R2, dan buat kredensial OpenSubsonic.
-      </p>
+      <h1 class="t-display-md">Vault</h1>
     </div>
     <button type="button" class="btn btn--secondary" onclick={() => navigate('/saya/key')}>
       <Icon name="vpn_key" size={15} />
-      <span>Addon Key Legacy</span>
+      <span>Addon Key</span>
     </button>
   </div>
 
@@ -380,7 +377,7 @@
         onclick={() => (tab = 'clients')}
       >
         <Icon name="radio" size={15} />
-        <span>OpenSubsonic & Tema</span>
+        <span>OpenSubsonic</span>
       </button>
     </div>
   </div>
@@ -392,26 +389,29 @@
   {#if loading}
     <div class="loading-shell">Memuat informasi Vault...</div>
   {:else if tab === 'vault'}
-    <section class="card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-        <div>
-          <span class="t-label-sm muted">Kuota Vault Server</span>
-          <div style="display:flex;align-items:baseline;gap:10px;margin-top:4px;">
-            <strong class="t-headline-md">{formatBytes(quota?.used_bytes ?? 0)}</strong>
-            <span class="t-body-md muted">dari {formatBytes(quota?.quota_bytes ?? 0)}</span>
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          <Badge label={`Tier ${(quota?.tier ?? 'free').toUpperCase()}`} tone={quota?.tier === 'free' ? 'neutral' : 'success'} />
-          <Badge label={byoActive ? 'BYO R2 Aktif' : 'BYO R2 Terkunci'} tone={byoActive ? 'success' : 'neutral'} />
-        </div>
+    <section class="card stack gap-16">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <h2 class="t-title-md">
+          Kuota penyimpanan · Tier {(quota?.tier ?? 'free').toUpperCase()}
+        </h2>
+        <span class="track-spec-text track-spec-text--vault">
+          {formatBytes(quota?.used_bytes ?? 0)} / {formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
+        </span>
       </div>
-      <div class="quota-meter" aria-label={`Pemakaian kuota ${usedPct}%`}>
-        <div class="quota-meter__bar" style={`width:${usedPct}%`}></div>
-      </div>
-    </section>
 
-    <section class="card">
+      <div class="stack gap-6">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <span class="t-label-sm muted">{vaultTracks.length} file tersimpan</span>
+          <span class="t-label-sm muted" style="font-family:var(--font-mono);">{usedPct}%</span>
+        </div>
+        <progress
+          class="quota-progress"
+          value={usedPct}
+          max={100}
+          aria-label={`Pemakaian kuota ${usedPct}%`}
+        ></progress>
+      </div>
+
       <label
         class="vault-dropzone"
         class:vault-dropzone--drag={dragOver}
@@ -427,16 +427,16 @@
           disabled={uploading}
           onchange={onFilePick}
         />
-        <span class="tactile-round">
-          <Icon name="upload" size={20} />
+        <span style="color:var(--vault);">
+          <Icon name="upload" size={22} />
         </span>
         <strong class="t-title-md">
           {uploading && uploadProgress
             ? `Mengunggah ${uploadProgress.file} (${uploadProgress.percent}%)`
-            : 'Tarik & lepas file FLAC di sini, atau klik untuk memilih'}
+            : 'Tarik file FLAC, ALAC, atau .lrc ke sini'}
         </strong>
         <p class="t-label-sm muted">
-          Diunggah bertahap (16 MiB/chunk), diorganisasi otomatis per Artis/Album, dan terisolasi penuh untuk akunmu saja.
+          Upload 16 MiB chunk · privat per akun
         </p>
       </label>
     </section>
@@ -444,12 +444,11 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Track Vault Pribadi ({vaultTracks.length})</h2>
-          <p class="t-body-md muted">Hanya terlihat dan bisa diputar oleh akunmu.</p>
+          <h2 class="t-title-lg">Daftar file ({vaultTracks.length})</h2>
         </div>
       </div>
       {#if vaultTracks.length === 0}
-        <p class="muted">Belum ada file pribadi. Unggah lagu lossless pertamamu di atas.</p>
+        <p class="muted">Belum ada file pribadi.</p>
       {:else}
         <div class="track-list">
           {#each vaultTracks as t (t.id)}
@@ -460,7 +459,7 @@
                   {t.artist}{t.album ? ` · ${t.album}` : ''} · {formatBytes(t.size_bytes)}
                 </div>
               </button>
-              <span class="spec-pill spec-pill--vault track-row__spec-col">
+              <span class="track-spec-text track-spec-text--vault track-row__spec-col">
                 {t.storage_id ? 'BYO R2' : formatAudioBadge(t)}
               </span>
               <span class="track-row__dur">{formatDuration(t.duration)}</span>
@@ -710,6 +709,31 @@
               <Icon name="light_mode" size={14} />
               <span>Retro Sage</span>
             </button>
+          </div>
+
+          <div class="vault-pref-row">
+            <div>
+              <p class="t-title-md">Latar kedalaman pemutar</p>
+              <p class="t-label-sm muted">Pendaran warna sampul lembut di belakang Main Player.</p>
+            </div>
+            <div class="tactile-segment" role="group" aria-label="Latar kedalaman pemutar">
+              <button
+                type="button"
+                class="tactile-segment__btn"
+                aria-pressed={themeState.depthAura}
+                onclick={() => setDepthAura(true)}
+              >
+                <span>Aktif</span>
+              </button>
+              <button
+                type="button"
+                class="tactile-segment__btn"
+                aria-pressed={!themeState.depthAura}
+                onclick={() => setDepthAura(false)}
+              >
+                <span>Nonaktif</span>
+              </button>
+            </div>
           </div>
         </section>
 

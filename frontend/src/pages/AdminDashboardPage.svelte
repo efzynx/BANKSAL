@@ -38,14 +38,7 @@
 <AppShell nav="admin" active="ringkasan">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">
-        <span class="only-desktop">Ringkasan Admin &amp; Penggunaan</span>
-        <span class="only-mobile">Admin Panel</span>
-      </h1>
-      <p class="t-body-lg muted">
-        <span class="only-desktop">Pantau key aktif, pemakaian per alamat IP, dan budget server hari ini.</span>
-        <span class="only-mobile">Key, pemakaian IP &amp; budget.</span>
-      </p>
+      <h1 class="t-display-lg">Ringkasan</h1>
     </div>
     <a
       class="btn btn--primary only-desktop"
@@ -125,16 +118,12 @@
       <section class="card col-7" aria-labelledby="chart-title">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="chart-title">Tren Track Harian</h2>
-            <p class="t-body-md muted">Track yang diputar seluruh addon dalam 7 hari terakhir.</p>
+            <h2 class="t-title-lg" id="chart-title">Pemutaran 7 hari</h2>
           </div>
           {#if stats.has_traffic}
-            <span class="pill">
-              <span class="only-desktop">Puncak: {rp(stats.peak)} track</span>
-              <span class="only-mobile">7 Hari</span>
+            <span class="t-label-sm muted" style="font-family:var(--font-mono);">
+              Puncak {rp(stats.peak)}
             </span>
-          {:else}
-            <span class="pill only-mobile">7 Hari</span>
           {/if}
         </div>
 
@@ -170,16 +159,12 @@
       <section class="card col-5" aria-labelledby="topip-title">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="topip-title">
-              <span class="only-desktop">IP Paling Aktif Hari Ini</span>
-              <span class="only-mobile">IP Paling Aktif</span>
-            </h2>
-            <p class="t-body-md muted only-desktop">
-              Batas {rp(stats.limits.tracks_per_ip)} track per alamat per hari.
+            <h2 class="t-title-lg" id="topip-title">Klien aktif</h2>
+            <p class="t-label-sm muted only-desktop">
+              Batas {rp(stats.limits.tracks_per_ip)} track / IP / hari
             </p>
           </div>
           <span class="accent-ink only-desktop"><Icon name="monitoring" size={18} /></span>
-          <span class="pill only-mobile">cap {rp(stats.limits.tracks_per_ip)}/hari</span>
         </div>
 
         {#if stats.top_ips.length > 0}
@@ -222,11 +207,8 @@
         <div class="card__head">
           <div class="card__text">
             <h2 class="t-title-lg" id="events-title">Aktivitas terakhir</h2>
-            <p class="t-body-md muted">
-              50 event terakhir: key, akun, dan impor pustaka. Disimpan 90 hari.
-            </p>
           </div>
-          <span class="pill">{events.length} event</span>
+          <span class="t-label-sm muted" style="font-family:var(--font-mono);">{events.length} event</span>
         </div>
 
         {#if events.length > 0}

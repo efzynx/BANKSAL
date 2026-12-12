@@ -120,10 +120,7 @@
 <AppShell nav="player" active="koleksi">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-md">Koleksi Pribadi</h1>
-      <p class="t-body-md muted">
-        Playlist, lagu favorit, dan riwayat putar lintas Web Player & OpenSubsonic.
-      </p>
+      <h1 class="t-display-md">Koleksi</h1>
     </div>
   </div>
 
@@ -235,7 +232,7 @@
                   <div class="track-row__title">{t.title}</div>
                   <div class="track-row__sub">{t.artist}</div>
                 </button>
-                <span class="spec-pill track-row__spec-col">{formatAudioBadge(t)}</span>
+                <span class="track-spec-text track-row__spec-col">{formatAudioBadge(t)}</span>
                 <span class="track-row__dur">{formatDuration(t.duration)}</span>
                 <button
                   type="button"
@@ -255,8 +252,7 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Daftar Playlist</h2>
-              <p class="t-body-md muted">Otomatis sinkron dengan klien OpenSubsonic.</p>
+              <h2 class="t-title-lg">Playlist</h2>
             </div>
           </div>
           {#if playlists.length === 0}
@@ -359,7 +355,7 @@
                 <div class="track-row__title">{t.title}</div>
                 <div class="track-row__sub">{t.artist}{t.album ? ` · ${t.album}` : ''}</div>
               </button>
-              <span class="spec-pill track-row__spec-col">{formatAudioBadge(t)}</span>
+              <span class="track-spec-text track-row__spec-col">{formatAudioBadge(t)}</span>
               <span class="track-row__dur">{formatDuration(t.duration)}</span>
               <button
                 type="button"
@@ -382,7 +378,6 @@
       <div class="card__head">
         <div class="card__text">
           <h2 class="t-title-lg">Riwayat Putar</h2>
-          <p class="t-body-md muted">Tercatat otomatis dari Web Player dan OpenSubsonic scrobble.</p>
         </div>
       </div>
       {#if history.length === 0}
@@ -410,7 +405,7 @@
                 <div class="track-row__title">{item.track.title}</div>
                 <div class="track-row__sub">{item.track.artist}</div>
               </button>
-              <span class="spec-pill track-row__spec-col">{item.source_client}</span>
+              <span class="track-spec-text track-row__spec-col">{item.source_client}</span>
               <span class="track-row__dur">{formatDuration(item.track.duration)}</span>
               <button
                 type="button"

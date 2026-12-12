@@ -136,12 +136,6 @@
   <div class="page-head">
     <div class="page-head__text">
       <h1 class="t-display-lg">Pengaturan</h1>
-      <p class="t-body-lg muted">
-        <span class="only-desktop">
-          Batas yang berlaku untuk semua key. Perubahan dipakai request berikutnya, bukan mengubah key yang sudah terbit.
-        </span>
-        <span class="only-mobile">Batas untuk semua key. Berlaku untuk request berikutnya.</span>
-      </p>
     </div>
     <button
       type="submit"
@@ -165,13 +159,6 @@
   {#if dirty}
     <Alert kind="info" text="Ada perubahan yang belum disimpan." />
   {/if}
-
-  <div class="only-desktop">
-    <Alert
-      kind="info"
-      text="Key yang sudah terbit tetap memakai durasi saat diterbitkan. Perubahan berlaku untuk request berikutnya."
-    />
-  </div>
 
   {#if loading}
     <div class="loading-shell">Memuat pengaturan...</div>

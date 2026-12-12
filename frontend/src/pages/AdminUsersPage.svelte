@@ -176,7 +176,6 @@
   <div class="page-head">
     <div class="page-head__text">
       <h1 class="t-display-lg">Pengguna</h1>
-      <p class="t-body-lg muted">Satu akun = satu orang. Setiap akun hanya melihat key miliknya sendiri.</p>
     </div>
     <a class="btn btn--primary" href="#buat-user">
       <Icon name="add" size={15} />
@@ -227,10 +226,7 @@
     <section class="card card--flush" aria-labelledby="daftar-user-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="daftar-user-title">Semua akun</h2>
-          <p class="t-body-md muted">
-            Terakhir login dicatat saat akun dipakai masuk. Kolom key = aktif / total.
-          </p>
+          <h2 class="t-title-lg" id="daftar-user-title">Akun &amp; kuota Vault</h2>
         </div>
       </div>
 
@@ -310,10 +306,7 @@
         <div class="card__title-group">
           <span class="icon-tile"><Icon name="tune" size={18} /></span>
           <div class="card__text">
-            <h2 class="t-title-lg" id="kuota-user-title">Atur Tier, Kuota Vault & Unlock BYO R2</h2>
-            <p class="t-body-md muted">
-              Sesuaikan batas penyimpanan Vault Pribadi (GB) dan aktifkan akses Bring Your Own Cloudflare R2 per pengguna.
-            </p>
+            <h2 class="t-title-lg" id="kuota-user-title">Tier, Kuota &amp; BYO R2</h2>
           </div>
         </div>
       </div>

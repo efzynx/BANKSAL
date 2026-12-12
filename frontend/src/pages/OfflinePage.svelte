@@ -35,10 +35,7 @@
 <AppShell nav="player" active="offline">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-md">Pustaka Offline PWA</h1>
-      <p class="t-body-md muted">
-        Track lossless yang disimpan di Cache API perangkat ini tetap bisa diputar lancar tanpa koneksi internet.
-      </p>
+      <h1 class="t-display-md">Offline</h1>
     </div>
     {#if records.length > 0}
       <div class="form-actions">
@@ -127,7 +124,7 @@
                 {rec.track.artist} · {formatBytes(rec.sizeBytes)}
               </div>
             </button>
-            <span class="spec-pill spec-pill--offline track-row__spec-col">{formatAudioBadge(rec.track)}</span>
+            <span class="track-spec-text track-spec-text--offline track-row__spec-col">{formatAudioBadge(rec.track)}</span>
             <span class="track-row__dur">{formatDuration(rec.track.duration)}</span>
             <button
               type="button"

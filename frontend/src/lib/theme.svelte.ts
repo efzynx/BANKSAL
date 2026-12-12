@@ -8,10 +8,12 @@
 export type ThemePreference = 'system' | 'dark' | 'light';
 
 const STORAGE_KEY = 'color-scheme';
+const DEPTH_AURA_KEY = 'banksal_depth_aura';
 
 export interface ThemeState {
   preference: ThemePreference;
   resolved: 'dark' | 'light';
+  depthAura: boolean;
 }
 
 function getSystemScheme(): 'dark' | 'light' {
@@ -32,6 +34,15 @@ function readStoredPreference(): ThemePreference {
   return 'system';
 }
 
+function readStoredDepthAura(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(DEPTH_AURA_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
 function resolveScheme(pref: ThemePreference): 'dark' | 'light' {
   return pref === 'system' ? getSystemScheme() : pref;
 }
@@ -39,6 +50,7 @@ function resolveScheme(pref: ThemePreference): 'dark' | 'light' {
 export const themeState: ThemeState = $state({
   preference: 'system',
   resolved: 'dark',
+  depthAura: true,
 });
 
 function syncDocumentMeta(pref: ThemePreference) {
@@ -65,6 +77,7 @@ let initialized = false;
 
 export function initTheme() {
   const pref = readStoredPreference();
+  themeState.depthAura = readStoredDepthAura();
   syncDocumentMeta(pref);
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
@@ -73,6 +86,8 @@ export function initTheme() {
   window.addEventListener('storage', (ev) => {
     if (ev.key === STORAGE_KEY) {
       syncDocumentMeta(readStoredPreference());
+    } else if (ev.key === DEPTH_AURA_KEY) {
+      themeState.depthAura = readStoredDepthAura();
     }
   });
 
@@ -114,4 +129,22 @@ export function toggleTheme() {
   } else {
     setThemePreference(target);
   }
+}
+
+export function setDepthAura(enabled: boolean) {
+  themeState.depthAura = enabled;
+  if (typeof window === 'undefined') return;
+  try {
+    if (enabled) {
+      window.localStorage.removeItem(DEPTH_AURA_KEY);
+    } else {
+      window.localStorage.setItem(DEPTH_AURA_KEY, '0');
+    }
+  } catch {
+    // Abaikan bila localStorage dibatasi browser.
+  }
+}
+
+export function toggleDepthAura() {
+  setDepthAura(!themeState.depthAura);
 }
