@@ -208,125 +208,149 @@
       void playTrack(t, list);
     }
   }
+
+  let albumAllOffline = $derived(
+    albumTracks.length > 0 && albumTracks.every((t) => isTrackOffline(t.id)),
+  );
 </script>
 
 <AppShell nav="player" active="player">
-  <div class="page-head">
-    <div class="page-head__text">
-      <h1 class="t-display-md">Pustaka Lossless</h1>
-      <p class="t-body-md muted">
-        Putar koleksi FLAC bit-perfect dari Katalog Global maupun Vault Pribadi & BYO R2 milikmu.
-      </p>
-    </div>
-    {#if tracks.length > 0 && !selectedAlbum}
-      <button
-        type="button"
-        class="btn btn--primary"
-        onclick={() => void playTrack(tracks[0], tracks)}
-      >
-        <Icon name="play" size={16} />
-        <span>Putar Semua ({rp(totalTracks)})</span>
-      </button>
-    {/if}
-  </div>
-
-  <div class="scope-strip">
-    <div class="tactile-segment" role="group" aria-label="Filter sumber pustaka">
-      <button
-        type="button"
-        class="tactile-segment__btn"
-        aria-pressed={scope === 'all'}
-        onclick={() => (scope = 'all')}
-      >
-        <Icon name="library_music" size={15} />
-        <span>Semua</span>
-      </button>
-      <button
-        type="button"
-        class="tactile-segment__btn"
-        aria-pressed={scope === 'global'}
-        onclick={() => (scope = 'global')}
-      >
-        <Icon name="public" size={15} />
-        <span>Global</span>
-      </button>
-      <button
-        type="button"
-        class="tactile-segment__btn tactile-segment__btn--vault"
-        aria-pressed={scope === 'personal'}
-        onclick={() => (scope = 'personal')}
-      >
-        <Icon name="lock" size={15} />
-        <span>Vault Pribadi</span>
-      </button>
-    </div>
-
-    <div class="search-pill">
-      <span class="search-pill__icon"><Icon name="search" size={16} /></span>
-      <input
-        type="search"
-        class="search-pill__input"
-        placeholder="Cari judul, artis, atau album..."
-        aria-label="Cari pustaka audio"
-        value={query}
-        oninput={onSearchInput}
-      />
-      {#if query}
+  {#if !selectedAlbum}
+    <div class="page-head">
+      <div class="page-head__text">
+        <h1 class="t-display-md">Pustaka Lossless</h1>
+        <p class="t-body-md muted">
+          Putar koleksi FLAC bit-perfect dari Katalog Global maupun Vault Pribadi & BYO R2 milikmu.
+        </p>
+      </div>
+      {#if tracks.length > 0}
         <button
           type="button"
-          class="search-pill__clear"
-          aria-label="Hapus pencarian"
-          onclick={clearSearch}
+          class="btn btn--primary"
+          onclick={() => void playTrack(tracks[0], tracks)}
         >
-          <Icon name="close" size={14} />
+          <Icon name="play" size={16} />
+          <span>Putar Semua ({rp(totalTracks)})</span>
         </button>
       {/if}
     </div>
-  </div>
+
+    <div class="scope-strip">
+      <div class="tactile-segment" role="group" aria-label="Filter sumber pustaka">
+        <button
+          type="button"
+          class="tactile-segment__btn"
+          aria-pressed={scope === 'all'}
+          onclick={() => (scope = 'all')}
+        >
+          <Icon name="library_music" size={15} />
+          <span>Semua</span>
+        </button>
+        <button
+          type="button"
+          class="tactile-segment__btn"
+          aria-pressed={scope === 'global'}
+          onclick={() => (scope = 'global')}
+        >
+          <Icon name="public" size={15} />
+          <span>Global</span>
+        </button>
+        <button
+          type="button"
+          class="tactile-segment__btn tactile-segment__btn--vault"
+          aria-pressed={scope === 'personal'}
+          onclick={() => (scope = 'personal')}
+        >
+          <Icon name="lock" size={15} />
+          <span>Vault Pribadi</span>
+        </button>
+      </div>
+
+      <div class="search-pill">
+        <span class="search-pill__icon"><Icon name="search" size={16} /></span>
+        <input
+          type="search"
+          class="search-pill__input"
+          placeholder="Cari judul, artis, atau album..."
+          aria-label="Cari pustaka audio"
+          value={query}
+          oninput={onSearchInput}
+        />
+        {#if query}
+          <button
+            type="button"
+            class="search-pill__clear"
+            aria-label="Hapus pencarian"
+            onclick={clearSearch}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />
   {/if}
 
   {#if selectedAlbum}
-    <section class="card">
-      <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:18px;">
+    <section class="card album-detail-card">
+      <div class="album-hero__topbar">
         <button
           type="button"
-          class="btn btn--secondary"
+          class="now-topbar__btn"
+          aria-label="Kembali ke Album"
           onclick={() => (selectedAlbum = null)}
         >
-          Kembali ke Album
+          <Icon name="chevron_left" size={20} />
         </button>
-        <div style="flex:1;min-width:180px;">
-          <h2 class="t-headline-md">{selectedAlbum.album}</h2>
-          <p class="t-body-md muted">
-            {selectedAlbum.artist}
-            {#if selectedAlbum.year} · {selectedAlbum.year}{/if}
-            · {selectedAlbum.track_count} track
-          </p>
+        <span class="album-hero__eyebrow">
+          {selectedAlbum.artist} · {selectedAlbum.album}
+        </span>
+        <span class="spec-pill">
+          {selectedAlbum.year ? `${selectedAlbum.year} · ` : ''}{selectedAlbum.track_count} lagu
+        </span>
+      </div>
+
+      <div class="album-hero__showcase">
+        <button
+          type="button"
+          class="tactile-round album-hero__action"
+          aria-label="Putar album"
+          title="Putar Album"
+          disabled={albumTracks.length === 0}
+          onclick={() => albumTracks[0] && void playTrack(albumTracks[0], albumTracks)}
+        >
+          <Icon name="play" size={20} />
+        </button>
+
+        <div class="album-hero__cover">
+          {#if selectedAlbum.cover_url}
+            <img src={apiAssetUrl(selectedAlbum.cover_url)} alt={`Sampul ${selectedAlbum.album}`} />
+          {:else}
+            <div class="album-card__fallback">
+              <Icon name="album" size={44} />
+            </div>
+          {/if}
         </div>
-        {#if albumTracks.length > 0}
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button
-              type="button"
-              class="btn btn--primary"
-              onclick={() => void playTrack(albumTracks[0], albumTracks)}
-            >
-              <Icon name="play" size={16} />
-              <span>Putar Album</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn--secondary"
-              disabled={savingAlbumOffline}
-              onclick={() => void handleSaveAlbumOffline()}
-            >
-              <Icon name="offline_pin" size={16} />
-              <span>{savingAlbumOffline ? 'Menyimpan...' : 'Simpan Offline'}</span>
-            </button>
-          </div>
-        {/if}
+
+        <button
+          type="button"
+          class="tactile-round album-hero__action"
+          class:tactile-round--active={albumAllOffline}
+          aria-label="Simpan album offline"
+          title={savingAlbumOffline ? 'Menyimpan...' : albumAllOffline ? 'Tersimpan offline' : 'Simpan Offline'}
+          disabled={albumTracks.length === 0 || savingAlbumOffline}
+          onclick={() => void handleSaveAlbumOffline()}
+        >
+          <Icon name={albumAllOffline ? 'offline_pin' : 'download'} size={19} />
+        </button>
+      </div>
+
+      <div class="album-hero__meta">
+        <h2 class="t-headline-md">{selectedAlbum.album}</h2>
+        <p class="t-body-md muted">{selectedAlbum.artist}</p>
       </div>
 
       {#if albumLoading}
@@ -334,33 +358,30 @@
       {:else if albumTracks.length === 0}
         <p class="muted">Tidak ada track ditemukan di album ini.</p>
       {:else}
-        <div class="track-list">
-          {#each albumTracks as t (t.id)}
+        <div class="track-list album-detail-list">
+          {#each albumTracks as t, idx (t.id)}
             {@const isCurrent = player.current?.id === t.id}
             {@const cached = isTrackOffline(t.id)}
             {@const dlPct = offlineState.downloading[t.id]}
-            <div class="track-row" class:track-row--active={isCurrent}>
+            <div class="track-row track-row--numbered" class:track-row--active={isCurrent}>
               <button
                 type="button"
-                class="track-row__cover"
-                aria-label={`Putar ${t.title}`}
+                class="album-track-num"
+                aria-label={`Putar track ${t.track_no || idx + 1}: ${t.title}`}
                 onclick={() => handleRowPlay(t, albumTracks)}
               >
-                {#if t.cover_url}
-                  <img src={apiAssetUrl(t.cover_url)} alt="" />
+                {#if isCurrent && player.playing}
+                  <Icon name="pause" size={14} />
                 {:else}
-                  <Icon name="music_note" size={18} />
+                  <span>{t.track_no || idx + 1}</span>
                 {/if}
-                <span class="track-row__play-overlay">
-                  <Icon name={isCurrent && player.playing ? 'pause' : 'play'} size={18} />
-                </span>
               </button>
               <button
                 type="button"
                 class="track-row__meta"
                 onclick={() => handleRowPlay(t, albumTracks)}
               >
-                <div class="track-row__title">{t.track_no ? `${t.track_no}. ` : ''}{t.title}</div>
+                <div class="track-row__title">{t.title}</div>
                 <div class="track-row__sub">{t.artist}</div>
               </button>
               <div class="track-row__spec-col" style="display:flex;gap:6px;align-items:center;">

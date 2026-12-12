@@ -5,6 +5,7 @@ import NowPlayingPage from './NowPlayingPage.svelte';
 import App from '../App.svelte';
 import { session } from '../lib/session.svelte';
 import { player, resetPlayer } from '../lib/player.svelte';
+import { navigate } from '../lib/router.svelte';
 import type { ApiPlayerTrack } from '../lib/api';
 
 const sampleTrack: ApiPlayerTrack = {
@@ -138,7 +139,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
       return Promise.resolve(new Response('{}', { status: 200 }));
     });
 
-    window.history.pushState({}, '', '/now');
+    navigate('/now');
     player.current = { ...sampleTrack };
     player.queue = [{ ...sampleTrack }];
     player.queueIndex = 0;
@@ -147,5 +148,70 @@ describe('NowPlayingPage & App mini-player visibility', () => {
 
     expect(await screen.findByRole('region', { name: 'Deck Now Playing' })).toBeInTheDocument();
     expect(screen.queryByRole('complementary', { name: 'Pemutar aktif' })).not.toBeInTheDocument();
+    // /now standalone tidak menampilkan sidebar/navbar utama.
+    expect(screen.queryByRole('complementary', { name: 'Navigasi utama' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Navigasi bawah' })).not.toBeInTheDocument();
+  });
+
+  it('menghapus menu Player dari sidebar/dock dan membuka Main Player sebagai overlay dari mini player', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/session')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              csrf: 'csrf-test',
+              user: session.user,
+              server: { version: '2.0.0', library_mode: 'hybrid', storage: 'r2' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/library/albums')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ albums: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/v1/library/tracks')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ tracks: [], total: 0, scope: 'all' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    navigate('/player');
+    player.current = { ...sampleTrack };
+    player.queue = [{ ...sampleTrack }];
+    player.queueIndex = 0;
+
+    const user = userEvent.setup();
+    render(App);
+
+    // Menu navigasi tidak lagi memiliki link /now.
+    expect(await screen.findByRole('complementary', { name: 'Navigasi utama' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Now Playing Deck' })).not.toBeInTheDocument();
+    const dockLinks = Array.from(
+      screen.getByRole('navigation', { name: 'Navigasi bawah' }).querySelectorAll('a'),
+    ).map((a) => a.getAttribute('href'));
+    expect(dockLinks).not.toContain('/now');
+
+    // Klik mini player -> membuka Main Player overlay (<dialog> layar penuh).
+    expect(player.nowOpen).toBe(false);
+    await user.click(screen.getByRole('button', { name: /Buka pemutar utama: Eternal Sunshine/i }));
+    expect(player.nowOpen).toBe(true);
+
+    const closeBtn = await screen.findByRole('button', { name: 'Tutup pemutar' });
+    expect(closeBtn).toBeInTheDocument();
+    await user.click(closeBtn);
+    expect(player.nowOpen).toBe(false);
   });
 });

@@ -94,16 +94,6 @@
       </a>
       <a
         class="rail-btn"
-        href="/now"
-        title="Now Playing Deck"
-        aria-label="Now Playing Deck"
-        aria-current={active === 'now' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/now')}
-      >
-        <Icon name="album" size={20} />
-      </a>
-      <a
-        class="rail-btn"
         href="/koleksi"
         title="Playlist, Favorit & Riwayat"
         aria-label="Playlist, Favorit & Riwayat"
@@ -285,15 +275,6 @@
   </a>
   <a
     class="keycap-btn"
-    href="/now"
-    aria-current={active === 'now' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/now')}
-  >
-    <Icon name="album" size={18} />
-    <span>Player</span>
-  </a>
-  <a
-    class="keycap-btn"
     href="/koleksi"
     aria-current={active === 'koleksi' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/koleksi')}
@@ -310,6 +291,15 @@
     <Icon name="cloud" size={18} />
     <span>Vault</span>
   </a>
+  <a
+    class="keycap-btn"
+    href="/offline"
+    aria-current={active === 'offline' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/offline')}
+  >
+    <Icon name="offline_pin" size={18} />
+    <span>Offline</span>
+  </a>
   {#if owner}
     <a
       class="keycap-btn"
@@ -319,16 +309,6 @@
     >
       <Icon name="admin_panel_settings" size={18} />
       <span>Admin</span>
-    </a>
-  {:else}
-    <a
-      class="keycap-btn"
-      href="/offline"
-      aria-current={active === 'offline' ? 'page' : undefined}
-      onclick={(e) => linkClick(e, '/offline')}
-    >
-      <Icon name="offline_pin" size={18} />
-      <span>Offline</span>
     </a>
   {/if}
 </nav>

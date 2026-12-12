@@ -4,6 +4,7 @@
   import Alert from './components/Alert.svelte';
   import AppShell from './components/AppShell.svelte';
   import PlayerBar from './components/PlayerBar.svelte';
+  import NowPlayingOverlay from './components/NowPlayingOverlay.svelte';
   import LyricsSheet from './components/LyricsSheet.svelte';
   import QueueDrawer from './components/QueueDrawer.svelte';
   import LoginPage from './pages/LoginPage.svelte';
@@ -149,6 +150,7 @@
   {#if path !== '/now'}
     <PlayerBar />
   {/if}
+  <NowPlayingOverlay />
   <LyricsSheet />
   <QueueDrawer />
 {/if}

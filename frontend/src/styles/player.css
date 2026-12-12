@@ -523,8 +523,162 @@
 .tactile-icon-btn--active {
   color: var(--accent);
 }
+/* ---- Mobile Album Detail Hero & Numbered Tracklist ----------------------- */
+.album-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.album-hero__topbar {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.album-hero__eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--soft);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.album-hero__showcase {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 5vw, 38px);
+  padding-block: 8px 4px;
+}
+
+.album-hero__cover {
+  inline-size: clamp(142px, 38vw, 188px);
+  aspect-ratio: 1 / 1;
+  border-radius: 24px;
+  padding: 8px;
+  background: var(--lowest);
+  box-shadow: var(--tactile-recess);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.album-hero__cover img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 16px;
+  object-fit: cover;
+}
+
+.album-hero__action {
+  inline-size: 48px;
+  block-size: 48px;
+  flex-shrink: 0;
+}
+
+.album-hero__meta {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block-end: 4px;
+}
+
+.track-row--numbered {
+  grid-template-columns: 32px minmax(0, 1fr) auto auto auto;
+}
+.track-row--numbered.track-row--active {
+  background: var(--base);
+  box-shadow: var(--tactile-extrude);
+  border-color: var(--border);
+}
+
+.album-track-num {
+  inline-size: 28px;
+  block-size: 28px;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.track-row--active .album-track-num {
+  color: var(--accent);
+}
+
 .tactile-icon-btn--vault {
   color: var(--vault);
+}
+
+/* ---- Main Player Overlay (<dialog>) & Overlay Header Bar ----------------- */
+dialog.now-overlay {
+  inline-size: 100%;
+  max-inline-size: none;
+  block-size: 100dvb;
+  max-block-size: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  overflow-y: auto;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.now-overlay {
+    transform: translateY(18px);
+  }
+}
+
+dialog.now-overlay[open]:where(:not([data-closing])) {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0);
+    @starting-style {
+      transform: translateY(18px);
+    }
+  }
+}
+
+dialog.now-overlay:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.now-overlay::backdrop {
+  background: var(--canvas);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.now-overlay {
+    transition-duration: 90ms;
+  }
+}
+
+.now-standalone {
+  min-block-size: 100dvb;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
 }
 
 /* ---- Tactile Now Playing Stage (Container-Responsive Hi-Fi Console) ------- */
@@ -533,15 +687,134 @@
   position: relative;
   isolation: isolate;
   inline-size: 100%;
-  min-block-size: clamp(460px, calc(100dvh - 148px), 840px);
+  min-block-size: 100dvb;
+  padding: max(12px, env(safe-area-inset-top, 12px))
+    max(16px, env(safe-area-inset-right, 16px))
+    max(20px, env(safe-area-inset-bottom, 20px))
+    max(16px, env(safe-area-inset-left, 16px));
+  display: grid;
+  grid-template-rows: auto 1fr;
+  justify-items: center;
+  align-items: center;
+  gap: 14px;
+}
+
+.now-topbar {
+  inline-size: 100%;
+  max-inline-size: min(1100px, 100%);
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 10px;
+}
+
+.now-topbar__btn {
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
-  padding-block: 8px 16px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  box-shadow: var(--tactile-extrude);
+  transition: transform 120ms var(--ease), box-shadow 140ms var(--ease), color 140ms var(--ease);
+}
+.now-topbar__btn:hover {
+  color: var(--accent);
+}
+.now-topbar__btn:active {
+  transform: scale(0.95);
+  box-shadow: var(--tactile-recess);
+}
+.now-topbar__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.now-topbar__context {
+  min-inline-size: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.now-topbar__album {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.now-topbar__badges {
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.now-topbar__menu-wrap {
+  position: relative;
+}
+
+.now-menu-popover {
+  position: fixed;
+  inset: max(60px, calc(env(safe-area-inset-top, 0px) + 56px))
+    max(16px, env(safe-area-inset-right, 16px))
+    auto auto;
+  margin: 0;
+  inline-size: min(272px, calc(100dvw - 32px));
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border-solid);
+  box-shadow: var(--shadow-card);
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 60;
+}
+.now-menu-popover:popover-open {
+  display: flex;
+}
+.now-menu-popover--fallback-open {
+  display: flex;
+}
+
+.now-menu-popover__specs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.now-menu-popover__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+  transition: background 140ms var(--ease);
+}
+.now-menu-popover__item:hover {
+  background: var(--high);
 }
 
 .now-aura {
   position: absolute;
-  inset: -48px -32px;
+  inset: 0;
   z-index: -1;
   pointer-events: none;
   overflow: clip;
@@ -581,15 +854,15 @@
 }
 
 .dap-chassis {
-  inline-size: min(460px, 100%);
+  inline-size: min(420px, 100%);
   border-radius: 30px;
-  padding: 24px 20px;
+  padding: 20px 18px 18px;
   background: var(--surface);
   box-shadow: var(--tactile-extrude);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .dap-bay,
@@ -603,24 +876,25 @@
 
 .dap-bay {
   align-items: center;
-  gap: 18px;
-}
-
-.dap-console-col {
-  gap: 18px;
-}
-
-.dap-display {
   gap: 14px;
 }
 
-.dap-deck {
-  gap: 18px;
+.dap-console-col {
+  gap: 16px;
 }
 
+.dap-display {
+  gap: 12px;
+}
+
+.dap-deck {
+  gap: 16px;
+}
+
+/* Mobile-first: header switcher & bay footer disembunyikan di compact DAP (muncul di desktop bento) */
 .dap-header {
   inline-size: 100%;
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
@@ -985,13 +1259,40 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Physical round transport buttons */
+/* Hardware Click-Wheel Dial di Mobile (< 760px container) -> Linear Row di Desktop */
 .dap-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  inline-size: 100%;
+  inline-size: min(214px, 58vw);
+  aspect-ratio: 1 / 1;
+  margin-inline: auto;
+  border-radius: 50%;
+  padding: 12px;
+  background: var(--base);
+  box-shadow: var(--tactile-extrude);
+  border: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-rows: 1fr 1fr 1fr;
+  grid-template-areas:
+    ".     shuffle ."
+    "prev  hub     next"
+    ".     play    .";
+  place-items: center;
+}
+
+.wheel-shuffle { grid-area: shuffle; }
+.wheel-prev { grid-area: prev; }
+.wheel-play { grid-area: play; }
+.wheel-next { grid-area: next; }
+
+.click-wheel__hub {
+  grid-area: hub;
+  display: block;
+  inline-size: 68px;
+  block-size: 68px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--tactile-recess);
+  border: 1px solid var(--border-soft);
 }
 
 .tactile-round {
@@ -1004,7 +1305,7 @@
   color: var(--ink);
   box-shadow: var(--tactile-extrude);
   border: 1px solid var(--border);
-  transition: transform 120ms var(--ease), box-shadow 140ms var(--ease), color 140ms var(--ease);
+  transition: transform 120ms var(--ease), box-shadow 140ms var(--ease), color 140ms var(--ease), background 140ms var(--ease);
 }
 .tactile-round:active {
   transform: scale(0.96);
@@ -1030,6 +1331,29 @@
 .tactile-round--play:active {
   filter: brightness(0.95);
   box-shadow: var(--tactile-recess);
+}
+
+/* Tombol di dalam Click-Wheel mobile menyatu ke bidang cakram tanpa gelembung terpisah */
+.dap-controls .tactile-round,
+.dap-controls .tactile-round--play {
+  inline-size: 46px;
+  block-size: 46px;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: var(--ink);
+}
+.dap-controls .tactile-round--sm {
+  color: var(--soft);
+}
+.dap-controls .tactile-round--active {
+  color: var(--accent);
+  background: var(--accent-15);
+}
+.dap-controls .tactile-round:active {
+  transform: scale(0.92);
+  background: var(--accent-15);
+  box-shadow: none;
 }
 
 .dap-utility-row {
@@ -1146,6 +1470,7 @@
     display: grid;
   }
   .dap-bay__foot {
+    display: none;
     justify-content: space-between;
   }
   .dap-vol-pct {
@@ -1153,11 +1478,91 @@
   }
 }
 
+/* Mobile-first squircle matte cover secara bawaan di kontainer sempit, kecuali user memilih Piringan */
+.dap-chassis[data-art-explicit="auto"] .dap-disc-well {
+  border-radius: 26px;
+  padding: 12px;
+}
+.dap-chassis[data-art-explicit="auto"] .dap-disc {
+  border-radius: 18px;
+  animation: none;
+}
+.dap-chassis[data-art-explicit="auto"] .dap-disc__grooves,
+.dap-chassis[data-art-explicit="auto"] .dap-disc__spindle,
+.dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .dap-header {
+    display: flex;
+  }
+  .dap-bay__foot {
+    display: flex;
+    justify-content: space-between;
+  }
+  .dap-chassis[data-art-explicit="auto"] .dap-disc-well {
+    border-radius: 50%;
+    padding: 16px;
+  }
+  .dap-chassis[data-art-explicit="auto"] .dap-disc {
+    border-radius: 50%;
+    animation: banksal-spin 22s linear infinite;
+  }
+  .dap-chassis[data-art-explicit="auto"] .dap-disc__grooves,
+  .dap-chassis[data-art-explicit="auto"] .dap-disc__spindle,
+  .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
+    display: block;
+  }
+  .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
+    display: flex;
+  }
+  .dap-controls {
+    inline-size: 100%;
+    aspect-ratio: auto;
+    border-radius: 0;
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+  }
+  .click-wheel__hub {
+    display: none;
+  }
+  .dap-controls .tactile-round {
+    inline-size: 48px;
+    block-size: 48px;
+    background: var(--base);
+    box-shadow: var(--tactile-extrude);
+    border: 1px solid var(--border);
+  }
+  .dap-controls .tactile-round--sm {
+    inline-size: 40px;
+    block-size: 40px;
+  }
+  .dap-controls .tactile-round--play {
+    inline-size: 68px;
+    block-size: 68px;
+    background: linear-gradient(145deg, var(--accent), var(--primary));
+    color: var(--on-primary);
+    box-shadow: var(--shadow-accent);
+    border-color: transparent;
+  }
+}
+
 @supports (container-type: inline-size) {
   @media (min-width: 900px) {
+    .dap-header,
+    .dap-bay__foot {
+      display: none;
+    }
     .dap-chassis {
-      inline-size: min(460px, 100%);
-      padding: 24px 20px;
+      inline-size: min(420px, 100%);
+      padding: 20px 18px 18px;
       background: var(--surface);
       border: 1px solid var(--border);
       box-shadow: var(--tactile-extrude);
@@ -1175,8 +1580,45 @@
       padding: 0;
     }
     .dap-disc-well {
-      inline-size: min(264px, 68vw);
-      padding: 14px;
+      inline-size: min(256px, 66vw);
+      padding: 12px;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc-well {
+      border-radius: 26px;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc {
+      border-radius: 18px;
+      animation: none;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc__grooves,
+    .dap-chassis[data-art-explicit="auto"] .dap-disc__spindle,
+    .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
+      display: none;
+    }
+    .dap-controls {
+      inline-size: min(214px, 58vw);
+      aspect-ratio: 1 / 1;
+      border-radius: 50%;
+      padding: 12px;
+      background: var(--base);
+      box-shadow: var(--tactile-extrude);
+      border: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-rows: 1fr 1fr 1fr;
+      gap: 0;
+    }
+    .click-wheel__hub {
+      display: block;
+    }
+    .dap-controls .tactile-round,
+    .dap-controls .tactile-round--play {
+      inline-size: 46px;
+      block-size: 46px;
+      background: transparent;
+      box-shadow: none;
+      border: 0;
+      color: var(--ink);
     }
     .dap-track-info {
       text-align: center;
@@ -1188,15 +1630,15 @@
     .dap-telemetry {
       display: none;
     }
-    .dap-bay__foot {
-      justify-content: center;
-    }
     .dap-vol-pct {
       display: none;
     }
   }
 
   @container now-stage (inline-size >= 760px) {
+    .dap-header {
+      display: flex;
+    }
     .dap-chassis {
       inline-size: min(1100px, 100%);
       padding: 0;
@@ -1237,6 +1679,21 @@
       inline-size: min(360px, max(236px, 28cqi), 44dvh);
       padding: 16px;
     }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc-well {
+      border-radius: 50%;
+      padding: 16px;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc {
+      border-radius: 50%;
+      animation: banksal-spin 22s linear infinite;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-disc__grooves,
+    .dap-chassis[data-art-explicit="auto"] .dap-disc__spindle {
+      display: block;
+    }
+    .dap-chassis[data-art-explicit="auto"] .dap-eq-badge {
+      display: flex;
+    }
     .dap-track-info {
       text-align: left;
       gap: 8px;
@@ -1248,22 +1705,49 @@
       display: grid;
     }
     .dap-bay__foot {
+      display: flex;
       justify-content: space-between;
     }
     .dap-controls {
+      inline-size: 100%;
+      aspect-ratio: auto;
+      border-radius: 0;
+      padding: 0;
+      background: transparent;
+      box-shadow: none;
+      border: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       gap: 18px;
     }
-    .tactile-round {
+    .click-wheel__hub {
+      display: none;
+    }
+    .dap-controls .tactile-round {
       inline-size: 48px;
       block-size: 48px;
+      background: var(--base);
+      color: var(--ink);
+      box-shadow: var(--tactile-extrude);
+      border: 1px solid var(--border);
     }
-    .tactile-round--sm {
+    .dap-controls .tactile-round--sm {
       inline-size: 40px;
       block-size: 40px;
+      color: var(--soft);
     }
-    .tactile-round--play {
+    .dap-controls .tactile-round--active {
+      color: var(--accent);
+      box-shadow: var(--tactile-recess);
+    }
+    .dap-controls .tactile-round--play {
       inline-size: 68px;
       block-size: 68px;
+      background: linear-gradient(145deg, var(--accent), var(--primary));
+      color: var(--on-primary);
+      box-shadow: var(--shadow-accent);
+      border-color: transparent;
     }
     .dap-utility-volume {
       flex: 0 1 200px;
@@ -1553,17 +2037,34 @@ dialog.queue-drawer::backdrop {
   }
   .capsule-bar {
     left: 50%;
-    bottom: 78px;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
     width: calc(100vw - 20px);
     padding: 8px 12px;
     border-radius: 18px;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+  }
+  .capsule-track__disc {
+    border-radius: 10px;
+    animation: none;
+  }
+  .capsule-transport__skip {
+    display: none;
   }
   .capsule-right {
+    display: contents;
+  }
+  .capsule-seek,
+  .capsule-right__extra {
     display: none;
   }
   .track-row {
     grid-template-columns: 42px minmax(0, 1fr) auto;
+  }
+  .track-row--numbered {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 9px 10px;
   }
   .track-row__spec-col,
   .track-row__dur {
@@ -1576,7 +2077,8 @@ dialog.queue-drawer::backdrop {
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     z-index: 45;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 8px;
     padding: 8px;
     border-radius: 22px;

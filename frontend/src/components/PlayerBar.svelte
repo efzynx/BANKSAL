@@ -9,8 +9,8 @@
     prevTrack,
     seekTo,
     toggleTrackFavorite,
+    openNowPlaying,
   } from '../lib/player.svelte';
-  import { navigate } from '../lib/router.svelte';
 
   let cur = $derived(player.current);
   let coverSrc = $derived(cur?.cover_url ? apiAssetUrl(cur.cover_url) : '');
@@ -26,8 +26,9 @@
     <button
       type="button"
       class="capsule-track"
-      title="Buka tampilan Now Playing"
-      onclick={() => navigate('/now')}
+      title="Buka pemutar penuh"
+      aria-label={`Buka pemutar utama: ${cur.title}`}
+      onclick={openNowPlaying}
     >
       <span class="capsule-track__disc" class:capsule-track__disc--playing={player.playing}>
         {#if coverSrc}
@@ -47,7 +48,7 @@
     <div class="capsule-transport">
       <button
         type="button"
-        class="tactile-round tactile-round--sm"
+        class="tactile-round tactile-round--sm capsule-transport__skip"
         aria-label="Lagu sebelumnya"
         onclick={() => void prevTrack()}
       >
@@ -64,7 +65,7 @@
       </button>
       <button
         type="button"
-        class="tactile-round tactile-round--sm"
+        class="tactile-round tactile-round--sm capsule-transport__skip"
         aria-label="Lagu berikutnya"
         onclick={() => void nextTrack()}
       >
@@ -101,7 +102,7 @@
       </button>
       <button
         type="button"
-        class="tactile-icon-btn"
+        class="tactile-icon-btn capsule-right__extra"
         class:tactile-icon-btn--active={player.lyricsOpen}
         aria-label="Buka lirik sinkron"
         onclick={() => (player.lyricsOpen = !player.lyricsOpen)}
@@ -110,7 +111,7 @@
       </button>
       <button
         type="button"
-        class="tactile-icon-btn"
+        class="tactile-icon-btn capsule-right__extra"
         class:tactile-icon-btn--active={player.queueOpen}
         aria-label="Buka antrean putar"
         onclick={() => (player.queueOpen = !player.queueOpen)}
