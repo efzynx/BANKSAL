@@ -594,3 +594,127 @@ func TestAPILibraryTrackMediaProxyFallback(t *testing.T) {
 		t.Fatalf("alice proxy track bob = %d, mau 404", resp.StatusCode)
 	}
 }
+
+// TestAPILibraryTrackStreamEnforcesDailyQuotaAndExemptsVaultAndVVIP memastikan
+// kuota harian dan slot stream aktif pada Web/Native Player & OpenSubsonic untuk
+// katalog Global akun Free, sedangkan Vault Pribadi & tier VVIP/Owner bebas batas.
+func TestAPILibraryTrackStreamEnforcesDailyQuotaAndExemptsVaultAndVVIP(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeMain := newMemR2Store()
+	fakeMain.seed("Global/One.flac", []byte("fLaC-one"))
+	fakeMain.seed("Global/Two.flac", []byte("fLaC-two"))
+	fakeMain.seed("vault/alice/Own.flac", []byte("fLaC-own"))
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.EncryptionKey = encKey
+		c.DailyTracksPerIP = 1
+		c.MediaConcurrency = 2
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "bank-music-flac"
+	}, fakeMain)
+
+	alice := h.newMember("alice", "rahasia-alice-123")
+	vvip := h.newMember("sultan", "rahasia-sultan-123")
+	tierVVIP := store.TierVVIP
+	if err := store.UpdateUserQuota(h.db, vvip.ID, store.UserQuotaPatch{Tier: &tierVVIP}); err != nil {
+		t.Fatalf("UpdateUserQuota vvip: %v", err)
+	}
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-lim-g1", Path: "Global/One.flac", Title: "One",
+		Artist: "Band", Album: "Album", Codec: "flac",
+		SizeBytes: 2048, ContentHash: "h-lim-g1", Scope: store.TrackScopeGlobal,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-lim-g2", Path: "Global/Two.flac", Title: "Two",
+		Artist: "Band", Album: "Album", Codec: "flac",
+		SizeBytes: 4096, ContentHash: "h-lim-g2", Scope: store.TrackScopeGlobal,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-lim-vault", Path: "vault/alice/Own.flac", Title: "Own",
+		Artist: "Alice", Album: "Vault", Codec: "flac",
+		SizeBytes: 8192, ContentHash: "h-lim-v1",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+
+	// 1. Track Global pertama sukses (200) & menambah GlobalBytes + TotalTracks.
+	resp, _ := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g1/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream global #1 = %d, mau 200", resp.StatusCode)
+	}
+	if snap := h.lim.Snapshot(); snap.GlobalBytes != 2048 || snap.TotalTracks != 1 {
+		t.Fatalf("snapshot setelah stream #1 = (bytes=%d, tracks=%d), mau (2048, 1)", snap.GlobalBytes, snap.TotalTracks)
+	}
+
+	// 2. Replay track yang sama tetap 200 & tidak menggandakan byte.
+	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g1/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("replay global #1 = %d, mau 200", resp.StatusCode)
+	}
+	if snap := h.lim.Snapshot(); snap.GlobalBytes != 2048 {
+		t.Fatalf("replay menggandakan GlobalBytes menjadi %d, mau tetap 2048", snap.GlobalBytes)
+	}
+
+	// 3. Track Global kedua melebihi kuota_per_ip=1 -> 429 Too Many Requests.
+	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g2/stream", nil, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("stream global #2 = %d body=%s, mau 429", resp.StatusCode, body)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("429 harus menyertakan header Retry-After")
+	}
+
+	// 4. Vault Pribadi milik Alice tetap bebas kuota (200 OK).
+	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-vault/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream vault pribadi = %d, mau 200 (bebas kuota)", resp.StatusCode)
+	}
+
+	// 5. OpenSubsonic /rest/stream bagi Alice untuk Global #2 ditolak, sedangkan Vault tetap 302.
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/subsonic-token", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint subsonic token = %d %s", resp.StatusCode, body)
+	}
+	var subTok struct {
+		AppPassword string `json:"app_password"`
+	}
+	_ = json.Unmarshal([]byte(body), &subTok)
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	subGlobalResp, err := noRedirect.Get(h.srv.URL + "/rest/stream.view?u=alice&p=" + subTok.AppPassword + "&id=tr-lim-g2&f=json")
+	if err != nil {
+		t.Fatalf("subsonic global #2: %v", err)
+	}
+	subGlobalBody, _ := io.ReadAll(subGlobalResp.Body)
+	subGlobalResp.Body.Close()
+	if !strings.Contains(string(subGlobalBody), "Daily track quota exceeded") {
+		t.Fatalf("subsonic global #2 body = %s, mau mengandung Daily track quota exceeded", string(subGlobalBody))
+	}
+	subVaultResp, err := noRedirect.Get(h.srv.URL + "/rest/stream.view?u=alice&p=" + subTok.AppPassword + "&id=tr-lim-vault")
+	if err != nil {
+		t.Fatalf("subsonic vault: %v", err)
+	}
+	subVaultResp.Body.Close()
+	if subVaultResp.StatusCode != http.StatusFound {
+		t.Fatalf("subsonic vault status = %d, mau 302", subVaultResp.StatusCode)
+	}
+
+	// 6. Akun VVIP bebas kuota untuk seluruh katalog Global.
+	cVVIP := newAPIClient(t, h)
+	cVVIP.login("sultan", "rahasia-sultan-123")
+	for _, tid := range []string{"tr-lim-g1", "tr-lim-g2"} {
+		resp, _ = cVVIP.do(http.MethodGet, "/api/v1/library/tracks/"+tid+"/stream", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("vvip stream %s = %d, mau 200", tid, resp.StatusCode)
+		}
+	}
+}
