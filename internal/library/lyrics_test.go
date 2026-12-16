@@ -35,6 +35,19 @@ func TestCleanLyricsAndParseLRC(t *testing.T) {
 	if plain != "Bait satu\nBait dua" {
 		t.Fatalf("plain = %q", plain)
 	}
+
+	// Enhanced LRC / Apple Music word-sync & penanda vokalis (v1:, v2:, bg:) harus dibersihkan.
+	enhanced := "[00:16.864]v1: <00:16.864>꾸<00:17.038>미<00:17.355>지 <00:17.600>않아 <00:17.995>Easy <00:18.469>peasy<00:19.185>\n[00:44.938]bg: <00:44.938>Hey!<00:45.343>\n"
+	el := ParseLRC(enhanced)
+	if len(el) != 2 {
+		t.Fatalf("len(el) = %d, mau 2", len(el))
+	}
+	if el[0].Text != "꾸미지 않아 Easy peasy" {
+		t.Fatalf("el[0].Text = %q, mau %q", el[0].Text, "꾸미지 않아 Easy peasy")
+	}
+	if el[1].Text != "Hey!" {
+		t.Fatalf("el[1].Text = %q, mau %q", el[1].Text, "Hey!")
+	}
 }
 
 func TestReadFLACEmbeddedLyrics(t *testing.T) {

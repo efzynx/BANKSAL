@@ -22,6 +22,24 @@ type LyricLine struct {
 // lrcTagRe mencocokkan timestamp LRC baku: [mm:ss], [mm:ss.xx], [mm:ss.xxx].
 var lrcTagRe = regexp.MustCompile(`\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]`)
 
+// enhancedLRCTagRe mencocokkan timestamp kata inline format Enhanced LRC / Apple
+// Music TTML-to-LRC: <00:16.864>, <01:02.50>, <00:19>.
+var enhancedLRCTagRe = regexp.MustCompile(`<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>`)
+
+// speakerPrefixRe mencocokkan penanda vokalis di awal baris (v1:, v2:, bg:).
+var speakerPrefixRe = regexp.MustCompile(`(?i)^\s*(?:v\d+|bg)\s*:\s*`)
+
+var multiSpaceRe = regexp.MustCompile(`[ \t]{2,}`)
+
+// CleanLyricLine membersihkan tag Enhanced LRC (<mm:ss.xxx>) dan awalan vokalis
+// (v1:, v2:, bg:) agar baris lirik rapi di seluruh pemutar.
+func CleanLyricLine(raw string) string {
+	s := enhancedLRCTagRe.ReplaceAllString(raw, "")
+	s = speakerPrefixRe.ReplaceAllString(s, "")
+	s = multiSpaceRe.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
 // CleanLyrics menormalkan baris baru (\r\n dan \r → \n), membuang karakter
 // kontrol berbahaya, membatasi panjang, dan mendeteksi apakah lirik berisi
 // timestamp LRC sinkron.
@@ -71,7 +89,7 @@ func ParseLRC(raw string) []LyricLine {
 		}
 		// Teks lirik berada setelah timestamp terakhir pada baris tersebut.
 		lastEnd := matches[len(matches)-1][1]
-		body := strings.TrimSpace(line[lastEnd:])
+		body := CleanLyricLine(line[lastEnd:])
 		for _, m := range matches {
 			minStr := line[m[2]:m[3]]
 			secStr := line[m[4]:m[5]]

@@ -207,7 +207,7 @@ func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, 
 	q := r.URL.Query()
 	scope := store.NormalizeScope(q.Get("scope"))
 	query := strings.TrimSpace(q.Get("q"))
-	limit := clampInt(atoiDefault(q.Get("limit"), 50), 1, 200)
+	limit := clampInt(atoiDefault(q.Get("limit"), 50), 1, 500)
 	offset := clampInt(atoiDefault(q.Get("offset"), 0), 0, 1_000_000)
 
 	if query != "" {
