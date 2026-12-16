@@ -11,6 +11,7 @@ package limits
 import (
 	"database/sql"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -369,6 +370,111 @@ func (l *Limits) AcquireMedia(ipHash string, k *store.Key, trackID string) (rele
 			sh.mu.Unlock()
 		})
 	}, true
+}
+
+// UserActorKey membentuk kunci pelacakan kuota per akun untuk Web Player,
+// Native Player, dan OpenSubsonic (terpisah dari ip_hash 64-hex milik jalur API
+// key agar tidak bentrok dan adil bagi pengguna di balik Wi-Fi/NAT bersama).
+func UserActorKey(userID int64) string {
+	return "u:" + strconv.FormatInt(userID, 10)
+}
+
+// TrackExempt melaporkan apakah kombinasi akun + track dibebaskan dari kuota
+// harian dan batas slot stream bersamaan:
+//   - Owner & tier VVIP selalu bebas batas
+//   - Track Vault Pribadi (scope=personal) & BYO R2 (storage_id != "") selalu bebas batas
+func TrackExempt(u *store.User, t *store.Track) bool {
+	if u != nil && (u.IsOwner() || u.Tier == store.TierVVIP) {
+		return true
+	}
+	if t != nil && (t.Scope == store.TrackScopePersonal || (t.StorageID != nil && *t.StorageID != "")) {
+		return true
+	}
+	return false
+}
+
+// ReloadSettings menyegarkan cache settings dari DB secara langsung (mis. saat
+// admin memperbarui batas kuota dari konsol atau pada unit test).
+func (l *Limits) ReloadSettings() {
+	if l == nil {
+		return
+	}
+	l.refreshSettings()
+}
+
+// VerdictUser memeriksa kuota harian (distinct tracks per akun + budget byte
+// global) untuk pemutaran akun terautentikasi (Web, Native, OpenSubsonic).
+func (l *Limits) VerdictUser(actorKey string, exempt bool, trackID string) (reason string, retryAfter int) {
+	if l == nil || exempt || actorKey == "" {
+		return "", 0
+	}
+	ds := l.stateNow()
+	st := l.settingsNow()
+	retry := config.SecondsToWIBMidnight(l.now())
+
+	if st.KuotaPerIP > 0 {
+		l.withIP(ds, actorKey, func(ip *ipState) {
+			if _, known := ip.tracks[trackID]; known {
+				return
+			}
+			if ip.seededTracks+int64(len(ip.tracks)) >= int64(st.KuotaPerIP) {
+				reason = ReasonDailyTracks
+			}
+		})
+		if reason != "" {
+			return reason, retry
+		}
+	}
+
+	if st.BudgetHarian > 0 && ds.global.Load() >= int64(st.BudgetHarian)*gib {
+		return ReasonDailyBudget, retry
+	}
+	return "", 0
+}
+
+// BookUser mencatat satu track distinct untuk akun terautentikasi hari ini.
+// Mengembalikan true hanya saat track pertama kali dibooking hari ini (false
+// saat replay/seek, kuota habis, atau bebas batas).
+func (l *Limits) BookUser(actorKey string, exempt bool, trackID string) bool {
+	if l == nil || exempt || actorKey == "" || trackID == "" {
+		return false
+	}
+	ds := l.stateNow()
+	st := l.settingsNow()
+
+	newlyBooked := false
+	l.withIP(ds, actorKey, func(ip *ipState) {
+		if _, known := ip.tracks[trackID]; known {
+			return
+		}
+		if st.KuotaPerIP > 0 && ip.seededTracks+int64(len(ip.tracks)) >= int64(st.KuotaPerIP) {
+			return
+		}
+		ip.tracks[trackID] = struct{}{}
+		newlyBooked = true
+	})
+	return newlyBooked
+}
+
+// AddUserBytes menambah byte egress harian untuk akun terautentikasi dan budget
+// global agar tercatat di dashboard admin & perlindungan tagihan harian.
+func (l *Limits) AddUserBytes(actorKey string, exempt bool, n int64) {
+	if l == nil || exempt || actorKey == "" || n <= 0 {
+		return
+	}
+	ds := l.stateNow()
+	l.withIP(ds, actorKey, func(ip *ipState) { ip.bytes += n })
+	ds.global.Add(n)
+}
+
+// AcquireUserMedia mengambil satu slot stream bersamaan untuk akun
+// terautentikasi (mengikuti settings.stream_bersamaan). Akun/track bebas batas
+// selalu diizinkan tanpa memakan slot.
+func (l *Limits) AcquireUserMedia(actorKey string, exempt bool, trackID string) (release func(), ok bool) {
+	if l == nil || exempt || actorKey == "" {
+		return func() {}, true
+	}
+	return l.AcquireMedia(actorKey, nil, trackID)
 }
 
 // Snapshot merangkum hari yang sedang berjalan untuk healthz/konsol.

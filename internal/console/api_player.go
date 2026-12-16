@@ -13,6 +13,7 @@ import (
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/library"
+	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
@@ -267,6 +268,36 @@ func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request
 	})
 }
 
+const playerSlotRetryAfter = 10
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	written int64
+}
+
+func (c *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.written += int64(n)
+	return n, err
+}
+
+func writeStreamLimitDenied(w http.ResponseWriter, reason string, retryAfter int) {
+	if retryAfter <= 0 {
+		retryAfter = playerSlotRetryAfter
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	detail := "batas pemutaran tercapai"
+	switch reason {
+	case limits.ReasonDailyTracks:
+		detail = "kuota lagu harian katalog Global sudah tercapai (reset 00:00 WIB)"
+	case limits.ReasonDailyBudget:
+		detail = "batas bandwidth harian katalog Global sudah tercapai (reset 00:00 WIB)"
+	case "rate-limit":
+		detail = "terlalu banyak stream bersamaan untuk akun ini"
+	}
+	writeJSON(w, http.StatusTooManyRequests, apiError{Error: reason, Detail: detail})
+}
+
 // handleAPILibraryTrackStream menghasilkan URL stream lossless untuk player:
 // direct presigned URL dari R2 (utama atau BYO milik user), atau fallback ke
 // /api/v1/library/tracks/{id}/media bila storage adalah disk lokal.
@@ -282,6 +313,19 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
+
+	actor := limits.UserActorKey(u.ID)
+	exempt := limits.TrackExempt(u, t)
+	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
+		writeStreamLimitDenied(w, reason, retry)
+		return
+	}
+	release, slotOK := s.lim.AcquireUserMedia(actor, exempt, t.ID)
+	if !slotOK {
+		writeStreamLimitDenied(w, "rate-limit", playerSlotRetryAfter)
+		return
+	}
+	defer release()
 
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
@@ -301,6 +345,10 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		direct = true
 	} else {
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
+	}
+
+	if booked := s.lim.BookUser(actor, exempt, t.ID); direct && booked && t.SizeBytes > 0 {
+		s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 	}
 
 	container := apiContainerOf(t.Codec)
@@ -337,6 +385,20 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
+
+	actor := limits.UserActorKey(u.ID)
+	exempt := limits.TrackExempt(u, t)
+	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
+		writeStreamLimitDenied(w, reason, retry)
+		return
+	}
+	release, slotOK := s.lim.AcquireUserMedia(actor, exempt, t.ID)
+	if !slotOK {
+		writeStreamLimitDenied(w, "rate-limit", playerSlotRetryAfter)
+		return
+	}
+	defer release()
+
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable", Detail: err.Error()})
@@ -345,6 +407,9 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	proxy := r.URL.Query().Get("proxy") == "1"
 	if !proxy {
 		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
+			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
+				s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
+			}
 			w.Header().Set("Cache-Control", "no-store")
 			http.Redirect(w, r, presigned, http.StatusFound)
 			return
@@ -367,13 +432,16 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 			}
 			defer rc.Close()
 
+			s.lim.BookUser(actor, exempt, t.ID)
 			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("Cache-Control", "private, max-age=3600")
 			if size > 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 			}
 			w.WriteHeader(http.StatusOK)
-			_, _ = io.Copy(w, rc)
+			if n, _ := io.Copy(w, rc); n > 0 {
+				s.lim.AddUserBytes(actor, exempt, n)
+			}
 			return
 		}
 	}
@@ -390,9 +458,14 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 	defer f.Close()
 
+	s.lim.BookUser(actor, exempt, t.ID)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	http.ServeContent(w, r, "", time.Unix(t.UpdatedAt, 0), f)
+	cw := &countingResponseWriter{ResponseWriter: w}
+	http.ServeContent(cw, r, "", time.Unix(t.UpdatedAt, 0), f)
+	if cw.written > 0 {
+		s.lim.AddUserBytes(actor, exempt, cw.written)
+	}
 }
 
 // handleAPILibraryTrackLyrics mengembalikan lirik tertanam / LRC terparsing.

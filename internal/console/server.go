@@ -224,6 +224,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	// ---- OpenSubsonic API (/rest/*) --------------------------------------
 	mux.Handle("/rest/", subsonic.New(db, cfg, subsonic.Options{
 		ResolveStore: s.resolveTrackStore,
+		Limits:       s.lim,
 		Version:      Version,
 		Now:          s.now,
 	}))

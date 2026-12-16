@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
@@ -20,6 +21,7 @@ type StoreResolver func(u *store.User, t *store.Track) (storage.Store, error)
 // Options adalah dependensi opsional untuk OpenSubsonic server.
 type Options struct {
 	ResolveStore StoreResolver
+	Limits       *limits.Limits
 	Version      string
 	Now          func() time.Time
 }
@@ -29,6 +31,7 @@ type Server struct {
 	db           *sql.DB
 	cfg          *config.Config
 	resolveStore StoreResolver
+	lim          *limits.Limits
 	version      string
 	now          func() time.Time
 }
@@ -50,6 +53,7 @@ func New(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		db:           db,
 		cfg:          cfg,
 		resolveStore: opts.ResolveStore,
+		lim:          opts.Limits,
 		version:      ver,
 		now:          nowFn,
 	}

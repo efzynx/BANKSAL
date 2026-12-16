@@ -5,13 +5,26 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/efzynx/banksal/internal/library"
+	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	written int64
+}
+
+func (c *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.written += int64(n)
+	return n, err
+}
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User) {
 	id := strings.TrimSpace(params.get("id"))
@@ -61,6 +74,30 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 		s.writeError(w, params, ErrGeneric, "Storage is not configured")
 		return
 	}
+
+	actor := limits.UserActorKey(u.ID)
+	exempt := limits.TrackExempt(u, t)
+	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
+		if retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+		}
+		msg := "Daily quota exceeded"
+		if reason == limits.ReasonDailyTracks {
+			msg = "Daily track quota exceeded"
+		} else if reason == limits.ReasonDailyBudget {
+			msg = "Daily bandwidth budget exceeded"
+		}
+		s.writeError(w, params, ErrGeneric, msg)
+		return
+	}
+	release, slotOK := s.lim.AcquireUserMedia(actor, exempt, t.ID)
+	if !slotOK {
+		w.Header().Set("Retry-After", "10")
+		s.writeError(w, params, ErrGeneric, "Too many concurrent streams")
+		return
+	}
+	defer release()
+
 	st, err := s.resolveStore(u, t)
 	if err != nil {
 		s.writeError(w, params, ErrGeneric, "Storage unavailable: "+err.Error())
@@ -73,6 +110,9 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 		s.writeError(w, params, ErrGeneric, "Storage unavailable")
 		return
 	} else if ok {
+		if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
+			s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, presigned, http.StatusFound)
 		return
@@ -89,6 +129,7 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 	}
 	defer f.Close()
 
+	s.lim.BookUser(actor, exempt, t.ID)
 	mime, suffix := codecMimeAndSuffix(t.Codec, t.Path)
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -100,7 +141,11 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 		fname = strings.ReplaceAll(fname, `"`, "")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fname))
 	}
-	http.ServeContent(w, r, "", time.Unix(t.UpdatedAt, 0), f)
+	cw := &countingResponseWriter{ResponseWriter: w}
+	http.ServeContent(cw, r, "", time.Unix(t.UpdatedAt, 0), f)
+	if cw.written > 0 {
+		s.lim.AddUserBytes(actor, exempt, cw.written)
+	}
 }
 
 func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User) {

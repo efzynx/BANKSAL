@@ -590,3 +590,78 @@ func TestSnapshotFields(t *testing.T) {
 		t.Fatalf("snapshot awal tidak kosong: %+v", snap)
 	}
 }
+
+func TestUserLimitsAndExemptions(t *testing.T) {
+	cfg := testCfg()
+	cfg.DailyTracksPerIP = 2
+	cfg.MediaConcurrency = 1
+	l, _ := newTestLimits(t, cfg)
+
+	freeUser := &store.User{ID: 10, Role: store.RoleMember, Tier: store.TierFree}
+	vvipUser := &store.User{ID: 11, Role: store.RoleMember, Tier: store.TierVVIP}
+	ownerUser := &store.User{ID: 1, Role: store.RoleOwner, Tier: store.TierFree}
+
+	globalTrack := &store.Track{ID: "g-1", Scope: store.TrackScopeGlobal}
+	vaultTrack := &store.Track{ID: "v-1", Scope: store.TrackScopePersonal}
+	byoID := "byo-1"
+	byoTrack := &store.Track{ID: "b-1", Scope: store.TrackScopeGlobal, StorageID: &byoID}
+
+	if TrackExempt(freeUser, globalTrack) {
+		t.Fatal("user free pada track global harus dikenai limit")
+	}
+	if !TrackExempt(freeUser, vaultTrack) || !TrackExempt(freeUser, byoTrack) {
+		t.Fatal("track vault pribadi & BYO R2 harus bebas limit")
+	}
+	if !TrackExempt(vvipUser, globalTrack) || !TrackExempt(ownerUser, globalTrack) {
+		t.Fatal("akun VVIP & Owner harus bebas limit")
+	}
+
+	actor := UserActorKey(freeUser.ID)
+	// Booking 2 track distinct sukses; replay track yang sama tidak menambah kuota.
+	if !l.BookUser(actor, false, "g-1") {
+		t.Fatal("BookUser g-1 harus true")
+	}
+	if l.BookUser(actor, false, "g-1") {
+		t.Fatal("replay BookUser g-1 harus false (tidak double count)")
+	}
+	if !l.BookUser(actor, false, "g-2") {
+		t.Fatal("BookUser g-2 harus true")
+	}
+	// Track ke-3 harus ditolak oleh VerdictUser (daily-tracks), sedangkan replay g-1 tetap boleh.
+	if reason, _ := l.VerdictUser(actor, false, "g-1"); reason != "" {
+		t.Fatalf("replay g-1 ditolak: %q", reason)
+	}
+	if reason, retry := l.VerdictUser(actor, false, "g-3"); reason != ReasonDailyTracks || retry <= 0 {
+		t.Fatalf("VerdictUser g-3 = (%q, %d), mau (%q, >0)", reason, retry, ReasonDailyTracks)
+	}
+	// Exempt (Vault / VVIP / Owner) selalu boleh meskipun kuota habis.
+	if reason, _ := l.VerdictUser(actor, true, "g-3"); reason != "" {
+		t.Fatalf("VerdictUser exempt ditolak: %q", reason)
+	}
+
+	// Slot stream bersamaan (StreamBersamaan = 1): track beda ditolak, track sama diizinkan (refcount).
+	rel1, ok := l.AcquireUserMedia(actor, false, "g-1")
+	if !ok {
+		t.Fatal("slot pertama harus berhasil")
+	}
+	if _, ok := l.AcquireUserMedia(actor, false, "g-2"); ok {
+		t.Fatal("slot kedua untuk track berbeda harus ditolak saat StreamBersamaan=1")
+	}
+	relSame, ok := l.AcquireUserMedia(actor, false, "g-1")
+	if !ok {
+		t.Fatal("range request paralel untuk track sama harus tetap diizinkan")
+	}
+	relSame()
+	rel1()
+	rel2, ok := l.AcquireUserMedia(actor, false, "g-2")
+	if !ok {
+		t.Fatal("slot harus terbuka kembali setelah release")
+	}
+	rel2()
+
+	// AddUserBytes ikut masuk ke GlobalBytes untuk budget harian.
+	l.AddUserBytes(actor, false, 4096)
+	if got := l.Snapshot().GlobalBytes; got != 4096 {
+		t.Fatalf("GlobalBytes = %d, mau 4096", got)
+	}
+}
