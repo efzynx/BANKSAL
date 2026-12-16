@@ -1016,6 +1016,75 @@ export const api = {
   ): Promise<ApiUploadChunkResponse> => {
     const url = `${apiBase()}/api/v1/me/vault/uploads/${encodeURIComponent(uploadId)}?offset=${offset}`;
     const token = csrfGetter();
+
+    if (import.meta.env.MODE !== 'test' && typeof XMLHttpRequest !== 'undefined') {
+      return new Promise<ApiUploadChunkResponse>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', url, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('Accept', 'application/json');
+        if (token) xhr.setRequestHeader('X-CSRF-Token', token);
+
+        const onAbort = () => xhr.abort();
+        if (opts?.signal) {
+          if (opts.signal.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && opts?.onProgress) {
+            opts.onProgress(ev.loaded);
+          }
+        };
+
+        xhr.onload = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          let payload: Record<string, unknown> = {};
+          try {
+            payload = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : {};
+          } catch {
+            // abaikan bukan JSON
+          }
+          if (xhr.status === 401) {
+            unauthorizedHandler?.();
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(payload as unknown as ApiUploadChunkResponse);
+            return;
+          }
+          reject(
+            new ApiError({
+              status: xhr.status,
+              code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
+              detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+            }),
+          );
+        };
+
+        xhr.onerror = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          reject(
+            new ApiError({
+              status: 0,
+              code: 'network_error',
+              detail: 'Koneksi terputus saat mengunggah chunk ke Vault.',
+            }),
+          );
+        };
+
+        xhr.onabort = () => {
+          opts?.signal?.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+
+        xhr.send(chunk);
+      });
+    }
+
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/octet-stream',

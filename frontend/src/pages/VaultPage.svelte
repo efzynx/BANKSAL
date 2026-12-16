@@ -28,12 +28,23 @@
   let loading = $state(true);
   let errorMsg = $state('');
 
+  type VaultUploadItem = {
+    id: string;
+    name: string;
+    size: number;
+    uploaded: number;
+    status: 'queued' | 'uploading' | 'indexing' | 'ok' | 'failed' | 'canceled';
+    error?: string;
+  };
+
   // Vault state
   let quota = $state<ApiVaultQuota | null>(null);
   let vaultTracks = $state<ApiPlayerTrack[]>([]);
   let dragOver = $state(false);
   let uploading = $state(false);
-  let uploadProgress = $state<{ file: string; percent: number } | null>(null);
+  let uploadItems = $state<VaultUploadItem[]>([]);
+  let activeUploadAbort: AbortController | null = null;
+  let activeVaultUploadId: string | null = null;
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
 
   // BYO R2 state
@@ -101,6 +112,50 @@
     };
   });
 
+  function cancelVaultUploads() {
+    if (activeUploadAbort) {
+      activeUploadAbort.abort();
+      activeUploadAbort = null;
+    }
+    if (activeVaultUploadId) {
+      void api.cancelVaultUpload(activeVaultUploadId).catch(() => {});
+      activeVaultUploadId = null;
+    }
+    for (const item of uploadItems) {
+      if (item.status === 'queued' || item.status === 'uploading') {
+        item.status = 'canceled';
+      }
+    }
+  }
+
+  function clearFinishedUploads() {
+    uploadItems = uploadItems.filter((it) => it.status === 'queued' || it.status === 'uploading' || it.status === 'indexing');
+  }
+
+  function uploadItemPercent(item: VaultUploadItem): number {
+    if (item.status === 'ok') return 100;
+    if (item.status === 'indexing') return 99;
+    if (item.size <= 0) return 0;
+    return Math.min(99, Math.round((item.uploaded * 100) / item.size));
+  }
+
+  function uploadItemLabel(item: VaultUploadItem): string {
+    switch (item.status) {
+      case 'queued':
+        return 'Antre';
+      case 'uploading':
+        return `Mengunggah ${uploadItemPercent(item)}%`;
+      case 'indexing':
+        return 'Mengindeks & menyimpan...';
+      case 'ok':
+        return 'Selesai';
+      case 'canceled':
+        return 'Dibatalkan';
+      case 'failed':
+        return item.error || 'Gagal';
+    }
+  }
+
   async function uploadFiles(files: FileList | File[]) {
     const list = Array.from(files).filter((f) =>
       /\.(flac|m4a|mp4|mp3|ogg|opus|wav)$/i.test(f.name),
@@ -110,45 +165,90 @@
       return;
     }
     uploading = true;
+    const queueEntries: Array<{ file: File; item: VaultUploadItem }> = list.map((f, idx) => ({
+      file: f,
+      item: {
+        id: `${Date.now()}-${idx}-${f.name}`,
+        name: f.name,
+        size: f.size,
+        uploaded: 0,
+        status: 'queued',
+      },
+    }));
+    uploadItems = [...queueEntries.map((e) => e.item), ...uploadItems.filter((it) => it.status !== 'ok')];
+
     let okCount = 0;
+    let failCount = 0;
     try {
-      for (const file of list) {
-        uploadProgress = { file: file.name, percent: 0 };
-        const init = await api.initVaultUpload({
-          filename: file.name,
-          size_bytes: file.size,
-        });
-        const chunkSize = init.chunk_size || 16 * 1024 * 1024;
-        let offset = 0;
+      for (let i = 0; i < queueEntries.length; i++) {
+        const { file } = queueEntries[i];
+        const target = uploadItems.find((it) => it.id === queueEntries[i].item.id);
+        if (!target || target.status === 'canceled') continue;
+
+        target.status = 'uploading';
+        target.uploaded = 0;
+        const ctrl = new AbortController();
+        activeUploadAbort = ctrl;
+
         try {
+          const init = await api.initVaultUpload({
+            filename: file.name,
+            size_bytes: file.size,
+          });
+          activeVaultUploadId = init.upload_id;
+          const chunkSize = init.chunk_size || 16 * 1024 * 1024;
+          let offset = 0;
+
           while (offset < file.size) {
+            if (ctrl.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
             const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
-            await api.uploadVaultChunk(init.upload_id, offset, slice);
+            const baseOffset = offset;
+            await api.uploadVaultChunk(init.upload_id, offset, slice, {
+              signal: ctrl.signal,
+              onProgress: (loaded) => {
+                target.uploaded = Math.min(file.size, baseOffset + loaded);
+              },
+            });
             offset += slice.size;
-            uploadProgress = {
-              file: file.name,
-              percent: Math.min(99, Math.round((offset * 100) / Math.max(1, file.size))),
-            };
+            target.uploaded = Math.min(file.size, offset);
           }
+
+          target.status = 'indexing';
           await api.completeVaultUpload(init.upload_id);
-          uploadProgress = { file: file.name, percent: 100 };
+          activeVaultUploadId = null;
+          target.uploaded = file.size;
+          target.status = 'ok';
           okCount++;
         } catch (err) {
-          void api.cancelVaultUpload(init.upload_id).catch(() => {});
-          throw err;
+          if (activeVaultUploadId) {
+            void api.cancelVaultUpload(activeVaultUploadId).catch(() => {});
+            activeVaultUploadId = null;
+          }
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            target.status = 'canceled';
+            break;
+          }
+          target.status = 'failed';
+          target.error = err instanceof ApiError ? err.detail || err.message : 'Unggahan gagal';
+          failCount++;
+        } finally {
+          if (activeUploadAbort === ctrl) activeUploadAbort = null;
         }
       }
-      showToast(`${okCount} berkas berhasil diunggah & diindeks ke Vault Pribadi.`, 'success');
-      await loadAll();
-      void loadSession();
-    } catch (err) {
-      showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Unggahan ke Vault gagal.',
-        'error',
-      );
+
+      if (okCount > 0) {
+        showToast(`${okCount} berkas berhasil diunggah & diindeks ke Vault Pribadi.`, 'success');
+        await loadAll();
+        void loadSession();
+      } else if (failCount > 0) {
+        showToast(`${failCount} berkas gagal diunggah ke Vault.`, 'error');
+      }
     } finally {
       uploading = false;
-      uploadProgress = null;
+      activeUploadAbort = null;
+      activeVaultUploadId = null;
     }
   }
 
@@ -431,14 +531,57 @@
           <Icon name="upload" size={22} />
         </span>
         <strong class="t-title-md">
-          {uploading && uploadProgress
-            ? `Mengunggah ${uploadProgress.file} (${uploadProgress.percent}%)`
-            : 'Tarik file FLAC, ALAC, atau .lrc ke sini'}
+          {uploading
+            ? 'Sedang mengunggah ke Vault Pribadi...'
+            : 'Tarik file FLAC, ALAC, MP3, atau WAV ke sini'}
         </strong>
         <p class="t-label-sm muted">
-          Upload 16 MiB chunk · privat per akun
+          Upload 16 MiB chunk · progres realtime per berkas · privat per akun
         </p>
       </label>
+
+      {#if uploadItems.length > 0}
+        <div class="stack gap-8">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="t-label-sm muted">
+              Antrean unggahan ({uploadItems.filter((it) => it.status === 'ok').length}/{uploadItems.length} selesai)
+            </span>
+            <div style="display:flex;gap:8px;">
+              {#if uploading}
+                <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
+                  Batalkan
+                </button>
+              {:else}
+                <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
+                  Bersihkan daftar
+                </button>
+              {/if}
+            </div>
+          </div>
+          {#each uploadItems as item (item.id)}
+            {@const pctVal = uploadItemPercent(item)}
+            <div class="stack gap-6" style="padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <span class="t-label-md" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                  {item.name}
+                </span>
+                <span
+                  class="t-label-sm"
+                  style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
+                >
+                  {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
+                </span>
+              </div>
+              <progress
+                class="quota-progress"
+                value={pctVal}
+                max={100}
+                aria-label={`${item.name} ${pctVal}%`}
+              ></progress>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <section class="card">
