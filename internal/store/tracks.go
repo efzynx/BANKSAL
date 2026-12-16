@@ -435,7 +435,7 @@ func ListTracksScoped(db *sql.DB, viewerUserID int64, opts TrackListOpts) ([]Tra
 		args = append(args, a, a)
 	}
 	if alb := strings.TrimSpace(opts.Album); alb != "" {
-		conds = append(conds, "COALESCE(tracks.album, '') = ? COLLATE NOCASE")
+		conds = append(conds, "COALESCE(NULLIF(tracks.album, ''), '"+DefaultAlbumLabel+"') = ? COLLATE NOCASE")
 		args = append(args, alb)
 	}
 	if st := strings.TrimSpace(opts.StorageID); st != "" {

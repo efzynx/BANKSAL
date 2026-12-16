@@ -309,4 +309,24 @@ func TestQuotaBYOAndPersonalCollections(t *testing.T) {
 	if _, err := GetTrack(db, "tr-byo-a"); !errors.Is(err, ErrTrackNotFound) {
 		t.Fatalf("track BYO harus terhapus saat BYO storage dihapus: %v", err)
 	}
+
+	// Track M4A Vault tanpa tag album ("") muncul sebagai DefaultAlbumLabel dan
+	// harus ditemukan kembali saat ListTracksScoped difilter dengan album=DefaultAlbumLabel.
+	_, err = UpsertTrack(db, Track{
+		ID: "tr-m4a-noalbum", Path: "vault/alice/Single.m4a", Title: "Single M4A",
+		Artist: "Hearts2Hearts", Album: "", Codec: "alac",
+		Scope: TrackScopePersonal, OwnerUserID: &alice.ID, ContentHash: "h-m4a-1",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrack m4a: %v", err)
+	}
+	gotTracks, total, err := ListTracksScoped(db, alice.ID, TrackListOpts{
+		Scope:  ScopeAll,
+		Artist: "Hearts2Hearts",
+		Album:  DefaultAlbumLabel,
+		Limit:  50,
+	})
+	if err != nil || total != 1 || len(gotTracks) != 1 || gotTracks[0].ID != "tr-m4a-noalbum" {
+		t.Fatalf("ListTracksScoped album=%q -> (%+v, total=%d, err=%v), mau 1 track tr-m4a-noalbum", DefaultAlbumLabel, gotTracks, total, err)
+	}
 }
