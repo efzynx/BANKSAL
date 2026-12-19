@@ -27,6 +27,7 @@ export interface ApiServerInfo {
   library_mode: string;
   storage: string;
   dashboard?: string;
+  registration_open?: boolean;
 }
 
 export interface ApiSessionResponse {
@@ -166,6 +167,7 @@ export interface ApiSettingsValues {
   download_free: number;
   download_pro: number;
   download_premium: number;
+  allow_registration: number;
 }
 
 export interface ApiSettingsResponse {
@@ -705,6 +707,9 @@ export const api = {
     request<{ user: ApiUser }>('PATCH', '/api/v1/me/profile', input),
   changePassword: (input: { current_password: string; new_password: string }) =>
     request<{ ok: boolean }>('POST', '/api/v1/me/password', input),
+  register: (input: { username: string; password: string; display_name?: string; email?: string }) =>
+    request<ApiSessionResponse>('POST', '/api/v1/register', input),
+  deleteAvatar: () => request<{ user: ApiUser }>('DELETE', '/api/v1/me/avatar'),
   uploadAvatar: async (file: Blob) => {
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -1177,6 +1182,12 @@ export const api = {
   deleteVaultTracks: (trackIds: string[]) =>
     request<{ deleted: string[]; used_bytes: number }>('POST', '/api/v1/me/vault/delete', {
       track_ids: trackIds,
+    }),
+
+  setVaultVisibility: (trackIds: string[], visibility: 'private' | 'public_stream' | 'public_download') =>
+    request<{ updated: number; visibility: string }>('PATCH', '/api/v1/me/vault/visibility', {
+      track_ids: trackIds,
+      visibility,
     }),
 
   listBYOStorages: () =>

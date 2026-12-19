@@ -3,7 +3,7 @@
   import Alert from '../components/Alert.svelte';
   import { ApiError } from '../lib/api';
   import { session, signIn, dashboardPath } from '../lib/session.svelte';
-  import { navigate } from '../lib/router.svelte';
+  import { navigate, linkClick } from '../lib/router.svelte';
 
   let username = $state('');
   let password = $state('');
@@ -154,7 +154,11 @@
 
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
-      <span>Tidak ada pendaftaran publik. Minta admin membuatkan akun.</span>
+      {#if session.server.registration_open !== false}
+        <span>Belum punya akun? <a href="/daftar" onclick={(e) => linkClick(e, '/daftar')}>Daftar sekarang</a></span>
+      {:else}
+        <span>Pendaftaran publik ditutup. Minta admin membuatkan akun.</span>
+      {/if}
     </div>
   </div>
 

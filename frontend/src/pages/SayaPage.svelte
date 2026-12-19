@@ -6,10 +6,11 @@
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
-  import { api, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
-  import { session } from '../lib/session.svelte';
+  import { api, apiAssetUrl, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
+  import { session, updateSessionUser } from '../lib/session.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { rp, gb } from '../lib/format';
+  import { showToast } from '../lib/toast.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -20,6 +21,110 @@
     key_count: 0,
     active_count: 0,
   });
+
+  // Profil akun
+  let profileInit = false;
+  let profileName = $state('');
+  let profileBio = $state('');
+  let profileEmail = $state('');
+  let savingProfile = $state(false);
+  let avatarBusy = $state(false);
+  let currentPassword = $state('');
+  let newPassword = $state('');
+  let confirmPassword = $state('');
+  let savingPassword = $state(false);
+  let avatarSrc = $derived(session.user?.avatar_url ? apiAssetUrl(session.user.avatar_url) : '');
+
+  $effect(() => {
+    if (!profileInit && session.user) {
+      profileName = session.user.display ?? '';
+      profileBio = session.user.bio ?? '';
+      profileEmail = session.user.email ?? '';
+      profileInit = true;
+    }
+  });
+
+  async function saveProfile(event: SubmitEvent) {
+    event.preventDefault();
+    if (savingProfile) return;
+    savingProfile = true;
+    try {
+      const res = await api.updateProfile({
+        display_name: profileName.trim(),
+        bio: profileBio.trim(),
+        email: profileEmail.trim(),
+      });
+      updateSessionUser(res.user);
+      showToast('Profil disimpan.', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan profil.', 'error');
+    } finally {
+      savingProfile = false;
+    }
+  }
+
+  async function uploadAvatar(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      showToast('Ukuran avatar maksimal 1 MB.', 'warning');
+      return;
+    }
+    avatarBusy = true;
+    try {
+      const res = await api.uploadAvatar(file);
+      updateSessionUser(res.user);
+      showToast('Avatar diperbarui.', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengunggah avatar.', 'error');
+    } finally {
+      avatarBusy = false;
+    }
+  }
+
+  async function removeAvatar() {
+    avatarBusy = true;
+    try {
+      const res = await api.deleteAvatar();
+      updateSessionUser(res.user);
+      showToast('Avatar dihapus.', 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus avatar.', 'error');
+    } finally {
+      avatarBusy = false;
+    }
+  }
+
+  async function changePassword(event: SubmitEvent) {
+    event.preventDefault();
+    if (savingPassword) return;
+    if (!currentPassword || !newPassword) {
+      showToast('Kata sandi saat ini dan baru wajib diisi.', 'warning');
+      return;
+    }
+    if (newPassword.length < 8) {
+      showToast('Kata sandi baru minimal 8 karakter.', 'warning');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast('Konfirmasi kata sandi baru tidak cocok.', 'warning');
+      return;
+    }
+    savingPassword = true;
+    try {
+      await api.changePassword({ current_password: currentPassword, new_password: newPassword });
+      currentPassword = '';
+      newPassword = '';
+      confirmPassword = '';
+      showToast('Kata sandi berhasil diganti.', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengganti kata sandi.', 'error');
+    } finally {
+      savingPassword = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -65,6 +170,93 @@
   </div>
 
   <Subnav kind="member" active="saya" />
+
+  <div class="portal-split" style="margin-bottom:16px;">
+    <section class="card" aria-labelledby="profil-title">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg" id="profil-title">Profil akun</h2>
+          <p class="t-body-md muted">Foto, nama tampilan, bio, dan email.</p>
+        </div>
+      </div>
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">
+        <div style="width:64px;height:64px;border-radius:50%;overflow:hidden;background:var(--surface-low);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.4rem;">
+          {#if avatarSrc}
+            <img src={avatarSrc} alt="Avatar" style="width:100%;height:100%;object-fit:cover;" />
+          {:else}
+            {(session.user?.display || session.user?.username || 'U').slice(0, 1).toUpperCase()}
+          {/if}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <label class="btn btn--secondary btn--sm">
+            <Icon name="upload" size={14} />
+            <span>{avatarBusy ? 'Memproses...' : 'Ganti avatar'}</span>
+            <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" disabled={avatarBusy} onchange={uploadAvatar} />
+          </label>
+          {#if session.user?.avatar_url}
+            <button type="button" class="btn btn--ghost btn--sm" disabled={avatarBusy} onclick={removeAvatar}>
+              Hapus avatar
+            </button>
+          {/if}
+        </div>
+      </div>
+      <form class="auth__form" onsubmit={saveProfile} novalidate>
+        <div class="field">
+          <label class="field__label" for="profile-display">Nama tampilan</label>
+          <div class="input-wrap">
+            <input class="input" id="profile-display" type="text" bind:value={profileName} maxlength="60" required />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="profile-email">Email</label>
+          <div class="input-wrap">
+            <input class="input" id="profile-email" type="email" bind:value={profileEmail} maxlength="160" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="profile-bio">Bio</label>
+          <div class="input-wrap">
+            <input class="input" id="profile-bio" type="text" bind:value={profileBio} maxlength="240" />
+          </div>
+        </div>
+        <button type="submit" class="btn btn--primary btn--sm" disabled={savingProfile}>
+          <span>{savingProfile ? 'Menyimpan...' : 'Simpan profil'}</span>
+        </button>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="password-title">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg" id="password-title">Ganti kata sandi</h2>
+          <p class="t-body-md muted">Wajib memasukkan kata sandi saat ini.</p>
+        </div>
+      </div>
+      <form class="auth__form" onsubmit={changePassword} novalidate>
+        <div class="field">
+          <label class="field__label" for="pw-current">Kata sandi saat ini</label>
+          <div class="input-wrap">
+            <input class="input" id="pw-current" type="password" bind:value={currentPassword} autocomplete="current-password" required />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="pw-new">Kata sandi baru</label>
+          <div class="input-wrap">
+            <input class="input" id="pw-new" type="password" bind:value={newPassword} autocomplete="new-password" required />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="pw-confirm">Ulangi kata sandi baru</label>
+          <div class="input-wrap">
+            <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
+          </div>
+        </div>
+        <button type="submit" class="btn btn--primary btn--sm" disabled={savingPassword}>
+          <span>{savingPassword ? 'Memproses...' : 'Ganti kata sandi'}</span>
+        </button>
+      </form>
+    </section>
+  </div>
 
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />

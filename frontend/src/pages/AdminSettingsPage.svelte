@@ -20,6 +20,7 @@
     download_free: { min: 0, max: 1, label: 'Download Free' },
     download_pro: { min: 0, max: 1, label: 'Download Pro' },
     download_premium: { min: 0, max: 1, label: 'Download Premium' },
+    allow_registration: { min: 0, max: 1, label: 'Pendaftaran Publik' },
   };
 
   let loading = $state(true);
@@ -42,6 +43,7 @@
     download_free: 0,
     download_pro: 1,
     download_premium: 1,
+    allow_registration: 1,
   });
   let budgetUsed = $state(0);
   let budgetTotal = $state(20 * 1024 * 1024 * 1024);
@@ -60,7 +62,8 @@
       form.stream_premium !== initial.stream_premium ||
       form.download_free !== initial.download_free ||
       form.download_pro !== initial.download_pro ||
-      form.download_premium !== initial.download_premium
+      form.download_premium !== initial.download_premium ||
+      form.allow_registration !== initial.allow_registration
     );
   });
 
@@ -71,7 +74,7 @@
     errorMsg = '';
     try {
       const res = await api.getSettings();
-      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1 };
+      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
       form = { ...initial };
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -136,8 +139,9 @@
         download_free: Number(form.download_free),
         download_pro: Number(form.download_pro),
         download_premium: Number(form.download_premium),
+        allow_registration: Number(form.allow_registration),
       });
-      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1 };
+      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
       form = { ...initial };
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -380,7 +384,7 @@
           <span class="icon-tile icon-tile--sm"><Icon name="shield_lock" size={18} /></span>
         </div>
         <div class="setting-card__rows">
-          {#each [['stream_free','Stream — Free'],['stream_pro','Stream — Pro'],['stream_premium','Stream — Premium'],['download_free','Download — Free'],['download_pro','Download — Pro'],['download_premium','Download — Premium']] as [key, label]}
+          {#each [['stream_free','Stream — Free'],['stream_pro','Stream — Pro'],['stream_premium','Stream — Premium'],['download_free','Download — Free'],['download_pro','Download — Pro'],['download_premium','Download — Premium'],['allow_registration','Pendaftaran akun publik dibuka']] as [key, label]}
             <label class="setting__label" style="display:flex;align-items:center;gap:10px">
               <input
                 type="checkbox"

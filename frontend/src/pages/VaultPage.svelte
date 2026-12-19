@@ -46,6 +46,45 @@
   let activeUploadAbort: AbortController | null = null;
   let activeVaultUploadId: string | null = null;
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let selectedIds = $state<string[]>([]);
+  let visBusy = $state(false);
+  let allSelected = $derived(vaultTracks.length > 0 && selectedIds.length === vaultTracks.length);
+
+  function visLabel(v?: string): string {
+    if (v === 'public_stream') return 'Stream-only';
+    if (v === 'public_download') return 'Boleh download';
+    return 'Private';
+  }
+
+  function toggleSelect(id: string) {
+    selectedIds = selectedIds.includes(id)
+      ? selectedIds.filter((x) => x !== id)
+      : [...selectedIds, id];
+  }
+
+  function toggleSelectAll() {
+    selectedIds = allSelected ? [] : vaultTracks.map((t) => t.id);
+  }
+
+  async function reloadVaultTracksOnly() {
+    const tRes = await api.listVaultTracks({ limit: 200 });
+    vaultTracks = tRes.tracks ?? [];
+  }
+
+  async function applyVisibility(visibility: 'private' | 'public_stream' | 'public_download') {
+    if (selectedIds.length === 0 || visBusy) return;
+    visBusy = true;
+    try {
+      const res = await api.setVaultVisibility(selectedIds, visibility);
+      showToast(`${res.updated} track diubah ke ${visLabel(res.visibility)}.`, 'success');
+      selectedIds = [];
+      await reloadVaultTracksOnly();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengubah visibilitas.', 'error');
+    } finally {
+      visBusy = false;
+    }
+  }
 
   // BYO R2 state
   let byoActive = $state(false);
@@ -587,19 +626,49 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Daftar file ({vaultTracks.length})</h2>
+          <h2 class="t-title-lg">Kelola Vault ({vaultTracks.length})</h2>
+          <p class="t-body-md muted">Pilih track (atau semua), lalu tentukan privat, stream-only, atau boleh diunduh.</p>
         </div>
+        {#if vaultTracks.length > 0}
+          <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" checked={allSelected} onchange={toggleSelectAll} />
+            <span>Pilih semua</span>
+          </label>
+        {/if}
       </div>
+      {#if selectedIds.length > 0}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
+          <span class="t-label-sm muted">{selectedIds.length} dipilih</span>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('private')}>
+            Sembunyikan (Private)
+          </button>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('public_stream')}>
+            Publik: Stream-only
+          </button>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('public_download')}>
+            Publik: Boleh download
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy} onclick={() => (selectedIds = [])}>
+            Batal
+          </button>
+        </div>
+      {/if}
       {#if vaultTracks.length === 0}
         <p class="muted">Belum ada file pribadi.</p>
       {:else}
         <div class="track-list">
           {#each vaultTracks as t (t.id)}
-            <div class="track-row" style="grid-template-columns:minmax(0,1fr) auto auto auto;">
+            <div class="track-row" style="grid-template-columns:auto minmax(0,1fr) auto auto auto;">
+              <input
+                type="checkbox"
+                aria-label={`Pilih ${t.title}`}
+                checked={selectedIds.includes(t.id)}
+                onchange={() => toggleSelect(t.id)}
+              />
               <button type="button" class="track-row__meta" onclick={() => void playTrack(t, vaultTracks)}>
                 <div class="track-row__title">{t.title}</div>
                 <div class="track-row__sub">
-                  {t.artist}{t.album ? ` · ${t.album}` : ''} · {formatBytes(t.size_bytes)}
+                  {t.artist}{t.album ? ` · ${t.album}` : ''} · {formatBytes(t.size_bytes)} · {visLabel(t.visibility)}
                 </div>
               </button>
               <span class="track-spec-text track-spec-text--vault track-row__spec-col">

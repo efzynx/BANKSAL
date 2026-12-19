@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/store"
@@ -165,4 +166,73 @@ func (s *server) handleAPIUserAvatarGet(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("ETag", "\""+strconv.FormatInt(updated, 10)+"\"")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// handleAPIRegister mendaftarkan akun member baru (publik, bisa ditutup admin
+// lewat setelan allow_registration). Langsung membuat sesi setelah berhasil.
+func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
+	if s.settings().AllowRegistration == 0 {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "registration_disabled", Detail: "Pendaftaran akun sedang ditutup."})
+		return
+	}
+	ip := s.clientIP(r)
+	if wait := s.login.Locked(ip); wait > 0 {
+		w.Header().Set("Retry-After", itoa64(int64(wait/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan. Coba lagi nanti."})
+		return
+	}
+	var body struct {
+		Username    string `json:"username"`
+		Password    string `json:"password"`
+		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	username := strings.TrimSpace(body.Username)
+	email := strings.TrimSpace(body.Email)
+	if email != "" && (len(email) > store.MaxEmailLen || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n")) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid email", Field: "email", Detail: "Format email tidak valid."})
+		return
+	}
+	display := strings.TrimSpace(body.DisplayName)
+	if display == "" {
+		display = username
+	}
+	u, err := store.CreateUser(s.db, store.CreateUserInput{
+		Username:    username,
+		DisplayName: display,
+		Password:    body.Password,
+		Role:        store.RoleMember,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrUserExists):
+			s.login.Failed(ip)
+			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: "Username sudah dipakai."})
+		case errors.Is(err, store.ErrInvalid):
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid registration", Detail: err.Error()})
+		default:
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to register"})
+		}
+		return
+	}
+	if email != "" {
+		if err := store.UpdateUserProfile(s.db, u.ID, u.DisplayName, "", email); err != nil {
+			slogError(r, err)
+		} else if fresh, ferr := store.UserByID(s.db, u.ID); ferr == nil {
+			u = fresh
+		}
+	}
+	sess := s.sess.NewSessionFor(w, r, auth.Identity{
+		UserID:   u.ID,
+		Username: u.Username,
+		Role:     string(u.Role),
+	})
+	_ = store.TouchUserLogin(s.db, u.ID)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, s.sessionPayloadFor(sess, true))
 }

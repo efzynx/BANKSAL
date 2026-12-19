@@ -62,6 +62,22 @@ export async function signIn(username: string, password: string): Promise<ApiSes
   return data;
 }
 
+export async function signUp(input: {
+  username: string;
+  password: string;
+  display_name?: string;
+  email?: string;
+}): Promise<ApiSessionResponse> {
+  const data = await api.register(input);
+  applyPayload(data);
+  session.loading = false;
+  return data;
+}
+
+export function updateSessionUser(user: ApiUser) {
+  session.user = user;
+}
+
 export async function signOut(): Promise<void> {
   try {
     const data = await api.logout();

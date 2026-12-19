@@ -135,6 +135,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	// ---- API JSON SPA (/api/v1/*) ----------------------------------------
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/session", s.handleAPISessionGet)
+	api.HandleFunc("POST /api/v1/register", s.handleAPIRegister)
 	api.HandleFunc("POST /api/v1/session", s.handleAPISessionPost)
 	api.HandleFunc("DELETE /api/v1/session", s.handleAPISessionDelete)
 

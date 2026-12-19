@@ -341,6 +341,7 @@ type apiSettingsValues struct {
 	DownloadFree      int `json:"download_free"`
 	DownloadPro       int `json:"download_pro"`
 	DownloadPremium   int `json:"download_premium"`
+	AllowRegistration int `json:"allow_registration"`
 }
 
 func (s *server) settingsPayload() map[string]any {
@@ -362,6 +363,7 @@ func (s *server) settingsPayload() map[string]any {
 			DownloadFree:      st.DownloadFree,
 			DownloadPro:       st.DownloadPro,
 			DownloadPremium:   st.DownloadPremium,
+			AllowRegistration: st.AllowRegistration,
 		},
 		"budget_used":  used,
 		"budget_total": lim.BudgetBytes,
@@ -389,6 +391,7 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		DownloadFree      *int `json:"download_free"`
 		DownloadPro       *int `json:"download_pro"`
 		DownloadPremium   *int `json:"download_premium"`
+		AllowRegistration *int `json:"allow_registration"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -411,6 +414,7 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		{store.SettingDownloadFree, body.DownloadFree},
 		{store.SettingDownloadPro, body.DownloadPro},
 		{store.SettingDownloadPremium, body.DownloadPremium},
+		{store.SettingAllowRegistration, body.AllowRegistration},
 	}
 
 	values := make(map[string]string, len(inputs))
