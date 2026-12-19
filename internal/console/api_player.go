@@ -46,6 +46,8 @@ type apiPlayerTrack struct {
 	Scope           string  `json:"scope"`
 	Visibility      string  `json:"visibility,omitempty"`
 	DownloadAllowed bool    `json:"download_allowed"`
+	OwnerUsername   string  `json:"owner_username,omitempty"`
+	OwnerDisplay    string  `json:"owner_display,omitempty"`
 	StorageID       *string `json:"storage_id,omitempty"`
 	HasLyrics       bool    `json:"has_lyrics"`
 	LyricsSynced    bool    `json:"lyrics_synced"`
@@ -53,7 +55,7 @@ type apiPlayerTrack struct {
 	AddedAt         int64   `json:"added_at"`
 }
 
-func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
+func toAPIPlayerTrackBase(t store.Track, fav bool) apiPlayerTrack {
 	coverURL := ""
 	if t.CoverHash != "" {
 		coverURL = "/api/v1/covers/" + t.CoverHash
@@ -107,6 +109,42 @@ func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
 	}
 }
 
+// attachPublicVaultOwner menambahkan kredit pemilik hanya untuk track Vault
+// yang dipublikasikan (public_stream/public_download). Track privat dan track
+// Global tidak membawa identitas pemilik.
+func (s *server) attachPublicVaultOwner(out *apiPlayerTrack, t store.Track, cache map[int64]*store.User) {
+	if out == nil || t.Scope != store.TrackScopePersonal || t.OwnerUserID == nil {
+		return
+	}
+	if out.Visibility != store.TrackVisibilityPublicStream && out.Visibility != store.TrackVisibilityPublicDownload {
+		return
+	}
+	ownerID := *t.OwnerUserID
+	if ownerID <= 0 {
+		return
+	}
+	owner, seen := cache[ownerID]
+	if !seen {
+		if u, err := store.UserByID(s.db, ownerID); err == nil {
+			owner = u
+		}
+		cache[ownerID] = owner
+	}
+	if owner == nil || strings.TrimSpace(owner.Username) == "" {
+		return
+	}
+	out.OwnerUsername = owner.Username
+	if display := strings.TrimSpace(owner.DisplayName); display != "" {
+		out.OwnerDisplay = display
+	}
+}
+
+func (s *server) toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
+	out := toAPIPlayerTrackBase(t, fav)
+	s.attachPublicVaultOwner(&out, t, make(map[int64]*store.User))
+	return out
+}
+
 func (s *server) toAPIPlayerTracks(userID int64, tracks []store.Track) []apiPlayerTrack {
 	ids := make([]string, len(tracks))
 	for i, t := range tracks {
@@ -114,8 +152,10 @@ func (s *server) toAPIPlayerTracks(userID int64, tracks []store.Track) []apiPlay
 	}
 	favs, _ := store.FavoriteIDSet(s.db, userID, ids)
 	out := make([]apiPlayerTrack, len(tracks))
+	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrack(t, favs[t.ID])
+		out[i] = toAPIPlayerTrackBase(t, favs[t.ID])
+		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	return out
 }
@@ -280,7 +320,7 @@ func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request
 	}
 	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{t.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"track": toAPIPlayerTrack(*t, favs[t.ID]),
+		"track": s.toAPIPlayerTrack(*t, favs[t.ID]),
 	})
 }
 
@@ -746,8 +786,10 @@ func (s *server) handleAPIFavoritesList(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	out := make([]apiPlayerTrack, len(tracks))
+	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrack(t, true)
+		out[i] = toAPIPlayerTrackBase(t, true)
+		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
 }
@@ -803,7 +845,7 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 			PlayedAt:         e.PlayedAt,
 			DurationPlayedMS: e.DurationPlayedMS,
 			SourceClient:     e.SourceClient,
-			Track:            toAPIPlayerTrack(e.Track, favs[e.Track.ID]),
+			Track:            s.toAPIPlayerTrack(e.Track, favs[e.Track.ID]),
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": out})
@@ -843,7 +885,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	topSongs := make([]apiTopSong, len(stats.TopSongs))
 	for i, it := range stats.TopSongs {
 		topSongs[i] = apiTopSong{
-			Track: toAPIPlayerTrack(it.Track, favs[it.Track.ID]),
+			Track: s.toAPIPlayerTrack(it.Track, favs[it.Track.ID]),
 			Plays: it.Plays,
 		}
 	}

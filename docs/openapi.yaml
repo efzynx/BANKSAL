@@ -57,6 +57,10 @@ components:
         cover_hash: { type: string }
         cover_url: { type: string }
         scope: { type: string, enum: [global, personal] }
+        visibility: { type: string, enum: [private, public_stream, public_download] }
+        download_allowed: { type: boolean }
+        owner_username: { type: string, description: "Username pemilik untuk track Vault publik" }
+        owner_display: { type: string, description: "Nama tampilan pemilik untuk track Vault publik" }
         storage_id: { type: string, nullable: true }
         has_lyrics: { type: boolean }
         lyrics_synced: { type: boolean }
