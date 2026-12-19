@@ -36,12 +36,45 @@ type apiUser struct {
 	ID                int64  `json:"id"`
 	Username          string `json:"username"`
 	Display           string `json:"display"`
+	Bio               string `json:"bio"`
+	Email             string `json:"email"`
+	AvatarURL         string `json:"avatar_url,omitempty"`
 	Role              string `json:"role"`
 	Tier              string `json:"tier"`
+	CanStream         bool   `json:"can_stream"`
+	CanDownload       bool   `json:"can_download"`
 	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
 	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
 	BYOActive         bool   `json:"byo_active"`
+}
+
+// apiUserFor menyusun payload user + kapabilitas tier sesuai kebijakan admin.
+func (s *server) apiUserFor(u *store.User) *apiUser {
+	if u == nil {
+		return nil
+	}
+	st := s.settings()
+	avatarURL := ""
+	if u.AvatarUpdatedAt > 0 {
+		avatarURL = "/api/v1/users/" + strconv.FormatInt(u.ID, 10) + "/avatar?v=" + strconv.FormatInt(u.AvatarUpdatedAt, 10)
+	}
+	return &apiUser{
+		ID:                u.ID,
+		Username:          u.Username,
+		Display:           u.DisplayName,
+		Bio:               u.Bio,
+		Email:             u.Email,
+		AvatarURL:         avatarURL,
+		Role:              string(u.Role),
+		Tier:              string(u.Tier),
+		CanStream:         u.IsOwner() || st.StreamAllowed(u.Tier),
+		CanDownload:       u.IsOwner() || st.DownloadAllowed(u.Tier),
+		StorageQuotaBytes: u.StorageQuotaBytes,
+		StorageUsedBytes:  u.StorageUsedBytes,
+		BYOStorageEnabled: u.BYOStorageEnabled,
+		BYOActive:         u.BYOActive(s.now().Unix()),
+	}
 }
 
 type apiServer struct {
@@ -132,17 +165,7 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 	}
 	out.Authenticated = true
 	out.CSRF = sess.CSRF
-	out.User = &apiUser{
-		ID:                u.ID,
-		Username:          u.Username,
-		Display:           u.DisplayName,
-		Role:              string(u.Role),
-		Tier:              string(u.Tier),
-		StorageQuotaBytes: u.StorageQuotaBytes,
-		StorageUsedBytes:  u.StorageUsedBytes,
-		BYOStorageEnabled: u.BYOStorageEnabled,
-		BYOActive:         u.BYOActive(s.now().Unix()),
-	}
+	out.User = s.apiUserFor(u)
 	out.Server.Dashboard = s.homePath(sess)
 	return out
 }

@@ -2,15 +2,20 @@
 // agar cookie sesi SameSite=Strict ikut terkirim lintas subdomain, dan selalu
 // menyertakan X-CSRF-Token untuk semua mutasi.
 
-export type UserTier = 'free' | 'pro' | 'vvip';
+export type UserTier = 'free' | 'pro' | 'premium';
 export type LibraryScope = 'all' | 'global' | 'personal';
 
 export interface ApiUser {
   id: number;
   username: string;
   display: string;
+  bio?: string;
+  email?: string;
+  avatar_url?: string;
   role: 'owner' | 'member';
   tier?: UserTier;
+  can_stream?: boolean;
+  can_download?: boolean;
   storage_quota_bytes?: number;
   storage_used_bytes?: number;
   byo_storage_enabled?: boolean;
@@ -155,6 +160,12 @@ export interface ApiSettingsValues {
   budget_harian: number;
   stream_bersamaan: number;
   buat_key_per_jam: number;
+  stream_free: number;
+  stream_pro: number;
+  stream_premium: number;
+  download_free: number;
+  download_pro: number;
+  download_premium: number;
 }
 
 export interface ApiSettingsResponse {
@@ -370,6 +381,8 @@ export interface ApiPlayerTrack {
   cover_hash?: string;
   cover_url?: string;
   scope: 'global' | 'personal';
+  visibility?: 'private' | 'public_stream' | 'public_download' | string;
+  download_allowed?: boolean;
   storage_id?: string | null;
   has_lyrics: boolean;
   lyrics_synced: boolean;
@@ -686,6 +699,40 @@ export const api = {
 
   putSettings: (values: ApiSettingsValues) =>
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
+
+  getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),
+  updateProfile: (input: { display_name?: string; bio?: string; email?: string }) =>
+    request<{ user: ApiUser }>('PATCH', '/api/v1/me/profile', input),
+  changePassword: (input: { current_password: string; new_password: string }) =>
+    request<{ ok: boolean }>('POST', '/api/v1/me/password', input),
+  uploadAvatar: async (file: Blob) => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': file.type || 'image/jpeg',
+    };
+    const token = csrfGetter();
+    if (token) headers['X-CSRF-Token'] = token;
+    let resp: Response;
+    try {
+      resp = await fetch(`${apiBase()}/api/v1/me/avatar`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers,
+        body: file,
+      });
+    } catch {
+      throw new ApiError({ status: 0, code: 'network_error', detail: 'Server tidak terjangkau.' });
+    }
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!resp.ok) {
+      throw new ApiError({
+        status: resp.status,
+        code: String(data.error || 'avatar_upload_failed'),
+        detail: typeof data.detail === 'string' ? data.detail : 'Gagal mengunggah avatar.',
+      });
+    }
+    return data as unknown as { user: ApiUser };
+  },
 
   getStats: () => request<ApiStatsResponse>('GET', '/api/v1/stats'),
 

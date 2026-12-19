@@ -24,6 +24,14 @@ const (
 	SettingStreamBersamaan   = "stream_bersamaan"
 	SettingBuatKeyPerJam     = "buat_key_per_jam"
 	SettingIPSalt            = "ip_salt"
+
+	// Kebijakan akses per tier (0/1). Bisa diubah admin di Pengaturan.
+	SettingStreamFree     = "stream_free"
+	SettingStreamPro      = "stream_pro"
+	SettingStreamPremium  = "stream_premium"
+	SettingDownloadFree    = "download_free"
+	SettingDownloadPro     = "download_pro"
+	SettingDownloadPremium = "download_premium"
 )
 
 // DefaultSettings dipakai sebagai cadangan bila baris settings belum di-seed
@@ -36,6 +44,12 @@ var DefaultSettings = Settings{
 	BudgetHarian:      20,
 	StreamBersamaan:   3,
 	BuatKeyPerJam:     5,
+	StreamFree:        1,
+	StreamPro:         1,
+	StreamPremium:     1,
+	DownloadFree:      0,
+	DownloadPro:       1,
+	DownloadPremium:   1,
 }
 
 // Settings adalah enam angka runtime yang boleh diubah admin. Sumber kebenaran
@@ -47,6 +61,36 @@ type Settings struct {
 	BudgetHarian      int // GB byte global per hari
 	StreamBersamaan   int // slot stream bersamaan per IP
 	BuatKeyPerJam     int // pembuatan key portal per IP per jam
+	StreamFree        int // izin stream katalog global untuk tier free (0/1)
+	StreamPro         int // izin stream katalog global untuk tier pro (0/1)
+	StreamPremium     int // izin stream katalog global untuk tier premium (0/1)
+	DownloadFree      int // izin unduh/offline untuk tier free (0/1)
+	DownloadPro       int // izin unduh/offline untuk tier pro (0/1)
+	DownloadPremium   int // izin unduh/offline untuk tier premium (0/1)
+}
+
+// StreamAllowed melaporkan apakah tier boleh streaming katalog global.
+func (s Settings) StreamAllowed(t Tier) bool {
+	switch t {
+	case TierPro:
+		return s.StreamPro != 0
+	case TierPremium:
+		return s.StreamPremium != 0
+	default:
+		return s.StreamFree != 0
+	}
+}
+
+// DownloadAllowed melaporkan apakah tier boleh mengunduh/offline.
+func (s Settings) DownloadAllowed(t Tier) bool {
+	switch t {
+	case TierPro:
+		return s.DownloadPro != 0
+	case TierPremium:
+		return s.DownloadPremium != 0
+	default:
+		return s.DownloadFree != 0
+	}
 }
 
 // bound adalah rentang sah tiap setelan (tiket Fase 1 / §6.1).
@@ -59,6 +103,22 @@ var settingBounds = map[string]bound{
 	SettingBudgetHarian:      {1, 10000},
 	SettingStreamBersamaan:   {1, 64},
 	SettingBuatKeyPerJam:     {1, 120},
+	SettingStreamFree:        {0, 1},
+	SettingStreamPro:         {0, 1},
+	SettingStreamPremium:     {0, 1},
+	SettingDownloadFree:      {0, 1},
+	SettingDownloadPro:       {0, 1},
+	SettingDownloadPremium:   {0, 1},
+}
+
+// IsBooleanSetting melaporkan apakah setelan adalah flag 0/1.
+func IsBooleanSetting(name string) bool {
+	switch name {
+	case SettingStreamFree, SettingStreamPro, SettingStreamPremium,
+		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium:
+		return true
+	}
+	return false
 }
 
 // clampSetting memaksa nilai masuk rentang sah kunci tersebut. Dipakai saat
@@ -79,6 +139,12 @@ var settingSeedFn = map[string]func(*config.Config) int{
 	SettingBudgetHarian:      func(c *config.Config) int { return c.DailyBudgetGB },
 	SettingStreamBersamaan:   func(c *config.Config) int { return c.MediaConcurrency },
 	SettingBuatKeyPerJam:     func(c *config.Config) int { return c.KeyCreatePerHour },
+	SettingStreamFree:        func(*config.Config) int { return 1 },
+	SettingStreamPro:         func(*config.Config) int { return 1 },
+	SettingStreamPremium:     func(*config.Config) int { return 1 },
+	SettingDownloadFree:      func(*config.Config) int { return 0 },
+	SettingDownloadPro:       func(*config.Config) int { return 1 },
+	SettingDownloadPremium:   func(*config.Config) int { return 1 },
 }
 
 // TTL cache settings: perubahan admin berlaku untuk request berikutnya, dengan
@@ -220,6 +286,18 @@ func loadSettings(db *sql.DB) (Settings, error) {
 			s.StreamBersamaan = n
 		case SettingBuatKeyPerJam:
 			s.BuatKeyPerJam = n
+		case SettingStreamFree:
+			s.StreamFree = n
+		case SettingStreamPro:
+			s.StreamPro = n
+		case SettingStreamPremium:
+			s.StreamPremium = n
+		case SettingDownloadFree:
+			s.DownloadFree = n
+		case SettingDownloadPro:
+			s.DownloadPro = n
+		case SettingDownloadPremium:
+			s.DownloadPremium = n
 		}
 	}
 	if err := rows.Err(); err != nil {

@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 7
+const SchemaVersion = 8
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -349,6 +349,17 @@ CREATE TABLE api_tokens (
   revoked_at   INTEGER
 );
 CREATE INDEX api_tokens_user ON api_tokens(user_id);
+`,
+	// → versi 8: tier premium (migrasi vvip), profil bio/email/avatar, visibilitas Vault.
+	`
+UPDATE users SET tier = 'premium' WHERE tier = 'vvip';
+ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN avatar_mime TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN avatar_data BLOB;
+ALTER TABLE users ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tracks ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
+CREATE INDEX tracks_visibility ON tracks(scope, visibility);
 `,
 }
 

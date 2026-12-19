@@ -20,6 +20,42 @@ const (
 	TrackScopePersonal = "personal"
 )
 
+// Visibilitas track Vault Pribadi. Track global tidak memakai kolom ini.
+const (
+	TrackVisibilityPrivate        = "private"
+	TrackVisibilityPublicStream   = "public_stream"
+	TrackVisibilityPublicDownload = "public_download"
+)
+
+// NormalizeTrackVisibility mengubah input menjadi visibilitas yang sah.
+func NormalizeTrackVisibility(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TrackVisibilityPublicStream:
+		return TrackVisibilityPublicStream
+	case TrackVisibilityPublicDownload:
+		return TrackVisibilityPublicDownload
+	default:
+		return TrackVisibilityPrivate
+	}
+}
+
+// ValidTrackVisibility melaporkan apakah raw salah satu nilai sah.
+func ValidTrackVisibility(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TrackVisibilityPrivate, TrackVisibilityPublicStream, TrackVisibilityPublicDownload:
+		return true
+	}
+	return false
+}
+
+// IsPublished melaporkan apakah track personal dipublikasikan ke katalog global.
+func (t *Track) IsPublished() bool {
+	if t == nil || t.Scope != TrackScopePersonal {
+		return false
+	}
+	return t.Visibility == TrackVisibilityPublicStream || t.Visibility == TrackVisibilityPublicDownload
+}
+
 // ScopeFilter memilih cakupan pembacaan katalog untuk satu pengguna.
 type ScopeFilter string
 
@@ -64,6 +100,7 @@ type Track struct {
 	CoverHash    string
 	ISRC         string
 	Scope        string
+	Visibility   string
 	OwnerUserID  *int64
 	StorageID    *string
 	LyricsText   string
@@ -81,7 +118,13 @@ func TrackVisibleTo(t *Track, viewerUserID int64) bool {
 	if t.Scope == "" || t.Scope == TrackScopeGlobal {
 		return true
 	}
-	return t.Scope == TrackScopePersonal && t.OwnerUserID != nil && viewerUserID > 0 && *t.OwnerUserID == viewerUserID
+	if t.Scope != TrackScopePersonal {
+		return false
+	}
+	if t.OwnerUserID != nil && viewerUserID > 0 && *t.OwnerUserID == viewerUserID {
+		return true
+	}
+	return t.IsPublished()
 }
 
 // Cover adalah gambar sampul terdeduplikasi yang disimpan berdasarkan sha256
@@ -504,9 +547,10 @@ func DeleteTrackByIDForOwner(db *sql.DB, id string, ownerUserID int64) error {
 
 // scopeWhereClause menyusun klausa isolasi SQL yang pasti aman untuk satu user.
 func scopeWhereClause(table string, viewerUserID int64, scope ScopeFilter) (string, []any) {
+	globalClause := "(" + table + ".scope = 'global' OR (" + table + ".scope = 'personal' AND COALESCE(" + table + ".visibility, 'private') IN ('public_stream', 'public_download')))"
 	switch scope {
 	case ScopeGlobal:
-		return table + ".scope = 'global'", nil
+		return globalClause, nil
 	case ScopePersonal:
 		if viewerUserID <= 0 {
 			return "1 = 0", nil
@@ -514,9 +558,9 @@ func scopeWhereClause(table string, viewerUserID int64, scope ScopeFilter) (stri
 		return "(" + table + ".scope = 'personal' AND " + table + ".owner_user_id = ?)", []any{viewerUserID}
 	default: // ScopeAll
 		if viewerUserID <= 0 {
-			return table + ".scope = 'global'", nil
+			return globalClause, nil
 		}
-		return "(" + table + ".scope = 'global' OR (" + table + ".scope = 'personal' AND " + table + ".owner_user_id = ?))", []any{viewerUserID}
+		return "(" + globalClause + " OR (" + table + ".scope = 'personal' AND " + table + ".owner_user_id = ?))", []any{viewerUserID}
 	}
 }
 
@@ -645,7 +689,7 @@ const trackColumns = `id, path, title, artist, COALESCE(album, ''), COALESCE(alb
 	track_no, disc_no, year, COALESCE(duration_ms, 0), codec, COALESCE(sample_rate, 0),
 	COALESCE(bit_depth, 0), COALESCE(channels, 0), COALESCE(bitrate, 0), size_bytes,
 	COALESCE(content_hash, ''), COALESCE(cover_hash, ''), COALESCE(isrc, ''),
-	scope, owner_user_id, storage_id, COALESCE(lyrics_text, ''), lyrics_synced,
+	scope, COALESCE(visibility, 'private'), owner_user_id, storage_id, COALESCE(lyrics_text, ''), lyrics_synced,
 	added_at, updated_at`
 
 // trackColumnsQualified adalah trackColumns dengan prefix tabel, dipakai query
@@ -656,7 +700,7 @@ const trackColumnsQualified = `tracks.id, tracks.path, tracks.title, tracks.arti
 	COALESCE(tracks.sample_rate, 0), COALESCE(tracks.bit_depth, 0),
 	COALESCE(tracks.channels, 0), COALESCE(tracks.bitrate, 0), tracks.size_bytes,
 	COALESCE(tracks.content_hash, ''), COALESCE(tracks.cover_hash, ''), COALESCE(tracks.isrc, ''),
-	tracks.scope, tracks.owner_user_id, tracks.storage_id, COALESCE(tracks.lyrics_text, ''),
+	tracks.scope, COALESCE(tracks.visibility, 'private'), tracks.owner_user_id, tracks.storage_id, COALESCE(tracks.lyrics_text, ''),
 	tracks.lyrics_synced, tracks.added_at, tracks.updated_at`
 
 // scanTrack memetakan satu baris (dengan urutan trackColumns) ke Track.
@@ -673,7 +717,7 @@ func scanTrack(s scanner) (*Track, error) {
 		&trackNo, &discNo, &year, &t.DurationMS, &t.Codec, &t.SampleRate,
 		&t.BitDepth, &t.Channels, &t.Bitrate, &t.SizeBytes,
 		&t.ContentHash, &t.CoverHash, &t.ISRC,
-		&t.Scope, &ownerID, &storageID, &t.LyricsText, &lyricsSynced,
+		&t.Scope, &t.Visibility, &ownerID, &storageID, &t.LyricsText, &lyricsSynced,
 		&t.AddedAt, &t.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -813,4 +857,51 @@ func PruneOrphanCovers(db *sql.DB) (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// SetTracksVisibility mengubah visibilitas banyak track Vault Pribadi milik
+// ownerUserID sekaligus. Mengembalikan jumlah track yang berubah.
+func SetTracksVisibility(db *sql.DB, ownerUserID int64, trackIDs []string, visibility string) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: SetTracksVisibility: db nil")
+	}
+	if !ValidTrackVisibility(visibility) {
+		return 0, fmt.Errorf("%w: visibilitas %q tidak dikenal", ErrInvalid, visibility)
+	}
+	visibility = NormalizeTrackVisibility(visibility)
+	if len(trackIDs) == 0 {
+		return 0, fmt.Errorf("%w: track_ids kosong", ErrInvalid)
+	}
+	if len(trackIDs) > 500 {
+		return 0, fmt.Errorf("%w: maksimal 500 track per permintaan", ErrInvalid)
+	}
+	now := time.Now().Unix()
+	var total int64
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: mulai ubah visibilitas: %w", err)
+	}
+	defer tx.Rollback()
+	for _, raw := range trackIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		res, err := tx.Exec(
+			`UPDATE tracks SET visibility = ?, updated_at = ? WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`,
+			visibility, now, id, ownerUserID,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("store: ubah visibilitas %s: %w", id, err)
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit visibilitas: %w", err)
+	}
+	if total > 0 {
+		bumpTracksVersion()
+	}
+	return total, nil
 }

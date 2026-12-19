@@ -465,7 +465,7 @@ func ListPlayHistory(db *sql.DB, userID int64, limit int) ([]PlayEntry, error) {
 			&entry.Track.SampleRate, &entry.Track.BitDepth, &entry.Track.Channels,
 			&entry.Track.Bitrate, &entry.Track.SizeBytes,
 			&entry.Track.ContentHash, &entry.Track.CoverHash, &entry.Track.ISRC,
-			&entry.Track.Scope, &ownerID, &storageID, &entry.Track.LyricsText, &lyricsSynced,
+			&entry.Track.Scope, &entry.Track.Visibility, &ownerID, &storageID, &entry.Track.LyricsText, &lyricsSynced,
 			&entry.Track.AddedAt, &entry.Track.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan riwayat putar: %w", err)
@@ -657,7 +657,7 @@ func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeni
 			&item.Track.SampleRate, &item.Track.BitDepth, &item.Track.Channels,
 			&item.Track.Bitrate, &item.Track.SizeBytes,
 			&item.Track.ContentHash, &item.Track.CoverHash, &item.Track.ISRC,
-			&item.Track.Scope, &ownerID, &storageID, &item.Track.LyricsText, &lyricsSynced,
+			&item.Track.Scope, &item.Track.Visibility, &ownerID, &storageID, &item.Track.LyricsText, &lyricsSynced,
 			&item.Track.AddedAt, &item.Track.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan top song: %w", err)

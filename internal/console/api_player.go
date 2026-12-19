@@ -44,6 +44,8 @@ type apiPlayerTrack struct {
 	CoverHash    string  `json:"cover_hash,omitempty"`
 	CoverURL     string  `json:"cover_url,omitempty"`
 	Scope        string  `json:"scope"`
+	Visibility   string  `json:"visibility,omitempty"`
+	DownloadAllowed bool `json:"download_allowed"`
 	StorageID    *string `json:"storage_id,omitempty"`
 	HasLyrics    bool    `json:"has_lyrics"`
 	LyricsSynced bool    `json:"lyrics_synced"`
@@ -59,6 +61,18 @@ func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
 	scope := t.Scope
 	if scope == "" {
 		scope = store.TrackScopeGlobal
+	}
+	visibility := ""
+	if scope == store.TrackScopePersonal {
+		v := t.Visibility
+		if v == "" {
+			v = store.TrackVisibilityPrivate
+		}
+		visibility = v
+	}
+	downloadAllowed := true
+	if scope == store.TrackScopePersonal && visibility == store.TrackVisibilityPublicStream {
+		downloadAllowed = false
 	}
 	return apiPlayerTrack{
 		ID:           t.ID,
@@ -83,6 +97,8 @@ func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
 		CoverHash:    t.CoverHash,
 		CoverURL:     coverURL,
 		Scope:        scope,
+		Visibility:   visibility,
+		DownloadAllowed: downloadAllowed,
 		StorageID:    t.StorageID,
 		HasLyrics:    t.LyricsText != "",
 		LyricsSynced: t.LyricsSynced,
@@ -313,6 +329,10 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
+	if !s.streamAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		return
+	}
 
 	actor := limits.UserActorKey(u.ID)
 	exempt := limits.TrackExempt(u, t)
@@ -383,6 +403,14 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		}
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+	if !s.streamAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		return
+	}
+	if r.URL.Query().Get("download") == "1" && !s.downloadAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_download_disabled", Detail: "Unduhan tidak tersedia untuk akun atau lagu ini."})
 		return
 	}
 
@@ -996,4 +1024,41 @@ func atoiDefault(raw string, def int) int {
 		return def
 	}
 	return n
+}
+
+// isOwnVaultTrack melaporkan track personal milik pemilik sesi.
+func (s *server) isOwnVaultTrack(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil || t.Scope != store.TrackScopePersonal || t.OwnerUserID == nil {
+		return false
+	}
+	return *t.OwnerUserID == u.ID
+}
+
+// streamAllowedFor menerapkan kebijakan tier untuk streaming katalog global.
+// Vault pribadi milik sendiri dan owner selalu diizinkan.
+func (s *server) streamAllowedFor(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
+		return true
+	}
+	return s.settings().StreamAllowed(u.Tier)
+}
+
+// downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
+// dan kebijakan tier unduhan. Pemilik dan owner selalu diizinkan.
+func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
+		return true
+	}
+	if t.Scope == store.TrackScopePersonal {
+		if t.Visibility != store.TrackVisibilityPublicDownload {
+			return false
+		}
+	}
+	return s.settings().DownloadAllowed(u.Tier)
 }
