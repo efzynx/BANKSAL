@@ -12,6 +12,7 @@
   import { themeState, toggleTheme } from '../lib/theme.svelte';
   import { offlineState } from '../lib/offline.svelte';
   import { pct } from '../lib/format';
+  import { apiAssetUrl } from '../lib/api';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
@@ -113,7 +114,7 @@
         href="/vault"
         title="Vault Pribadi, BYO R2 & OpenSubsonic"
         aria-label="Vault Pribadi & BYO R2"
-        aria-current={active === 'vault' || active === 'saya' || active === 'saya_key' ? 'page' : undefined}
+        aria-current={active === 'vault' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/vault')}
       >
         <span class="rail-btn__icon">
@@ -197,7 +198,11 @@
           aria-current={active === 'saya' ? 'page' : undefined}
           onclick={(e) => linkClick(e, '/saya')}
         >
-          <Icon name="person" size={18} />
+          {#if session.user.avatar_url}
+            <img class="rail-avatar" src={apiAssetUrl(session.user.avatar_url)} alt={`Avatar ${session.user.display || session.user.username}`} />
+          {:else}
+            <Icon name="person" size={18} />
+          {/if}
         </a>
       {/if}
     </div>
@@ -262,7 +267,11 @@
             aria-label="Profil dan pengaturan akun"
             onclick={(e) => linkClick(e, '/saya')}
           >
-            <Icon name="person" size={16} />
+            {#if session.user.avatar_url}
+              <img class="rail-avatar rail-avatar--sm" src={apiAssetUrl(session.user.avatar_url)} alt="Avatar profil" />
+            {:else}
+              <Icon name="person" size={16} />
+            {/if}
           </a>
         {/if}
       </div>
@@ -297,7 +306,7 @@
   <a
     class="keycap-btn"
     href="/vault"
-    aria-current={active === 'vault' || active === 'saya' || active === 'saya_key' ? 'page' : undefined}
+    aria-current={active === 'vault' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/vault')}
   >
     <Icon name="cloud" size={18} />
@@ -324,3 +333,18 @@
     </a>
   {/if}
 </nav>
+
+<style>
+  .rail-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+    display: block;
+  }
+  .rail-avatar--sm {
+    width: 22px;
+    height: 22px;
+  }
+</style>

@@ -51,6 +51,60 @@
   let visBusy = $state(false);
   let allSelected = $derived(vaultTracks.length > 0 && selectedIds.length === vaultTracks.length);
 
+  type VaultAlbumFolder = { album: string; tracks: ApiPlayerTrack[] };
+  type VaultArtistFolder = { artist: string; albums: VaultAlbumFolder[]; tracks: ApiPlayerTrack[] };
+
+  let collapsedArtists = $state<Record<string, boolean>>({});
+  let collapsedAlbums = $state<Record<string, boolean>>({});
+
+  function groupVaultFolders(tracks: ApiPlayerTrack[]): VaultArtistFolder[] {
+    const byArtist = new Map<string, Map<string, ApiPlayerTrack[]>>();
+    for (const t of tracks) {
+      const artist = (t.artist || 'Unknown Artist').trim() || 'Unknown Artist';
+      const album = (t.album || 'Single / Tanpa Album').trim() || 'Single / Tanpa Album';
+      if (!byArtist.has(artist)) byArtist.set(artist, new Map());
+      const byAlbum = byArtist.get(artist)!;
+      if (!byAlbum.has(album)) byAlbum.set(album, []);
+      byAlbum.get(album)!.push(t);
+    }
+    return [...byArtist.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([artist, albumsMap]) => {
+        const albums = [...albumsMap.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([album, albumTracks]) => ({ album, tracks: albumTracks }));
+        const allTracks = albums.flatMap((a) => a.tracks);
+        return { artist, albums, tracks: allTracks };
+      });
+  }
+
+  let vaultFolders = $derived(groupVaultFolders(vaultTracks));
+
+  function albumKey(artist: string, album: string): string {
+    return `${artist}|||${album}`;
+  }
+
+  function toggleArtist(name: string) {
+    collapsedArtists = { ...collapsedArtists, [name]: !collapsedArtists[name] };
+  }
+
+  function toggleAlbum(key: string) {
+    collapsedAlbums = { ...collapsedAlbums, [key]: !collapsedAlbums[key] };
+  }
+
+  function groupAllSelected(tracks: ApiPlayerTrack[]): boolean {
+    return tracks.length > 0 && tracks.every((t) => selectedIds.includes(t.id));
+  }
+
+  function toggleGroup(tracks: ApiPlayerTrack[]) {
+    const ids = tracks.map((t) => t.id);
+    if (groupAllSelected(tracks)) {
+      selectedIds = selectedIds.filter((id) => !ids.includes(id));
+    } else {
+      selectedIds = [...new Set([...selectedIds, ...ids])];
+    }
+  }
+
   function visLabel(v?: string): string {
     if (v === 'public_stream') return 'Stream-only';
     if (v === 'public_download') return 'Boleh download';
@@ -657,43 +711,96 @@
       {#if vaultTracks.length === 0}
         <p class="muted">Belum ada file pribadi.</p>
       {:else}
-        <div class="track-list">
-          {#each vaultTracks as t (t.id)}
-            <div class="track-row" style="grid-template-columns:auto minmax(0,1fr) auto auto auto;">
-              <input
-                type="checkbox"
-                aria-label={`Pilih ${t.title}`}
-                checked={selectedIds.includes(t.id)}
-                onchange={() => toggleSelect(t.id)}
-              />
-              <button type="button" class="track-row__meta" onclick={() => void playTrack(t, vaultTracks)}>
-                <div class="track-row__title">{t.title}</div>
-                <div class="track-row__sub">
-                  {t.artist}{t.album ? ` · ${t.album}` : ''} · {formatBytes(t.size_bytes)} · {visLabel(t.visibility)}
-                </div>
-              </button>
-              <span class="track-spec-text track-spec-text--vault track-row__spec-col">
-                {t.storage_id ? 'BYO R2' : formatAudioBadge(t)}
-              </span>
-              <span class="track-row__dur">{formatDuration(t.duration)}</span>
-              <div class="track-row__actions">
+        <div class="vault-tree">
+          {#each vaultFolders as ag (ag.artist)}
+            <div class="vault-folder">
+              <div class="vault-folder__row vault-folder__row--artist">
+                <input
+                  type="checkbox"
+                  aria-label={`Pilih semua lagu ${ag.artist}`}
+                  checked={groupAllSelected(ag.tracks)}
+                  onchange={() => toggleGroup(ag.tracks)}
+                />
                 <button
                   type="button"
-                  class="tactile-icon-btn"
-                  aria-label={`Putar ${t.title}`}
-                  onclick={() => void playTrack(t, vaultTracks)}
+                  class="vault-folder__toggle"
+                  aria-expanded={!collapsedArtists[ag.artist]}
+                  onclick={() => toggleArtist(ag.artist)}
                 >
-                  <Icon name="play" size={16} />
-                </button>
-                <button
-                  type="button"
-                  class="tactile-icon-btn"
-                  aria-label={`Hapus ${t.title}`}
-                  onclick={() => (deleteTrackTarget = t)}
-                >
-                  <Icon name="delete" size={16} />
+                  <Icon name={collapsedArtists[ag.artist] ? 'folder' : 'folder_open'} size={17} />
+                  <span class="vault-folder__name">{ag.artist}</span>
+                  <span class="t-label-sm muted">{ag.albums.length} album · {ag.tracks.length} lagu</span>
                 </button>
               </div>
+
+              {#if !collapsedArtists[ag.artist]}
+                {#each ag.albums as al (al.album)}
+                  {@const akey = albumKey(ag.artist, al.album)}
+                  <div class="vault-folder__album">
+                    <div class="vault-folder__row vault-folder__row--album">
+                      <input
+                        type="checkbox"
+                        aria-label={`Pilih album ${al.album}`}
+                        checked={groupAllSelected(al.tracks)}
+                        onchange={() => toggleGroup(al.tracks)}
+                      />
+                      <button
+                        type="button"
+                        class="vault-folder__toggle"
+                        aria-expanded={!collapsedAlbums[akey]}
+                        onclick={() => toggleAlbum(akey)}
+                      >
+                        <Icon name={collapsedAlbums[akey] ? 'folder' : 'folder_open'} size={16} />
+                        <span class="vault-folder__name">{al.album}</span>
+                        <span class="t-label-sm muted">{al.tracks.length} lagu</span>
+                      </button>
+                    </div>
+
+                    {#if !collapsedAlbums[akey]}
+                      <div class="vault-folder__tracks">
+                        {#each al.tracks as t (t.id)}
+                          <div class="vault-track">
+                            <input
+                              type="checkbox"
+                              aria-label={`Pilih ${t.title}`}
+                              checked={selectedIds.includes(t.id)}
+                              onchange={() => toggleSelect(t.id)}
+                            />
+                            <button type="button" class="track-row__meta" onclick={() => void playTrack(t, vaultTracks)}>
+                              <div class="track-row__title">{t.title}</div>
+                              <div class="track-row__sub">
+                                {formatBytes(t.size_bytes)} · {visLabel(t.visibility)}
+                              </div>
+                            </button>
+                            <span class="track-spec-text track-spec-text--vault track-row__spec-col">
+                              {t.storage_id ? 'BYO R2' : formatAudioBadge(t)}
+                            </span>
+                            <span class="track-row__dur">{formatDuration(t.duration)}</span>
+                            <div class="track-row__actions">
+                              <button
+                                type="button"
+                                class="tactile-icon-btn"
+                                aria-label={`Putar ${t.title}`}
+                                onclick={() => void playTrack(t, vaultTracks)}
+                              >
+                                <Icon name="play" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                class="tactile-icon-btn"
+                                aria-label={`Hapus ${t.title}`}
+                                onclick={() => (deleteTrackTarget = t)}
+                              >
+                                <Icon name="delete" size={16} />
+                              </button>
+                            </div>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
             </div>
           {/each}
         </div>
@@ -1010,3 +1117,81 @@
     onCancel={() => (deleteTrackTarget = null)}
   />
 </AppShell>
+
+<style>
+  .vault-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .vault-folder {
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    border-radius: 14px;
+    background: var(--surface-low, rgba(255, 255, 255, 0.03));
+    overflow: hidden;
+  }
+  .vault-folder__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .vault-folder__row--artist {
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .vault-folder__row--album {
+    padding-left: 30px;
+  }
+  .vault-folder__toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    padding: 0;
+  }
+  .vault-folder__name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .vault-folder__tracks {
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+    padding: 4px 0 6px 46px;
+    display: flex;
+    flex-direction: column;
+  }
+  .vault-track {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    gap: 10px;
+    align-items: center;
+    padding: 7px 12px 7px 2px;
+    border-radius: 10px;
+  }
+  .vault-track:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+  @media (max-width: 640px) {
+    .vault-folder__row--album {
+      padding-left: 16px;
+    }
+    .vault-folder__tracks {
+      padding-left: 20px;
+    }
+    .vault-track {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+    .vault-track .track-row__spec-col,
+    .vault-track .track-row__dur {
+      display: none;
+    }
+  }
+</style>
