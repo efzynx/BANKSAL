@@ -22,35 +22,35 @@ import (
 // ---- Fase 2: BANKSAL Native Player API (/api/v1/library/*, personal, tokens) ----
 
 type apiPlayerTrack struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title"`
-	Artist       string  `json:"artist"`
-	Album        string  `json:"album"`
-	AlbumArtist  string  `json:"album_artist,omitempty"`
-	TrackNo      int     `json:"track_no,omitempty"`
-	DiscNo       int     `json:"disc_no,omitempty"`
-	Year         int     `json:"year,omitempty"`
-	DurationMS   int64   `json:"duration_ms"`
-	Duration     int64   `json:"duration"`
-	Codec        string  `json:"codec"`
-	Container    string  `json:"container"`
-	Quality      string  `json:"quality"`
-	SampleRate   int     `json:"sample_rate,omitempty"`
-	BitDepth     int     `json:"bit_depth,omitempty"`
-	Channels     int     `json:"channels,omitempty"`
-	Bitrate      int64   `json:"bitrate,omitempty"`
-	SizeBytes    int64   `json:"size_bytes"`
-	ISRC         string  `json:"isrc,omitempty"`
-	CoverHash    string  `json:"cover_hash,omitempty"`
-	CoverURL     string  `json:"cover_url,omitempty"`
-	Scope        string  `json:"scope"`
-	Visibility   string  `json:"visibility,omitempty"`
-	DownloadAllowed bool `json:"download_allowed"`
-	StorageID    *string `json:"storage_id,omitempty"`
-	HasLyrics    bool    `json:"has_lyrics"`
-	LyricsSynced bool    `json:"lyrics_synced"`
-	Favorite     bool    `json:"favorite"`
-	AddedAt      int64   `json:"added_at"`
+	ID              string  `json:"id"`
+	Title           string  `json:"title"`
+	Artist          string  `json:"artist"`
+	Album           string  `json:"album"`
+	AlbumArtist     string  `json:"album_artist,omitempty"`
+	TrackNo         int     `json:"track_no,omitempty"`
+	DiscNo          int     `json:"disc_no,omitempty"`
+	Year            int     `json:"year,omitempty"`
+	DurationMS      int64   `json:"duration_ms"`
+	Duration        int64   `json:"duration"`
+	Codec           string  `json:"codec"`
+	Container       string  `json:"container"`
+	Quality         string  `json:"quality"`
+	SampleRate      int     `json:"sample_rate,omitempty"`
+	BitDepth        int     `json:"bit_depth,omitempty"`
+	Channels        int     `json:"channels,omitempty"`
+	Bitrate         int64   `json:"bitrate,omitempty"`
+	SizeBytes       int64   `json:"size_bytes"`
+	ISRC            string  `json:"isrc,omitempty"`
+	CoverHash       string  `json:"cover_hash,omitempty"`
+	CoverURL        string  `json:"cover_url,omitempty"`
+	Scope           string  `json:"scope"`
+	Visibility      string  `json:"visibility,omitempty"`
+	DownloadAllowed bool    `json:"download_allowed"`
+	StorageID       *string `json:"storage_id,omitempty"`
+	HasLyrics       bool    `json:"has_lyrics"`
+	LyricsSynced    bool    `json:"lyrics_synced"`
+	Favorite        bool    `json:"favorite"`
+	AddedAt         int64   `json:"added_at"`
 }
 
 func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
@@ -75,35 +75,35 @@ func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
 		downloadAllowed = false
 	}
 	return apiPlayerTrack{
-		ID:           t.ID,
-		Title:        t.Title,
-		Artist:       t.Artist,
-		Album:        t.Album,
-		AlbumArtist:  t.AlbumArtist,
-		TrackNo:      t.TrackNo,
-		DiscNo:       t.DiscNo,
-		Year:         t.Year,
-		DurationMS:   t.DurationMS,
-		Duration:     t.DurationSeconds(),
-		Codec:        t.Codec,
-		Container:    apiContainerOf(t.Codec),
-		Quality:      apiQualityOf(t.Codec),
-		SampleRate:   t.SampleRate,
-		BitDepth:     t.BitDepth,
-		Channels:     t.Channels,
-		Bitrate:      t.Bitrate,
-		SizeBytes:    t.SizeBytes,
-		ISRC:         t.ISRC,
-		CoverHash:    t.CoverHash,
-		CoverURL:     coverURL,
-		Scope:        scope,
-		Visibility:   visibility,
+		ID:              t.ID,
+		Title:           t.Title,
+		Artist:          t.Artist,
+		Album:           t.Album,
+		AlbumArtist:     t.AlbumArtist,
+		TrackNo:         t.TrackNo,
+		DiscNo:          t.DiscNo,
+		Year:            t.Year,
+		DurationMS:      t.DurationMS,
+		Duration:        t.DurationSeconds(),
+		Codec:           t.Codec,
+		Container:       apiContainerOf(t.Codec),
+		Quality:         apiQualityOf(t.Codec),
+		SampleRate:      t.SampleRate,
+		BitDepth:        t.BitDepth,
+		Channels:        t.Channels,
+		Bitrate:         t.Bitrate,
+		SizeBytes:       t.SizeBytes,
+		ISRC:            t.ISRC,
+		CoverHash:       t.CoverHash,
+		CoverURL:        coverURL,
+		Scope:           scope,
+		Visibility:      visibility,
 		DownloadAllowed: downloadAllowed,
-		StorageID:    t.StorageID,
-		HasLyrics:    t.LyricsText != "",
-		LyricsSynced: t.LyricsSynced,
-		Favorite:     fav,
-		AddedAt:      t.AddedAt,
+		StorageID:       t.StorageID,
+		HasLyrics:       t.LyricsText != "",
+		LyricsSynced:    t.LyricsSynced,
+		Favorite:        fav,
+		AddedAt:         t.AddedAt,
 	}
 }
 

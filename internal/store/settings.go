@@ -26,9 +26,9 @@ const (
 	SettingIPSalt            = "ip_salt"
 
 	// Kebijakan akses per tier (0/1). Bisa diubah admin di Pengaturan.
-	SettingStreamFree     = "stream_free"
-	SettingStreamPro      = "stream_pro"
-	SettingStreamPremium  = "stream_premium"
+	SettingStreamFree      = "stream_free"
+	SettingStreamPro       = "stream_pro"
+	SettingStreamPremium   = "stream_premium"
 	SettingDownloadFree    = "download_free"
 	SettingDownloadPro     = "download_pro"
 	SettingDownloadPremium = "download_premium"
