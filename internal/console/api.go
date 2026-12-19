@@ -78,10 +78,11 @@ func (s *server) apiUserFor(u *store.User) *apiUser {
 }
 
 type apiServer struct {
-	Version   string `json:"version"`
-	Library   string `json:"library_mode"`
-	Storage   string `json:"storage"`
-	Dashboard string `json:"dashboard,omitempty"`
+	Version          string `json:"version"`
+	Library          string `json:"library_mode"`
+	Storage          string `json:"storage"`
+	Dashboard        string `json:"dashboard,omitempty"`
+	RegistrationOpen bool   `json:"registration_open"`
 }
 
 type apiError struct {
@@ -151,9 +152,10 @@ func (s *server) sessionPayload(r *http.Request) apiSession {
 func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 	out := apiSession{
 		Server: apiServer{
-			Version: Version,
-			Library: config.LibraryLocal,
-			Storage: storageNameForAPI(s.cfg),
+			Version:          Version,
+			Library:          config.LibraryLocal,
+			Storage:          storageNameForAPI(s.cfg),
+			RegistrationOpen: s.settings().AllowRegistration != 0,
 		},
 	}
 	if !ok {

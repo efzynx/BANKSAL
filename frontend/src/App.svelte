@@ -8,6 +8,7 @@
   import LyricsSheet from './components/LyricsSheet.svelte';
   import QueueDrawer from './components/QueueDrawer.svelte';
   import LoginPage from './pages/LoginPage.svelte';
+  import RegisterPage from './pages/RegisterPage.svelte';
   import PlayerPage from './pages/PlayerPage.svelte';
   import NowPlayingPage from './pages/NowPlayingPage.svelte';
   import CollectionsPage from './pages/CollectionsPage.svelte';
@@ -36,6 +37,7 @@
   const PAGE_TITLES: Record<string, string> = {
     '/': 'Masuk · BANKSAL',
     '/masuk': 'Masuk · BANKSAL',
+    '/daftar': 'Daftar · BANKSAL',
     '/player': 'Pustaka Lossless · BANKSAL',
     '/now': 'Now Playing · BANKSAL',
     '/koleksi': 'Koleksi Pribadi · BANKSAL',
@@ -74,14 +76,14 @@
     if (session.loading) return;
 
     if (!session.authenticated) {
-      if (path !== '/masuk' && path !== '/') {
+      if (path !== '/masuk' && path !== '/daftar' && path !== '/') {
         const intended = `${path}${router.search || ''}`;
         navigate(`/masuk?next=${encodeURIComponent(intended)}`, { replace: true });
       }
       return;
     }
 
-    if (path === '/' || path === '/masuk') {
+    if (path === '/' || path === '/masuk' || path === '/daftar') {
       const sp = new URLSearchParams(router.search);
       const next = sp.get('next') ?? '';
       const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
@@ -97,8 +99,12 @@
   <main class="auth" id="main">
     <div class="loading-shell">Memeriksa sesi...</div>
   </main>
-{:else if !session.authenticated || path === '/' || path === '/masuk'}
-  <LoginPage />
+{:else if !session.authenticated || path === '/' || path === '/masuk' || path === '/daftar'}
+  {#if path === '/daftar' && session.server.registration_open !== false}
+    <RegisterPage />
+  {:else}
+    <LoginPage />
+  {/if}
 {:else if adminRoute && !isOwner()}
   <AppShell nav="player" active="player">
     <div class="page-head">

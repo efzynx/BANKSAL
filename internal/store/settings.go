@@ -26,12 +26,13 @@ const (
 	SettingIPSalt            = "ip_salt"
 
 	// Kebijakan akses per tier (0/1). Bisa diubah admin di Pengaturan.
-	SettingStreamFree      = "stream_free"
-	SettingStreamPro       = "stream_pro"
-	SettingStreamPremium   = "stream_premium"
-	SettingDownloadFree    = "download_free"
-	SettingDownloadPro     = "download_pro"
-	SettingDownloadPremium = "download_premium"
+	SettingStreamFree        = "stream_free"
+	SettingStreamPro         = "stream_pro"
+	SettingStreamPremium     = "stream_premium"
+	SettingDownloadFree      = "download_free"
+	SettingDownloadPro       = "download_pro"
+	SettingDownloadPremium   = "download_premium"
+	SettingAllowRegistration = "allow_registration"
 )
 
 // DefaultSettings dipakai sebagai cadangan bila baris settings belum di-seed
@@ -50,6 +51,7 @@ var DefaultSettings = Settings{
 	DownloadFree:      0,
 	DownloadPro:       1,
 	DownloadPremium:   1,
+	AllowRegistration: 1,
 }
 
 // Settings adalah enam angka runtime yang boleh diubah admin. Sumber kebenaran
@@ -67,6 +69,7 @@ type Settings struct {
 	DownloadFree      int // izin unduh/offline untuk tier free (0/1)
 	DownloadPro       int // izin unduh/offline untuk tier pro (0/1)
 	DownloadPremium   int // izin unduh/offline untuk tier premium (0/1)
+	AllowRegistration int // izin pendaftaran akun publik (0/1)
 }
 
 // StreamAllowed melaporkan apakah tier boleh streaming katalog global.
@@ -109,13 +112,14 @@ var settingBounds = map[string]bound{
 	SettingDownloadFree:      {0, 1},
 	SettingDownloadPro:       {0, 1},
 	SettingDownloadPremium:   {0, 1},
+	SettingAllowRegistration: {0, 1},
 }
 
 // IsBooleanSetting melaporkan apakah setelan adalah flag 0/1.
 func IsBooleanSetting(name string) bool {
 	switch name {
 	case SettingStreamFree, SettingStreamPro, SettingStreamPremium,
-		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium:
+		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium, SettingAllowRegistration:
 		return true
 	}
 	return false
@@ -145,6 +149,7 @@ var settingSeedFn = map[string]func(*config.Config) int{
 	SettingDownloadFree:      func(*config.Config) int { return 0 },
 	SettingDownloadPro:       func(*config.Config) int { return 1 },
 	SettingDownloadPremium:   func(*config.Config) int { return 1 },
+	SettingAllowRegistration: func(*config.Config) int { return 1 },
 }
 
 // TTL cache settings: perubahan admin berlaku untuk request berikutnya, dengan
@@ -298,6 +303,8 @@ func loadSettings(db *sql.DB) (Settings, error) {
 			s.DownloadPro = n
 		case SettingDownloadPremium:
 			s.DownloadPremium = n
+		case SettingAllowRegistration:
+			s.AllowRegistration = n
 		}
 	}
 	if err := rows.Err(); err != nil {
