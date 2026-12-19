@@ -187,6 +187,15 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("POST /api/v1/me/vault/uploads/{id}/complete", s.apiUserMutate(s.handleAPIVaultUploadComplete))
 	api.Handle("DELETE /api/v1/me/vault/uploads/{id}", s.apiUserMutate(s.handleAPIVaultUploadCancel))
 	api.Handle("POST /api/v1/me/vault/delete", s.apiUserMutate(s.handleAPIVaultDelete))
+	api.Handle("PATCH /api/v1/me/vault/visibility", s.apiUserMutate(s.handleAPIVaultVisibility))
+
+	// Profil akun: bio, email, avatar, ganti kata sandi
+	api.Handle("GET /api/v1/me/profile", s.apiUserGET(s.handleAPIMeProfileGet))
+	api.Handle("PATCH /api/v1/me/profile", s.apiUserMutate(s.handleAPIMeProfilePatch))
+	api.Handle("POST /api/v1/me/password", s.apiUserMutate(s.handleAPIMePasswordChange))
+	api.Handle("PUT /api/v1/me/avatar", s.apiUserMutate(s.handleAPIMeAvatarPut))
+	api.Handle("DELETE /api/v1/me/avatar", s.apiUserMutate(s.handleAPIMeAvatarDelete))
+	api.HandleFunc("GET /api/v1/users/{id}/avatar", s.handleAPIUserAvatarGet)
 	api.Handle("GET /api/v1/me/byo-storage", s.apiUserGET(s.handleAPIBYOList))
 	api.Handle("PUT /api/v1/me/byo-storage", s.apiUserMutate(s.handleAPIBYOPut))
 	api.Handle("DELETE /api/v1/me/byo-storage/{id}", s.apiUserMutate(s.handleAPIBYODelete))

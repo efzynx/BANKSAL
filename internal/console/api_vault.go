@@ -785,3 +785,34 @@ func collectAudioKeys(ctx context.Context, browser storage.Browser, prefix strin
 	}
 	return out, nil
 }
+
+// handleAPIVaultVisibility mengubah visibilitas banyak track Vault Pribadi
+// sekaligus: private, public_stream (hanya stream), atau public_download.
+func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		TrackIDs   []string `json:"track_ids"`
+		Visibility string   `json:"visibility"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if !store.ValidTrackVisibility(body.Visibility) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid visibility", Field: "visibility", Detail: "Visibilitas harus private, public_stream, atau public_download."})
+		return
+	}
+	changed, err := store.SetTracksVisibility(s.db, u.ID, body.TrackIDs, body.Visibility)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid visibility", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update visibility"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":    changed,
+		"visibility": store.NormalizeTrackVisibility(body.Visibility),
+	})
+}

@@ -22,33 +22,35 @@ import (
 // ---- Fase 2: BANKSAL Native Player API (/api/v1/library/*, personal, tokens) ----
 
 type apiPlayerTrack struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title"`
-	Artist       string  `json:"artist"`
-	Album        string  `json:"album"`
-	AlbumArtist  string  `json:"album_artist,omitempty"`
-	TrackNo      int     `json:"track_no,omitempty"`
-	DiscNo       int     `json:"disc_no,omitempty"`
-	Year         int     `json:"year,omitempty"`
-	DurationMS   int64   `json:"duration_ms"`
-	Duration     int64   `json:"duration"`
-	Codec        string  `json:"codec"`
-	Container    string  `json:"container"`
-	Quality      string  `json:"quality"`
-	SampleRate   int     `json:"sample_rate,omitempty"`
-	BitDepth     int     `json:"bit_depth,omitempty"`
-	Channels     int     `json:"channels,omitempty"`
-	Bitrate      int64   `json:"bitrate,omitempty"`
-	SizeBytes    int64   `json:"size_bytes"`
-	ISRC         string  `json:"isrc,omitempty"`
-	CoverHash    string  `json:"cover_hash,omitempty"`
-	CoverURL     string  `json:"cover_url,omitempty"`
-	Scope        string  `json:"scope"`
-	StorageID    *string `json:"storage_id,omitempty"`
-	HasLyrics    bool    `json:"has_lyrics"`
-	LyricsSynced bool    `json:"lyrics_synced"`
-	Favorite     bool    `json:"favorite"`
-	AddedAt      int64   `json:"added_at"`
+	ID              string  `json:"id"`
+	Title           string  `json:"title"`
+	Artist          string  `json:"artist"`
+	Album           string  `json:"album"`
+	AlbumArtist     string  `json:"album_artist,omitempty"`
+	TrackNo         int     `json:"track_no,omitempty"`
+	DiscNo          int     `json:"disc_no,omitempty"`
+	Year            int     `json:"year,omitempty"`
+	DurationMS      int64   `json:"duration_ms"`
+	Duration        int64   `json:"duration"`
+	Codec           string  `json:"codec"`
+	Container       string  `json:"container"`
+	Quality         string  `json:"quality"`
+	SampleRate      int     `json:"sample_rate,omitempty"`
+	BitDepth        int     `json:"bit_depth,omitempty"`
+	Channels        int     `json:"channels,omitempty"`
+	Bitrate         int64   `json:"bitrate,omitempty"`
+	SizeBytes       int64   `json:"size_bytes"`
+	ISRC            string  `json:"isrc,omitempty"`
+	CoverHash       string  `json:"cover_hash,omitempty"`
+	CoverURL        string  `json:"cover_url,omitempty"`
+	Scope           string  `json:"scope"`
+	Visibility      string  `json:"visibility,omitempty"`
+	DownloadAllowed bool    `json:"download_allowed"`
+	StorageID       *string `json:"storage_id,omitempty"`
+	HasLyrics       bool    `json:"has_lyrics"`
+	LyricsSynced    bool    `json:"lyrics_synced"`
+	Favorite        bool    `json:"favorite"`
+	AddedAt         int64   `json:"added_at"`
 }
 
 func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
@@ -60,34 +62,48 @@ func toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
 	if scope == "" {
 		scope = store.TrackScopeGlobal
 	}
+	visibility := ""
+	if scope == store.TrackScopePersonal {
+		v := t.Visibility
+		if v == "" {
+			v = store.TrackVisibilityPrivate
+		}
+		visibility = v
+	}
+	downloadAllowed := true
+	if scope == store.TrackScopePersonal && visibility == store.TrackVisibilityPublicStream {
+		downloadAllowed = false
+	}
 	return apiPlayerTrack{
-		ID:           t.ID,
-		Title:        t.Title,
-		Artist:       t.Artist,
-		Album:        t.Album,
-		AlbumArtist:  t.AlbumArtist,
-		TrackNo:      t.TrackNo,
-		DiscNo:       t.DiscNo,
-		Year:         t.Year,
-		DurationMS:   t.DurationMS,
-		Duration:     t.DurationSeconds(),
-		Codec:        t.Codec,
-		Container:    apiContainerOf(t.Codec),
-		Quality:      apiQualityOf(t.Codec),
-		SampleRate:   t.SampleRate,
-		BitDepth:     t.BitDepth,
-		Channels:     t.Channels,
-		Bitrate:      t.Bitrate,
-		SizeBytes:    t.SizeBytes,
-		ISRC:         t.ISRC,
-		CoverHash:    t.CoverHash,
-		CoverURL:     coverURL,
-		Scope:        scope,
-		StorageID:    t.StorageID,
-		HasLyrics:    t.LyricsText != "",
-		LyricsSynced: t.LyricsSynced,
-		Favorite:     fav,
-		AddedAt:      t.AddedAt,
+		ID:              t.ID,
+		Title:           t.Title,
+		Artist:          t.Artist,
+		Album:           t.Album,
+		AlbumArtist:     t.AlbumArtist,
+		TrackNo:         t.TrackNo,
+		DiscNo:          t.DiscNo,
+		Year:            t.Year,
+		DurationMS:      t.DurationMS,
+		Duration:        t.DurationSeconds(),
+		Codec:           t.Codec,
+		Container:       apiContainerOf(t.Codec),
+		Quality:         apiQualityOf(t.Codec),
+		SampleRate:      t.SampleRate,
+		BitDepth:        t.BitDepth,
+		Channels:        t.Channels,
+		Bitrate:         t.Bitrate,
+		SizeBytes:       t.SizeBytes,
+		ISRC:            t.ISRC,
+		CoverHash:       t.CoverHash,
+		CoverURL:        coverURL,
+		Scope:           scope,
+		Visibility:      visibility,
+		DownloadAllowed: downloadAllowed,
+		StorageID:       t.StorageID,
+		HasLyrics:       t.LyricsText != "",
+		LyricsSynced:    t.LyricsSynced,
+		Favorite:        fav,
+		AddedAt:         t.AddedAt,
 	}
 }
 
@@ -313,6 +329,10 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
+	if !s.streamAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		return
+	}
 
 	actor := limits.UserActorKey(u.ID)
 	exempt := limits.TrackExempt(u, t)
@@ -383,6 +403,14 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		}
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
+		return
+	}
+	if !s.streamAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		return
+	}
+	if r.URL.Query().Get("download") == "1" && !s.downloadAllowedFor(u, t) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_download_disabled", Detail: "Unduhan tidak tersedia untuk akun atau lagu ini."})
 		return
 	}
 
@@ -996,4 +1024,41 @@ func atoiDefault(raw string, def int) int {
 		return def
 	}
 	return n
+}
+
+// isOwnVaultTrack melaporkan track personal milik pemilik sesi.
+func (s *server) isOwnVaultTrack(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil || t.Scope != store.TrackScopePersonal || t.OwnerUserID == nil {
+		return false
+	}
+	return *t.OwnerUserID == u.ID
+}
+
+// streamAllowedFor menerapkan kebijakan tier untuk streaming katalog global.
+// Vault pribadi milik sendiri dan owner selalu diizinkan.
+func (s *server) streamAllowedFor(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
+		return true
+	}
+	return s.settings().StreamAllowed(u.Tier)
+}
+
+// downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
+// dan kebijakan tier unduhan. Pemilik dan owner selalu diizinkan.
+func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
+		return true
+	}
+	if t.Scope == store.TrackScopePersonal {
+		if t.Visibility != store.TrackVisibilityPublicDownload {
+			return false
+		}
+	}
+	return s.settings().DownloadAllowed(u.Tier)
 }

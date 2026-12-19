@@ -1,5 +1,6 @@
 <script lang="ts">
   import AppShell from '../components/AppShell.svelte';
+  import TierBadge from '../components/TierBadge.svelte';
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
@@ -47,7 +48,7 @@
 <AppShell nav="saya" active="saya">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Halo, {session.user?.display || session.user?.username}</h1>
+      <h1 class="t-display-lg">Halo, {session.user?.display || session.user?.username} <TierBadge tier={session.user?.tier} /></h1>
       <p class="t-body-lg muted">
         Key dan pemakaian hari ini untuk akun
         <span class="cell-key">{session.user?.username}</span>.

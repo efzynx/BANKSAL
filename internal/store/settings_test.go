@@ -30,6 +30,12 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 		BudgetHarian:      9,
 		StreamBersamaan:   4,
 		BuatKeyPerJam:     7,
+		StreamFree:        1,
+		StreamPro:         1,
+		StreamPremium:     1,
+		DownloadFree:      0,
+		DownloadPro:       1,
+		DownloadPremium:   1,
 	}
 	if s != want {
 		t.Fatalf("Settings = %+v, mau %+v", s, want)
@@ -39,8 +45,8 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatalf("hitung settings: %v", err)
 	}
-	if n != 6 {
-		t.Fatalf("baris settings = %d, mau 6", n)
+	if n != 12 {
+		t.Fatalf("baris settings = %d, mau 12", n)
 	}
 
 	if _, err := LoadSettings(nil, cfg); err == nil {

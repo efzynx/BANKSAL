@@ -14,6 +14,12 @@
     budget_harian: { min: 1, max: 10000, label: 'Budget harian' },
     stream_bersamaan: { min: 1, max: 64, label: 'Stream bersamaan' },
     buat_key_per_jam: { min: 1, max: 120, label: 'Pembuatan key per jam' },
+    stream_free: { min: 0, max: 1, label: 'Stream Free' },
+    stream_pro: { min: 0, max: 1, label: 'Stream Pro' },
+    stream_premium: { min: 0, max: 1, label: 'Stream Premium' },
+    download_free: { min: 0, max: 1, label: 'Download Free' },
+    download_pro: { min: 0, max: 1, label: 'Download Pro' },
+    download_premium: { min: 0, max: 1, label: 'Download Premium' },
   };
 
   let loading = $state(true);
@@ -30,6 +36,12 @@
     budget_harian: 20,
     stream_bersamaan: 3,
     buat_key_per_jam: 5,
+    stream_free: 1,
+    stream_pro: 1,
+    stream_premium: 1,
+    download_free: 0,
+    download_pro: 1,
+    download_premium: 1,
   });
   let budgetUsed = $state(0);
   let budgetTotal = $state(20 * 1024 * 1024 * 1024);
@@ -42,7 +54,13 @@
       form.kuota_maks_per_key !== initial.kuota_maks_per_key ||
       form.budget_harian !== initial.budget_harian ||
       form.stream_bersamaan !== initial.stream_bersamaan ||
-      form.buat_key_per_jam !== initial.buat_key_per_jam
+      form.buat_key_per_jam !== initial.buat_key_per_jam ||
+      form.stream_free !== initial.stream_free ||
+      form.stream_pro !== initial.stream_pro ||
+      form.stream_premium !== initial.stream_premium ||
+      form.download_free !== initial.download_free ||
+      form.download_pro !== initial.download_pro ||
+      form.download_premium !== initial.download_premium
     );
   });
 
@@ -53,8 +71,8 @@
     errorMsg = '';
     try {
       const res = await api.getSettings();
-      initial = { ...res.settings };
-      form = { ...res.settings };
+      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1 };
+      form = { ...initial };
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
     } catch (err) {
@@ -112,9 +130,15 @@
         budget_harian: Number(form.budget_harian),
         stream_bersamaan: Number(form.stream_bersamaan),
         buat_key_per_jam: Number(form.buat_key_per_jam),
+        stream_free: Number(form.stream_free),
+        stream_pro: Number(form.stream_pro),
+        stream_premium: Number(form.stream_premium),
+        download_free: Number(form.download_free),
+        download_pro: Number(form.download_pro),
+        download_premium: Number(form.download_premium),
       });
-      initial = { ...res.settings };
-      form = { ...res.settings };
+      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1 };
+      form = { ...initial };
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
       savedFeedback = 'Pengaturan disimpan. Berlaku untuk request berikutnya.';
@@ -346,6 +370,28 @@
           </section>
         </div>
       </div>
+
+      <section class="setting-card" aria-labelledby="set-akses" style="margin-top:20px">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="set-akses">Izin Akses per Tier</h2>
+            <p class="t-label-sm muted">Stream & unduhan katalog Global. Vault pribadi milik sendiri selalu boleh.</p>
+          </div>
+          <span class="icon-tile icon-tile--sm"><Icon name="shield_lock" size={18} /></span>
+        </div>
+        <div class="setting-card__rows">
+          {#each [['stream_free','Stream — Free'],['stream_pro','Stream — Pro'],['stream_premium','Stream — Premium'],['download_free','Download — Free'],['download_pro','Download — Pro'],['download_premium','Download — Premium']] as [key, label]}
+            <label class="setting__label" style="display:flex;align-items:center;gap:10px">
+              <input
+                type="checkbox"
+                checked={Number(form[key as keyof ApiSettingsValues]) === 1}
+                onchange={(e) => { form[key as keyof ApiSettingsValues] = e.currentTarget.checked ? 1 : 0; }}
+              />
+              <span>{label}</span>
+            </label>
+          {/each}
+        </div>
+      </section>
 
       <button type="submit" class="btn btn--primary btn--block only-mobile cta-end" disabled={saving}>
         <Icon name="check" size={15} />

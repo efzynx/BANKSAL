@@ -345,7 +345,7 @@
               <select class="select" id="quota-tier" bind:value={quotaTier}>
                 <option value="free">Free (Bawaan 1 GB)</option>
                 <option value="pro">Pro</option>
-                <option value="vvip">VVIP</option>
+                <option value="premium">Premium</option>
               </select>
               <Icon name="expand_more" size={15} />
             </div>

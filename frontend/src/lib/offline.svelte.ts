@@ -137,6 +137,9 @@ export function totalOfflineBytes(): number {
 }
 
 export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
+  if (track.download_allowed === false) {
+    throw new Error('Lagu ini hanya bisa di-stream (unduhan tidak diizinkan).');
+  }
   if (!isCacheSupported()) {
     throw new Error('Browser ini belum mendukung Cache API untuk simpan offline.');
   }

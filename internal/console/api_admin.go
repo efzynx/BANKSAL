@@ -183,7 +183,7 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 	if body.Tier != nil {
 		t := store.Tier(strings.ToLower(strings.TrimSpace(*body.Tier)))
 		if !t.Valid() {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau vvip."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau premium."})
 			return
 		}
 		patch.Tier = &t
@@ -335,6 +335,12 @@ type apiSettingsValues struct {
 	BudgetHarian      int `json:"budget_harian"`
 	StreamBersamaan   int `json:"stream_bersamaan"`
 	BuatKeyPerJam     int `json:"buat_key_per_jam"`
+	StreamFree        int `json:"stream_free"`
+	StreamPro         int `json:"stream_pro"`
+	StreamPremium     int `json:"stream_premium"`
+	DownloadFree      int `json:"download_free"`
+	DownloadPro       int `json:"download_pro"`
+	DownloadPremium   int `json:"download_premium"`
 }
 
 func (s *server) settingsPayload() map[string]any {
@@ -350,6 +356,12 @@ func (s *server) settingsPayload() map[string]any {
 			BudgetHarian:      st.BudgetHarian,
 			StreamBersamaan:   st.StreamBersamaan,
 			BuatKeyPerJam:     st.BuatKeyPerJam,
+			StreamFree:        st.StreamFree,
+			StreamPro:         st.StreamPro,
+			StreamPremium:     st.StreamPremium,
+			DownloadFree:      st.DownloadFree,
+			DownloadPro:       st.DownloadPro,
+			DownloadPremium:   st.DownloadPremium,
 		},
 		"budget_used":  used,
 		"budget_total": lim.BudgetBytes,
@@ -371,6 +383,12 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		BudgetHarian      *int `json:"budget_harian"`
 		StreamBersamaan   *int `json:"stream_bersamaan"`
 		BuatKeyPerJam     *int `json:"buat_key_per_jam"`
+		StreamFree        *int `json:"stream_free"`
+		StreamPro         *int `json:"stream_pro"`
+		StreamPremium     *int `json:"stream_premium"`
+		DownloadFree      *int `json:"download_free"`
+		DownloadPro       *int `json:"download_pro"`
+		DownloadPremium   *int `json:"download_premium"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -387,11 +405,34 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		{store.SettingBudgetHarian, body.BudgetHarian},
 		{store.SettingStreamBersamaan, body.StreamBersamaan},
 		{store.SettingBuatKeyPerJam, body.BuatKeyPerJam},
+		{store.SettingStreamFree, body.StreamFree},
+		{store.SettingStreamPro, body.StreamPro},
+		{store.SettingStreamPremium, body.StreamPremium},
+		{store.SettingDownloadFree, body.DownloadFree},
+		{store.SettingDownloadPro, body.DownloadPro},
+		{store.SettingDownloadPremium, body.DownloadPremium},
 	}
 
 	values := make(map[string]string, len(inputs))
 	for _, in := range inputs {
-		if in.val == nil || *in.val < 1 {
+		if in.val == nil {
+			if store.IsBooleanSetting(in.key) {
+				// Klien lama boleh tidak mengirim policy baru; nilai tersimpan dipertahankan.
+				continue
+			}
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: "Nilai wajib diisi."})
+			return
+		}
+		if store.IsBooleanSetting(in.key) {
+			v := *in.val
+			if v != 0 && v != 1 {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: "Nilai harus 0 atau 1."})
+				return
+			}
+			values[in.key] = strconv.Itoa(v)
+			continue
+		}
+		if *in.val < 1 {
 			detail := "Nilai tidak valid."
 			if f, ok := flashFieldText[in.key]; ok {
 				detail = f.Text

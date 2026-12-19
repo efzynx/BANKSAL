@@ -50,7 +50,10 @@ type Tier string
 const (
 	TierFree Tier = "free"
 	TierPro  Tier = "pro"
-	TierVVIP Tier = "vvip"
+	// TierPremium menggantikan nama lama vvip (migrasi v8).
+	TierPremium Tier = "premium"
+	// TierVVIP adalah alias lama untuk kompatibilitas kode internal.
+	TierVVIP Tier = TierPremium
 
 	// DefaultFreeQuotaBytes adalah kuota bawaan akun gratis (1 GiB).
 	DefaultFreeQuotaBytes int64 = 1 << 30
@@ -58,7 +61,7 @@ const (
 
 // Valid melaporkan apakah t adalah tier yang dikenal.
 func (t Tier) Valid() bool {
-	return t == TierFree || t == TierPro || t == TierVVIP
+	return t == TierFree || t == TierPro || t == TierPremium
 }
 
 // User adalah satu baris tabel users. PasswordHash adalah PHC argon2id dari
@@ -70,6 +73,9 @@ type User struct {
 	PasswordHash      string
 	Role              Role
 	Tier              Tier
+	Bio               string
+	Email             string
+	AvatarUpdatedAt   int64
 	StorageQuotaBytes int64
 	StorageUsedBytes  int64
 	BYOStorageEnabled bool
@@ -421,6 +427,7 @@ func RecalcUserStorageUsed(db *sql.DB, userID int64) (int64, error) {
 
 // userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
 const userColumns = `id, username, display_name, password_hash, role, tier,
+	bio, email, avatar_updated_at,
 	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at,
 	created_at, disabled_at, last_login_at`
 
@@ -437,6 +444,7 @@ func scanUser(s scanner) (*User, error) {
 	)
 	if err := s.Scan(
 		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier,
+		&u.Bio, &u.Email, &u.AvatarUpdatedAt,
 		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires,
 		&u.CreatedAt, &disabled, &lastSeen,
 	); err != nil {
@@ -506,4 +514,113 @@ func usernameOf(db *sql.DB, id int64) string {
 		return fmt.Sprintf("user #%d", id)
 	}
 	return name
+}
+
+// MaxBioLen dan MaxEmailLen membatasi panjang profil.
+const (
+	MaxBioLen   = 240
+	MaxEmailLen = 160
+)
+
+// UpdateUserProfile memperbarui display_name, bio, dan email akun.
+func UpdateUserProfile(db *sql.DB, id int64, displayName, bio, email string) error {
+	if db == nil {
+		return errors.New("store: UpdateUserProfile: db nil")
+	}
+	display := strings.TrimSpace(displayName)
+	if display == "" {
+		return fmt.Errorf("%w: nama tampilan wajib diisi", ErrInvalid)
+	}
+	if utf8.RuneCountInString(display) > MaxDisplayLen {
+		return fmt.Errorf("%w: nama tampilan maksimal %d karakter", ErrInvalid, MaxDisplayLen)
+	}
+	bio = strings.TrimSpace(bio)
+	if utf8.RuneCountInString(bio) > MaxBioLen {
+		return fmt.Errorf("%w: bio maksimal %d karakter", ErrInvalid, MaxBioLen)
+	}
+	email = strings.TrimSpace(email)
+	if email != "" {
+		if utf8.RuneCountInString(email) > MaxEmailLen || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+			return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
+		}
+	}
+	res, err := db.Exec(`UPDATE users SET display_name = ?, bio = ?, email = ? WHERE id = ?`, display, bio, email, id)
+	if err != nil {
+		return fmt.Errorf("store: ubah profil user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	LogEventUser(db, "user_profile", &id, nil, nil, usernameOf(db, id))
+	return nil
+}
+
+// UpdateUserPassword mengganti hash kata sandi akun dengan validasi panjang.
+func UpdateUserPassword(db *sql.DB, id int64, newPassword string) error {
+	if db == nil {
+		return errors.New("store: UpdateUserPassword: db nil")
+	}
+	hash, err := hashNewPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	if err != nil {
+		return fmt.Errorf("store: ubah password user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	LogEventUser(db, "user_password", &id, nil, nil, usernameOf(db, id))
+	return nil
+}
+
+// GetUserAvatar mengembalikan mime dan bytes avatar user.
+func GetUserAvatar(db *sql.DB, id int64) (string, []byte, int64, error) {
+	if db == nil {
+		return "", nil, 0, errors.New("store: GetUserAvatar: db nil")
+	}
+	var mime string
+	var data []byte
+	var updated int64
+	if err := db.QueryRow(`SELECT avatar_mime, avatar_data, avatar_updated_at FROM users WHERE id = ?`, id).Scan(&mime, &data, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil, 0, ErrUserNotFound
+		}
+		return "", nil, 0, fmt.Errorf("store: baca avatar user #%d: %w", id, err)
+	}
+	if len(data) == 0 || strings.TrimSpace(mime) == "" {
+		return "", nil, updated, nil
+	}
+	return mime, data, updated, nil
+}
+
+// SetUserAvatar menyimpan avatar user beserta mime dan waktu perubahan.
+func SetUserAvatar(db *sql.DB, id int64, mime string, data []byte) error {
+	if db == nil {
+		return errors.New("store: SetUserAvatar: db nil")
+	}
+	res, err := db.Exec(`UPDATE users SET avatar_mime = ?, avatar_data = ?, avatar_updated_at = ? WHERE id = ?`, mime, data, time.Now().Unix(), id)
+	if err != nil {
+		return fmt.Errorf("store: simpan avatar user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// DeleteUserAvatar menghapus avatar user.
+func DeleteUserAvatar(db *sql.DB, id int64) error {
+	if db == nil {
+		return errors.New("store: DeleteUserAvatar: db nil")
+	}
+	res, err := db.Exec(`UPDATE users SET avatar_mime = '', avatar_data = NULL, avatar_updated_at = ? WHERE id = ?`, time.Now().Unix(), id)
+	if err != nil {
+		return fmt.Errorf("store: hapus avatar user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }
