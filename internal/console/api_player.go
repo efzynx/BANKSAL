@@ -771,6 +771,59 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 	writeJSON(w, http.StatusOK, map[string]any{"history": out})
 }
 
+func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	limit := clampInt(atoiDefault(r.URL.Query().Get("limit"), 10), 1, 50)
+	stats, err := store.GetUserListeningStats(s.db, u.ID, limit)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to compute stats"})
+		return
+	}
+	ids := make([]string, len(stats.TopSongs))
+	for i, it := range stats.TopSongs {
+		ids[i] = it.Track.ID
+	}
+	favs, _ := store.FavoriteIDSet(s.db, u.ID, ids)
+
+	type apiTopArtist struct {
+		Artist string  `json:"artist"`
+		Plays  int64   `json:"plays"`
+		Ratio  float64 `json:"ratio"`
+	}
+	type apiTopSong struct {
+		Track apiPlayerTrack `json:"track"`
+		Plays int64          `json:"plays"`
+	}
+	topArtists := make([]apiTopArtist, len(stats.TopArtists))
+	for i, a := range stats.TopArtists {
+		topArtists[i] = apiTopArtist{
+			Artist: a.Artist,
+			Plays:  a.Plays,
+			Ratio:  a.Ratio,
+		}
+	}
+	topSongs := make([]apiTopSong, len(stats.TopSongs))
+	for i, it := range stats.TopSongs {
+		topSongs[i] = apiTopSong{
+			Track: toAPIPlayerTrack(it.Track, favs[it.Track.ID]),
+			Plays: it.Plays,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total_plays":      stats.TotalPlays,
+		"unique_tracks":    stats.UniqueTracks,
+		"total_listen_ms":  stats.TotalListenMS,
+		"unique_artists":   stats.UniqueArtists,
+		"hires_pct":        stats.HiResPct,
+		"top_album":        stats.TopAlbum,
+		"top_album_artist": stats.TopAlbumArtist,
+		"top_album_plays":  stats.TopAlbumPlays,
+		"top_artists":      topArtists,
+		"top_songs":        topSongs,
+		"history_capped":   false,
+	})
+}
+
 func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	var body struct {
 		TrackID          string `json:"track_id"`

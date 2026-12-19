@@ -718,3 +718,105 @@ func TestAPILibraryTrackStreamEnforcesDailyQuotaAndExemptsVaultAndVVIP(t *testin
 		}
 	}
 }
+
+func TestAPIMeStatsUncappedAndLossyExcluded(t *testing.T) {
+	h := newHarness(t)
+	owner := h.newMember("ownerstat", "rahasia-owner-123")
+
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "tr-stat-hires",
+		Path:        "stat/hires.flac",
+		Title:       "Master Track",
+		Artist:      "Ariana Grande",
+		Album:       "Eternal",
+		DurationMS:  180_000,
+		Codec:       "flac",
+		SampleRate:  96000,
+		BitDepth:    24,
+		ContentHash: "h-stat-hires",
+		Scope:       store.TrackScopeGlobal,
+	}); err != nil {
+		t.Fatalf("UpsertTrack hires: %v", err)
+	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "tr-stat-aac",
+		Path:        "stat/lossy.m4a",
+		Title:       "Lossy Track",
+		Artist:      "Linkin Park",
+		Album:       "Single",
+		DurationMS:  120_000,
+		Codec:       "aac",
+		SampleRate:  48000,
+		BitDepth:    24, // sengaja 24 agar memastikan codec lossy tetap TIDAK dihitung Hi-Res
+		ContentHash: "h-stat-aac",
+		Scope:       store.TrackScopeGlobal,
+	}); err != nil {
+		t.Fatalf("UpsertTrack aac: %v", err)
+	}
+
+	// Masukkan 250 riwayat putar (150 Hi-Res FLAC + 100 lossy AAC) melampaui batas 200 /api/v1/history.
+	for i := 0; i < 150; i++ {
+		if err := store.RecordPlay(h.db, owner.ID, "tr-stat-hires", 180_000, "rust"); err != nil {
+			t.Fatalf("RecordPlay hires %d: %v", i, err)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		if err := store.RecordPlay(h.db, owner.ID, "tr-stat-aac", 120_000, "rust"); err != nil {
+			t.Fatalf("RecordPlay aac %d: %v", i, err)
+		}
+	}
+
+	c := newAPIClient(t, h)
+	c.login("ownerstat", "rahasia-owner-123")
+	resp, body := c.do(http.MethodGet, "/api/v1/me/stats?limit=5", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/me/stats = %d body=%s", resp.StatusCode, body)
+	}
+	var got struct {
+		TotalPlays    int64  `json:"total_plays"`
+		UniqueTracks  int64  `json:"unique_tracks"`
+		TotalListenMS int64  `json:"total_listen_ms"`
+		UniqueArtists int64  `json:"unique_artists"`
+		HiResPct      int    `json:"hires_pct"`
+		HistoryCapped bool   `json:"history_capped"`
+		TopAlbum      string `json:"top_album"`
+		TopAlbumPlays int64  `json:"top_album_plays"`
+		TopArtists    []struct {
+			Artist string  `json:"artist"`
+			Plays  int64   `json:"plays"`
+			Ratio  float64 `json:"ratio"`
+		} `json:"top_artists"`
+		TopSongs []struct {
+			Plays int64          `json:"plays"`
+			Track map[string]any `json:"track"`
+		} `json:"top_songs"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode stats: %v body=%s", err, body)
+	}
+	if got.TotalPlays != 250 {
+		t.Fatalf("total_plays = %d, mau 250", got.TotalPlays)
+	}
+	if got.HistoryCapped {
+		t.Fatalf("history_capped = true, mau false")
+	}
+	if got.UniqueTracks != 2 || got.UniqueArtists != 2 {
+		t.Fatalf("unique tracks/artists = %d/%d, mau 2/2", got.UniqueTracks, got.UniqueArtists)
+	}
+	wantListen := int64(150*180_000 + 100*120_000)
+	if got.TotalListenMS != wantListen {
+		t.Fatalf("total_listen_ms = %d, mau %d", got.TotalListenMS, wantListen)
+	}
+	if got.HiResPct != 60 {
+		t.Fatalf("hires_pct = %d, mau 60 (AAC harus dikecualikan)", got.HiResPct)
+	}
+	if got.TopAlbum != "Eternal" || got.TopAlbumPlays != 150 {
+		t.Fatalf("top_album = %q (%d), mau Eternal (150)", got.TopAlbum, got.TopAlbumPlays)
+	}
+	if len(got.TopArtists) != 2 || got.TopArtists[0].Artist != "Ariana Grande" || got.TopArtists[0].Plays != 150 {
+		t.Fatalf("top_artists = %+v", got.TopArtists)
+	}
+	if len(got.TopSongs) != 2 || got.TopSongs[0].Plays != 150 || got.TopSongs[0].Track["id"] != "tr-stat-hires" {
+		t.Fatalf("top_songs = %+v", got.TopSongs)
+	}
+}
