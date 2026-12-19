@@ -189,16 +189,16 @@
       </button>
 
       {#if session.user}
-        <button
-          type="button"
+        <a
           class="rail-btn"
-          title="Keluar dari akun"
-          aria-label="Keluar"
-          disabled={loggingOut}
-          onclick={handleLogout}
+          href="/saya"
+          title={`Profil ${session.user.display || session.user.username}`}
+          aria-label="Profil dan pengaturan akun"
+          aria-current={active === 'saya' ? 'page' : undefined}
+          onclick={(e) => linkClick(e, '/saya')}
         >
-          <Icon name="logout" size={18} />
-        </button>
+          <Icon name="person" size={18} />
+        </a>
       {/if}
     </div>
   </aside>
@@ -255,16 +255,15 @@
         </span>
 
         {#if session.user}
-          <button
-            type="button"
+          <a
             class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only"
-            title="Keluar dari akun"
-            aria-label="Keluar"
-            disabled={loggingOut}
-            onclick={handleLogout}
+            href="/saya"
+            title="Profil & pengaturan akun"
+            aria-label="Profil dan pengaturan akun"
+            onclick={(e) => linkClick(e, '/saya')}
           >
-            <Icon name="logout" size={16} />
-          </button>
+            <Icon name="person" size={16} />
+          </a>
         {/if}
       </div>
     </header>

@@ -356,7 +356,12 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	ttlSec := s.presignTTLSeconds()
 	streamURL := ""
 	direct := false
-	if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
+	streamOnly := isStreamOnly(t)
+	if streamOnly {
+		// Stream-only tidak boleh mendapat URL R2 langsung (bisa diunduh penuh).
+		// Paksa proxy /media agar server bisa menolak permintaan non-Range.
+		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
+	} else if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
 		slogError(r, perr)
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
 		return
@@ -411,6 +416,11 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 	if r.URL.Query().Get("download") == "1" && !s.downloadAllowedFor(u, t) {
 		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_download_disabled", Detail: "Unduhan tidak tersedia untuk akun atau lagu ini."})
+		return
+	}
+	if isStreamOnly(t) && strings.TrimSpace(r.Header.Get("Range")) == "" {
+		// Tanpa Range berarti permintaan unduh penuh, bukan pemutaran bertahap.
+		writeJSON(w, http.StatusForbidden, apiError{Error: "stream_only", Detail: "Track ini hanya bisa di-stream (unduhan tidak diizinkan)."})
 		return
 	}
 
@@ -1046,19 +1056,27 @@ func (s *server) streamAllowedFor(u *store.User, t *store.Track) bool {
 	return s.settings().StreamAllowed(u.Tier)
 }
 
+// isStreamOnly melaporkan track Vault yang dipublikasikan untuk stream saja.
+// Stream-only tidak boleh diunduh siapa pun, termasuk pemiliknya.
+func isStreamOnly(t *store.Track) bool {
+	return t != nil && t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream
+}
+
 // downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
-// dan kebijakan tier unduhan. Pemilik dan owner selalu diizinkan.
+// dan kebijakan tier unduhan. Stream-only selalu ditolak; pemilik/owner hanya
+// dikecualikan untuk track privat atau public_download.
 func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
 	if u == nil || t == nil {
+		return false
+	}
+	if isStreamOnly(t) {
 		return false
 	}
 	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
 		return true
 	}
-	if t.Scope == store.TrackScopePersonal {
-		if t.Visibility != store.TrackVisibilityPublicDownload {
-			return false
-		}
+	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
+		return false
 	}
 	return s.settings().DownloadAllowed(u.Tier)
 }
