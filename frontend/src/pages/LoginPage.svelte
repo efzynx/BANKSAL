@@ -44,7 +44,10 @@
     errorMsg = '';
     try {
       await signIn(u, password);
-      navigate(dashboardPath(), { replace: true });
+      const sp = new URLSearchParams(window.location.search);
+      const next = sp.get('next') ?? '';
+      const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
+      navigate(safeNext, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 429) {

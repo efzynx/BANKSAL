@@ -75,13 +75,17 @@
 
     if (!session.authenticated) {
       if (path !== '/masuk' && path !== '/') {
-        navigate('/masuk', { replace: true });
+        const intended = `${path}${router.search || ''}`;
+        navigate(`/masuk?next=${encodeURIComponent(intended)}`, { replace: true });
       }
       return;
     }
 
     if (path === '/' || path === '/masuk') {
-      navigate(dashboardPath(), { replace: true });
+      const sp = new URLSearchParams(router.search);
+      const next = sp.get('next') ?? '';
+      const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
+      navigate(safeNext, { replace: true });
     }
   });
 

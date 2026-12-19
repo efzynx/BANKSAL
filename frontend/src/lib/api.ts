@@ -912,6 +912,9 @@ export const api = {
     );
   },
 
+  getLibraryTrack: (trackId: string) =>
+    request<{ track: ApiPlayerTrack }>('GET', `/api/v1/library/tracks/${encodeURIComponent(trackId)}`),
+
   getTrackStream: (trackId: string) =>
     request<ApiStreamResponse>('GET', `/api/v1/library/tracks/${encodeURIComponent(trackId)}/stream`),
 
