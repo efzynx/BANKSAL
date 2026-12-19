@@ -486,3 +486,198 @@ func ListPlayHistory(db *sql.DB, userID int64, limit int) ([]PlayEntry, error) {
 	}
 	return out, rows.Err()
 }
+
+// TopArtistStat merangkum jumlah putar per artis sepanjang waktu.
+type TopArtistStat struct {
+	Artist string
+	Plays  int64
+	Ratio  float64
+}
+
+// TopSongStat merangkum jumlah putar per lagu sepanjang waktu.
+type TopSongStat struct {
+	Track Track
+	Plays int64
+}
+
+// UserListeningStats adalah agregasi penuh seluruh riwayat putar userID (tanpa batas 200).
+type UserListeningStats struct {
+	TotalPlays     int64
+	UniqueTracks   int64
+	TotalListenMS  int64
+	UniqueArtists  int64
+	HiResPct       int
+	TopAlbum       string
+	TopAlbumArtist string
+	TopAlbumPlays  int64
+	TopArtists     []TopArtistStat
+	TopSongs       []TopSongStat
+}
+
+// GetUserListeningStats menghitung statistik mendengar sepanjang waktu milik userID
+// langsung melalui agregasi SQL pada tabel play_history (tanpa batas 200 entri).
+func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeningStats, error) {
+	if db == nil {
+		return nil, errors.New("store: GetUserListeningStats: db nil")
+	}
+	if topLimit <= 0 || topLimit > 50 {
+		topLimit = 10
+	}
+	whereScope, scopeArgs := scopeWhereClause("tracks", userID, ScopeAll)
+	baseArgs := make([]any, 0, 1+len(scopeArgs))
+	baseArgs = append(baseArgs, userID)
+	baseArgs = append(baseArgs, scopeArgs...)
+
+	var (
+		totalPlays    int64
+		uniqueTracks  int64
+		totalListenMS int64
+		uniqueArtists int64
+		hiResPlays    int64
+	)
+	err := db.QueryRow(`
+		SELECT
+			COUNT(*),
+			COUNT(DISTINCT h.track_id),
+			COALESCE(SUM(CASE WHEN h.duration_played_ms > 0 THEN h.duration_played_ms ELSE COALESCE(tracks.duration_ms, 0) END), 0),
+			COUNT(DISTINCT LOWER(TRIM(CASE WHEN COALESCE(tracks.artist, '') = '' THEN 'Unknown Artist' ELSE tracks.artist END))),
+			COALESCE(SUM(CASE
+				WHEN LOWER(TRIM(COALESCE(tracks.codec, ''))) IN ('', 'flac', 'alac', 'wav', 'aiff', 'aif', 'dsd', 'dsf', 'dff', 'pcm')
+				     AND (COALESCE(tracks.bit_depth, 0) > 16 OR COALESCE(tracks.sample_rate, 0) > 48000)
+				THEN 1 ELSE 0 END), 0)
+		FROM play_history h
+		JOIN tracks ON tracks.id = h.track_id
+		WHERE h.user_id = ? AND `+whereScope, baseArgs...,
+	).Scan(&totalPlays, &uniqueTracks, &totalListenMS, &uniqueArtists, &hiResPlays)
+	if err != nil {
+		return nil, fmt.Errorf("store: agregasi statistik putar: %w", err)
+	}
+
+	stats := &UserListeningStats{
+		TotalPlays:    totalPlays,
+		UniqueTracks:  uniqueTracks,
+		TotalListenMS: totalListenMS,
+		UniqueArtists: uniqueArtists,
+		TopAlbum:      "—",
+	}
+	if totalPlays == 0 {
+		return stats, nil
+	}
+	stats.HiResPct = int((hiResPlays * 100) / totalPlays)
+
+	// Album terfavorit
+	var (
+		albName   string
+		albArtist string
+		albPlays  int64
+	)
+	albErr := db.QueryRow(`
+		SELECT
+			CASE WHEN TRIM(COALESCE(tracks.album, '')) = '' THEN 'Single / Tanpa Album' ELSE TRIM(tracks.album) END AS alb_disp,
+			CASE WHEN TRIM(COALESCE(tracks.artist, '')) = '' THEN 'Unknown Artist' ELSE TRIM(tracks.artist) END AS art_disp,
+			COUNT(*) AS cnt
+		FROM play_history h
+		JOIN tracks ON tracks.id = h.track_id
+		WHERE h.user_id = ? AND `+whereScope+`
+		GROUP BY LOWER(art_disp), LOWER(alb_disp)
+		ORDER BY cnt DESC, alb_disp COLLATE NOCASE ASC
+		LIMIT 1`, baseArgs...,
+	).Scan(&albName, &albArtist, &albPlays)
+	if albErr == nil {
+		stats.TopAlbum = albName
+		stats.TopAlbumArtist = albArtist
+		stats.TopAlbumPlays = albPlays
+	}
+
+	// Artis teratas
+	artArgs := append(append([]any{}, baseArgs...), topLimit)
+	artRows, err := db.Query(`
+		SELECT
+			CASE WHEN TRIM(COALESCE(tracks.artist, '')) = '' THEN 'Unknown Artist' ELSE TRIM(tracks.artist) END AS art_disp,
+			COUNT(*) AS cnt
+		FROM play_history h
+		JOIN tracks ON tracks.id = h.track_id
+		WHERE h.user_id = ? AND `+whereScope+`
+		GROUP BY LOWER(art_disp)
+		ORDER BY cnt DESC, art_disp COLLATE NOCASE ASC
+		LIMIT ?`, artArgs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: top artists: %w", err)
+	}
+	defer artRows.Close()
+	var maxArt int64
+	for artRows.Next() {
+		var a TopArtistStat
+		if err := artRows.Scan(&a.Artist, &a.Plays); err != nil {
+			return nil, fmt.Errorf("store: scan top artist: %w", err)
+		}
+		if a.Plays > maxArt {
+			maxArt = a.Plays
+		}
+		stats.TopArtists = append(stats.TopArtists, a)
+	}
+	if err := artRows.Err(); err != nil {
+		return nil, err
+	}
+	if maxArt > 0 {
+		for i := range stats.TopArtists {
+			stats.TopArtists[i].Ratio = float64(stats.TopArtists[i].Plays) / float64(maxArt)
+		}
+	}
+
+	// Lagu teratas
+	songArgs := append(append([]any{}, baseArgs...), topLimit)
+	songRows, err := db.Query(`
+		SELECT COUNT(*) AS cnt, `+trackColumnsQualified+`
+		FROM play_history h
+		JOIN tracks ON tracks.id = h.track_id
+		WHERE h.user_id = ? AND `+whereScope+`
+		GROUP BY tracks.id
+		ORDER BY cnt DESC, tracks.title COLLATE NOCASE ASC
+		LIMIT ?`, songArgs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: top songs: %w", err)
+	}
+	defer songRows.Close()
+	for songRows.Next() {
+		var (
+			item                  TopSongStat
+			trackNo, discNo, year sql.NullInt64
+			ownerID               sql.NullInt64
+			storageID             sql.NullString
+			lyricsSynced          int
+		)
+		if err := songRows.Scan(
+			&item.Plays,
+			&item.Track.ID, &item.Track.Path, &item.Track.Title, &item.Track.Artist,
+			&item.Track.Album, &item.Track.AlbumArtist,
+			&trackNo, &discNo, &year, &item.Track.DurationMS, &item.Track.Codec,
+			&item.Track.SampleRate, &item.Track.BitDepth, &item.Track.Channels,
+			&item.Track.Bitrate, &item.Track.SizeBytes,
+			&item.Track.ContentHash, &item.Track.CoverHash, &item.Track.ISRC,
+			&item.Track.Scope, &ownerID, &storageID, &item.Track.LyricsText, &lyricsSynced,
+			&item.Track.AddedAt, &item.Track.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("store: scan top song: %w", err)
+		}
+		item.Track.TrackNo = int(trackNo.Int64)
+		item.Track.DiscNo = int(discNo.Int64)
+		item.Track.Year = int(year.Int64)
+		if ownerID.Valid {
+			v := ownerID.Int64
+			item.Track.OwnerUserID = &v
+		}
+		if storageID.Valid {
+			v := storageID.String
+			item.Track.StorageID = &v
+		}
+		item.Track.LyricsSynced = lyricsSynced != 0
+		stats.TopSongs = append(stats.TopSongs, item)
+	}
+	if err := songRows.Err(); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}

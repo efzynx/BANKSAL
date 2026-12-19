@@ -171,6 +171,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("DELETE /api/v1/favorites/{trackId}", s.apiUserMutate(s.handleAPIFavoriteDelete))
 	api.Handle("GET /api/v1/history", s.apiUserGET(s.handleAPIHistoryList))
 	api.Handle("POST /api/v1/history", s.apiUserMutate(s.handleAPIHistoryPost))
+	api.Handle("GET /api/v1/me/stats", s.apiUserGET(s.handleAPIMeStats))
 	api.Handle("GET /api/v1/me/subsonic-token", s.apiUserGET(s.handleAPISubsonicTokenGet))
 	api.Handle("POST /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenCreate))
 	api.Handle("DELETE /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenDelete))
