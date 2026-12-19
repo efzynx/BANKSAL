@@ -194,6 +194,24 @@ func TestAPIPlayerHybridAndPersonalCollections(t *testing.T) {
 		Artist: "Bill Evans", Album: "Blue Note", Codec: "flac",
 		SizeBytes: 25 << 20, ContentHash: "h-b1", Scope: store.TrackScopePersonal, OwnerUserID: &bob.ID,
 	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-a-pub-stream", Path: "vault/alice/PublicStream.flac", Title: "Midnight Public Stream",
+		Artist: "Public Artist", Album: "Public Single", Codec: "flac",
+		SizeBytes: 22 << 20, ContentHash: "h-a-pub-stream", Scope: store.TrackScopePersonal,
+		OwnerUserID: &alice.ID,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-a-pub-download", Path: "vault/alice/PublicDownload.flac", Title: "Midnight Public Download",
+		Artist: "Public Artist", Album: "Public Single", Codec: "flac",
+		SizeBytes: 24 << 20, ContentHash: "h-a-pub-download", Scope: store.TrackScopePersonal,
+		OwnerUserID: &alice.ID,
+	})
+	if _, err := store.SetTracksVisibility(h.db, alice.ID, []string{"tr-a-pub-stream"}, store.TrackVisibilityPublicStream); err != nil {
+		t.Fatalf("publish public_stream: %v", err)
+	}
+	if _, err := store.SetTracksVisibility(h.db, alice.ID, []string{"tr-a-pub-download"}, store.TrackVisibilityPublicDownload); err != nil {
+		t.Fatalf("publish public_download: %v", err)
+	}
 
 	cAlice := newAPIClient(t, h)
 	cAlice.login("alice", "rahasia-alice-123")
@@ -212,6 +230,27 @@ func TestAPIPlayerHybridAndPersonalCollections(t *testing.T) {
 	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks?scope=all&q=Midnight", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "tr-g1") || !strings.Contains(body, "tr-a1") || strings.Contains(body, "tr-b1") {
 		t.Fatalf("search tracks alice bocor/kurang = %d %s", resp.StatusCode, body)
+	}
+
+	// 1b. Kredit pemilik hanya muncul untuk track Vault yang dipublikasikan.
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks?scope=global&q=Midnight", nil, nil)
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `"id":"tr-a-pub-stream"`) ||
+		!strings.Contains(body, `"id":"tr-a-pub-download"`) ||
+		!strings.Contains(body, `"owner_username":"alice"`) ||
+		!strings.Contains(body, `"owner_display":"Alice"`) {
+		t.Fatalf("kredit vault publik bob = %d %s", resp.StatusCode, body)
+	}
+	if strings.Count(body, `"owner_username":"alice"`) != 2 {
+		t.Fatalf("kredit vault publik harus untuk 2 track alice = %s", body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-a1", nil, nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, "owner_username") {
+		t.Fatalf("track vault privat tidak boleh membawa kredit = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-g1", nil, nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, "owner_username") {
+		t.Fatalf("track global tidak boleh membawa kredit vault = %d %s", resp.StatusCode, body)
 	}
 
 	// 2. Alice stream track miliknya OK, tapi track Bob harus 404.

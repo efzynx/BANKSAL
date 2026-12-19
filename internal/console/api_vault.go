@@ -406,7 +406,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 	used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"outcome":    outcome.String(),
-		"track":      toAPIPlayerTrack(track, false),
+		"track":      s.toAPIPlayerTrack(track, false),
 		"used_bytes": used,
 	})
 }
