@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Icon from '../components/Icon.svelte';
   import Alert from '../components/Alert.svelte';
@@ -78,6 +79,35 @@
     void sort;
     selectedAlbum = null;
     void loadLibrary();
+  });
+
+  // Deep link share: /player?track=<id> → putar track tersebut lalu bersihkan query.
+  let deepLinkHandled = false;
+  async function handleTrackDeepLink() {
+    if (deepLinkHandled) return;
+    const sp = new URLSearchParams(window.location.search);
+    const trackId = sp.get('track')?.trim();
+    if (!trackId) return;
+    deepLinkHandled = true;
+    try {
+      const res = await api.getLibraryTrack(trackId);
+      if (res?.track) {
+        await playTrack(res.track);
+        showToast(`Memutar "${res.track.title}" dari tautan.`, 'info');
+        sp.delete('track');
+        const qs = sp.toString();
+        window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+      }
+    } catch {
+      showToast('Lagu pada tautan tidak ditemukan atau tidak dapat diakses.', 'error');
+      sp.delete('track');
+      const qs = sp.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+    }
+  }
+
+  onMount(() => {
+    void handleTrackDeepLink();
   });
 
   function onSearchInput(ev: Event) {
