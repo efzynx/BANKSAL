@@ -47,6 +47,7 @@
   let activeVaultUploadId: string | null = null;
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
   let selectedIds = $state<string[]>([]);
+  let bulkVisibility = $state<'private' | 'public_stream' | 'public_download'>('private');
   let visBusy = $state(false);
   let allSelected = $derived(vaultTracks.length > 0 && selectedIds.length === vaultTracks.length);
 
@@ -639,14 +640,14 @@
       {#if selectedIds.length > 0}
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
           <span class="t-label-sm muted">{selectedIds.length} dipilih</span>
-          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('private')}>
-            Sembunyikan (Private)
-          </button>
-          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('public_stream')}>
-            Publik: Stream-only
-          </button>
-          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility('public_download')}>
-            Publik: Boleh download
+          <label class="t-label-sm muted" for="bulk-visibility">Visibilitas</label>
+          <select id="bulk-visibility" class="input" style="max-width:220px" bind:value={bulkVisibility} disabled={visBusy}>
+            <option value="private">Private (sembunyikan)</option>
+            <option value="public_stream">Publik — stream-only</option>
+            <option value="public_download">Publik — boleh download</option>
+          </select>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility(bulkVisibility)}>
+            Terapkan
           </button>
           <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy} onclick={() => (selectedIds = [])}>
             Batal

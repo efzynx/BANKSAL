@@ -7,7 +7,7 @@
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { api, apiAssetUrl, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
-  import { session, updateSessionUser } from '../lib/session.svelte';
+  import { session, signOut, updateSessionUser } from '../lib/session.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { rp, gb } from '../lib/format';
   import { showToast } from '../lib/toast.svelte';
@@ -148,6 +148,11 @@
   $effect(() => {
     void load();
   });
+
+  async function handleLogout() {
+    await signOut();
+    navigate('/masuk', { replace: true });
+  }
 </script>
 
 <AppShell nav="saya" active="saya">
@@ -159,14 +164,20 @@
         <span class="cell-key">{session.user?.username}</span>.
       </p>
     </div>
-    <a
-      class="btn btn--primary"
-      href="/saya/key"
-      onclick={(e) => linkClick(e, '/saya/key')}
-    >
-      <Icon name="add" size={15} />
-      <span>Buat key</span>
-    </a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn--secondary" onclick={handleLogout}>
+        <Icon name="logout" size={15} />
+        <span>Keluar</span>
+      </button>
+      <a
+        class="btn btn--primary"
+        href="/saya/key"
+        onclick={(e) => linkClick(e, '/saya/key')}
+      >
+        <Icon name="add" size={15} />
+        <span>Buat key</span>
+      </a>
+    </div>
   </div>
 
   <Subnav kind="member" active="saya" />
