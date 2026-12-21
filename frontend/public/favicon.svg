@@ -1,9 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="16" fill="#131317"/>
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="#e0a75e" stroke-opacity="0.35" stroke-width="2"/>
-  <rect x="13" y="26" width="5" height="12" rx="2.5" fill="#e0a75e"/>
-  <rect x="21" y="18" width="5" height="28" rx="2.5" fill="#e0a75e"/>
-  <rect x="29.5" y="11" width="5" height="42" rx="2.5" fill="#f3c685"/>
-  <rect x="38" y="18" width="5" height="28" rx="2.5" fill="#e0a75e"/>
-  <rect x="46" y="26" width="5" height="12" rx="2.5" fill="#7cd4b7"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="64" height="64">
+  <rect width="200" height="200" rx="46" fill="#1B1410"/>
+  <g transform="translate(17 5) scale(.72)">
+    <rect x="44" y="26" width="26" height="208" rx="13" fill="#F5A524"/>
+    <circle cx="57" cy="40" r="5" fill="#1B1410"/>
+    <circle cx="124" cy="82" r="46" fill="#F5A524"/>
+    <g fill="none" stroke="#1B1410" stroke-opacity=".3" stroke-width="2">
+      <circle cx="124" cy="82" r="37"/>
+      <circle cx="124" cy="82" r="28"/>
+    </g>
+    <circle cx="124" cy="82" r="16" fill="#1B1410"/>
+    <circle cx="124" cy="82" r="3" fill="#F5A524"/>
+    <circle cx="132" cy="180" r="54" fill="#F5A524"/>
+    <g fill="none" stroke="#1B1410" stroke-opacity=".3" stroke-width="2">
+      <circle cx="132" cy="180" r="45"/>
+      <circle cx="132" cy="180" r="36"/>
+    </g>
+    <circle cx="132" cy="180" r="20" fill="#1B1410"/>
+    <circle cx="132" cy="180" r="3" fill="#F5A524"/>
+  </g>
 </svg>

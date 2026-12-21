@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
+  import BrandLogo from './BrandLogo.svelte';
   import { session, isOwner, signOut } from '../lib/session.svelte';
   import { storageJob, resetStorageJobStore } from '../lib/storageJob.svelte';
   import {
@@ -75,11 +76,11 @@
     <a
       class="rail-brand"
       href="/player"
-      title="BANKSAL · Pemutar Lossless"
+      title="BANKSAL · Private Music Library"
       aria-label="BANKSAL, ke beranda pemutar"
       onclick={(e) => linkClick(e, '/player')}
     >
-      <Icon name="graphic_eq" filled size={20} />
+      <BrandLogo size={42} />
     </a>
 
     <nav class="rail-nav" aria-label="Menu utama">
@@ -216,7 +217,7 @@
         aria-label="BANKSAL, ke pemutar"
         onclick={(e) => linkClick(e, '/player')}
       >
-        <span class="brand__mark"><Icon name="graphic_eq" filled size={16} /></span>
+        <span class="brand__mark"><BrandLogo size={28} /></span>
         <span>BANKSAL</span>
       </a>
 

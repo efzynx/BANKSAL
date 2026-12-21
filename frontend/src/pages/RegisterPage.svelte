@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
+  import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
   import { ApiError } from '../lib/api';
   import { session, signUp, dashboardPath } from '../lib/session.svelte';
@@ -72,8 +73,8 @@
 
   <div class="auth__card">
     <div class="auth__head">
-      <span class="brand__mark" style="width:40px;height:40px">
-        <Icon name="graphic_eq" filled size={20} />
+      <span class="brand__mark" style="width:42px;height:42px">
+        <BrandLogo size={42} />
       </span>
       <h1 class="t-headline-md">Daftar Akun</h1>
     </div>
