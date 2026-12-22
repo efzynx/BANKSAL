@@ -905,3 +905,100 @@ func SetTracksVisibility(db *sql.DB, ownerUserID int64, trackIDs []string, visib
 	}
 	return total, nil
 }
+
+// TrackMetadataPatch memuat field metadata opsional untuk pembaruan track Vault Pribadi.
+type TrackMetadataPatch struct {
+	Title       *string
+	Artist      *string
+	Album       *string
+	AlbumArtist *string
+	TrackNo     *int
+}
+
+// UpdatePersonalTrackMetadata memperbarui metadata dasar milik ownerUserID saja.
+// Track global maupun milik user lain mengembalikan ErrTrackNotFound.
+func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, patch TrackMetadataPatch) (*Track, error) {
+	if db == nil {
+		return nil, errors.New("store: UpdatePersonalTrackMetadata: db nil")
+	}
+	trackID = strings.TrimSpace(trackID)
+	if trackID == "" || ownerUserID <= 0 {
+		return nil, ErrTrackNotFound
+	}
+	cur, err := GetTrack(db, trackID)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Scope != TrackScopePersonal || cur.OwnerUserID == nil || *cur.OwnerUserID != ownerUserID {
+		return nil, ErrTrackNotFound
+	}
+
+	nextTitle := cur.Title
+	nextArtist := cur.Artist
+	nextAlbum := cur.Album
+	nextAlbumArtist := cur.AlbumArtist
+	nextTrackNo := cur.TrackNo
+
+	if patch.Title != nil {
+		v := strings.TrimSpace(*patch.Title)
+		if v == "" {
+			return nil, fmt.Errorf("%w: title tidak boleh kosong", ErrInvalid)
+		}
+		if len([]rune(v)) > 300 {
+			return nil, fmt.Errorf("%w: title terlalu panjang", ErrInvalid)
+		}
+		nextTitle = v
+	}
+	if patch.Artist != nil {
+		v := strings.TrimSpace(*patch.Artist)
+		if v == "" {
+			return nil, fmt.Errorf("%w: artist tidak boleh kosong", ErrInvalid)
+		}
+		if len([]rune(v)) > 300 {
+			return nil, fmt.Errorf("%w: artist terlalu panjang", ErrInvalid)
+		}
+		nextArtist = v
+	}
+	if patch.Album != nil {
+		v := strings.TrimSpace(*patch.Album)
+		if len([]rune(v)) > 300 {
+			return nil, fmt.Errorf("%w: album terlalu panjang", ErrInvalid)
+		}
+		nextAlbum = v
+	}
+	if patch.AlbumArtist != nil {
+		v := strings.TrimSpace(*patch.AlbumArtist)
+		if len([]rune(v)) > 300 {
+			return nil, fmt.Errorf("%w: album_artist terlalu panjang", ErrInvalid)
+		}
+		nextAlbumArtist = v
+	} else if patch.Artist != nil {
+		// Selaraskan album_artist agar pengelompokan album di Browse ikut berpindah.
+		nextAlbumArtist = nextArtist
+	}
+	if patch.TrackNo != nil {
+		if *patch.TrackNo < 0 || *patch.TrackNo > 9999 {
+			return nil, fmt.Errorf("%w: track_no tidak valid", ErrInvalid)
+		}
+		// Klien lama mengirim track_no=0 bila nomor track tidak diubah.
+		if *patch.TrackNo > 0 {
+			nextTrackNo = *patch.TrackNo
+		}
+	}
+
+	now := time.Now().Unix()
+	res, err := db.Exec(
+		`UPDATE tracks
+		 SET title = ?, artist = ?, album = NULLIF(?, ''), album_artist = NULLIF(?, ''), track_no = ?, updated_at = ?
+		 WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`,
+		nextTitle, nextArtist, nextAlbum, nextAlbumArtist, nextTrackNo, now, trackID, ownerUserID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: update metadata track %s: %w", trackID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrTrackNotFound
+	}
+	bumpTracksVersion()
+	return GetTrack(db, trackID)
+}
