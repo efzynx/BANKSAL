@@ -949,3 +949,88 @@ func TestPublicStreamAllowsOwnerDownloadOnly(t *testing.T) {
 		t.Fatalf("owner media download=1 = %d, mau 403", resp.StatusCode)
 	}
 }
+
+func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
+	h := newHarness(t)
+	alice := h.newMember("alice", "rahasia-alice-123")
+	bob := h.newMember("bob", "rahasia-bob-123")
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-meta-a", Path: "vault/alice/Numb.flac", Title: "Numb / Encore",
+		Artist: "Jay Z, Jay-Z, LINKIN PARK", Album: "Papercuts",
+		AlbumArtist: "Jay Z, Jay-Z, LINKIN PARK", TrackNo: 3, Codec: "flac",
+		SizeBytes: 30 << 20, ContentHash: "h-meta-a",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-meta-b", Path: "vault/bob/Other.flac", Title: "Other",
+		Artist: "Bob", Album: "Bob Album", Codec: "flac",
+		SizeBytes: 10 << 20, ContentHash: "h-meta-b",
+		Scope: store.TrackScopePersonal, OwnerUserID: &bob.ID,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-meta-global", Path: "Global/Song.flac", Title: "Global Song",
+		Artist: "Global Artist", Album: "Global Album", Codec: "flac",
+		SizeBytes: 12 << 20, ContentHash: "h-meta-g",
+		Scope: store.TrackScopeGlobal,
+	})
+
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+	cBob := newAPIClient(t, h)
+	cBob.login("bob", "rahasia-bob-123")
+
+	// 1. Alice perbarui artis + album (track_no=0 harus mempertahankan nilai lama = 3).
+	resp, body := cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"title":    "Numb / Encore",
+		"artist":   "Linkin Park",
+		"album":    "Papercuts",
+		"track_no": 0,
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `"artist":"Linkin Park"`) ||
+		!strings.Contains(body, `"album_artist":"Linkin Park"`) ||
+		!strings.Contains(body, `"track_no":3`) {
+		t.Fatalf("alice patch metadata = %d %s", resp.StatusCode, body)
+	}
+
+	// 2. Pengelompokan album & pencarian FTS5 ikut terbarui.
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/albums?scope=personal", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"artist":"Linkin Park"`) || strings.Contains(body, "Jay Z") {
+		t.Fatalf("albums personal setelah patch = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks?scope=personal&q=Linkin", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"id":"tr-meta-a"`) {
+		t.Fatalf("fts5 search setelah patch = %d %s", resp.StatusCode, body)
+	}
+
+	// 3. Validasi title kosong -> 400.
+	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"title": "   ",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty title = %d, mau 400", resp.StatusCode)
+	}
+
+	// 4. Isolasi lintas user & katalog global -> 404.
+	resp, _ = cBob.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"artist": "Hacked",
+	}, cBob.csrfHeader())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob patch alice track = %d, mau 404", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-global", map[string]any{
+		"artist": "Hacked",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("alice patch global track = %d, mau 404", resp.StatusCode)
+	}
+
+	// 5. track_no > 0 memperbarui nomor track.
+	resp, body = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"track_no": 5,
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"track_no":5`) {
+		t.Fatalf("update track_no = %d %s", resp.StatusCode, body)
+	}
+}

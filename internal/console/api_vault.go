@@ -816,3 +816,44 @@ func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request
 		"visibility": store.NormalizeTrackVisibility(body.Visibility),
 	})
 }
+
+// handleAPIVaultTrackPatch memperbarui metadata dasar satu track Vault Pribadi
+// milik pemilik sesi. Track global maupun milik user lain dijawab 404.
+func (s *server) handleAPIVaultTrackPatch(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Title       *string `json:"title"`
+		Artist      *string `json:"artist"`
+		Album       *string `json:"album"`
+		AlbumArtist *string `json:"album_artist"`
+		TrackNo     *int    `json:"track_no"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	updated, err := store.UpdatePersonalTrackMetadata(s.db, u.ID, id, store.TrackMetadataPatch{
+		Title:       body.Title,
+		Artist:      body.Artist,
+		Album:       body.Album,
+		AlbumArtist: body.AlbumArtist,
+		TrackNo:     body.TrackNo,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrTrackNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid metadata", Detail: err.Error()})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update metadata"})
+		return
+	}
+	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{updated.ID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"track": s.toAPIPlayerTrack(u.ID, *updated, favs[updated.ID]),
+	})
+}

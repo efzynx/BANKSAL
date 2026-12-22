@@ -189,6 +189,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("DELETE /api/v1/me/vault/uploads/{id}", s.apiUserMutate(s.handleAPIVaultUploadCancel))
 	api.Handle("POST /api/v1/me/vault/delete", s.apiUserMutate(s.handleAPIVaultDelete))
 	api.Handle("PATCH /api/v1/me/vault/visibility", s.apiUserMutate(s.handleAPIVaultVisibility))
+	api.Handle("PATCH /api/v1/me/vault/tracks/{id}", s.apiUserMutate(s.handleAPIVaultTrackPatch))
 
 	// Profil akun: bio, email, avatar, ganti kata sandi
 	api.Handle("GET /api/v1/me/profile", s.apiUserGET(s.handleAPIMeProfileGet))
