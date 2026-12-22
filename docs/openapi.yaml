@@ -349,10 +349,26 @@ paths:
             schema:
               type: object
               properties:
-                title: { type: string, minLength: 1, maxLength: 300 }
-                artist: { type: string, minLength: 1, maxLength: 300 }
-                album: { type: string, maxLength: 300 }
-                album_artist: { type: string, maxLength: 300 }
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+                  pattern: '.*\S.*'
+                  description: Spasi di awal/akhir di-trim di server; wajib memuat minimal 1 karakter non-spasi (maks. 300 rune setelah trim).
+                artist:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+                  pattern: '.*\S.*'
+                  description: Spasi di awal/akhir di-trim di server; wajib memuat minimal 1 karakter non-spasi (maks. 300 rune setelah trim).
+                album:
+                  type: string
+                  maxLength: 300
+                  description: Spasi di awal/akhir di-trim di server; string kosong mengosongkan album (NULL).
+                album_artist:
+                  type: string
+                  maxLength: 300
+                  description: Spasi di awal/akhir di-trim di server; jika tidak dikirim dan artist berubah, otomatis diselaraskan dengan artist.
                 track_no:
                   type: integer
                   minimum: 0

@@ -915,6 +915,10 @@ type TrackMetadataPatch struct {
 	TrackNo     *int
 }
 
+// testHookBeforeMetadataUpdate dipakai pengujian konkurensi untuk mensinkronkan
+// goroutine tepat setelah pembacaan awal dan sebelum SQL UPDATE dijalankan.
+var testHookBeforeMetadataUpdate func()
+
 // UpdatePersonalTrackMetadata memperbarui metadata dasar milik ownerUserID saja.
 // Track global maupun milik user lain mengembalikan ErrTrackNotFound.
 func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, patch TrackMetadataPatch) (*Track, error) {
@@ -934,10 +938,10 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 	}
 
 	var (
-		sets          []string
-		args          []any
-		artistChanged bool
-		nextArtist    string
+		sets       []string
+		args       []any
+		hasArtist  bool
+		nextArtist string
 	)
 
 	if patch.Title != nil {
@@ -959,10 +963,8 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: artist terlalu panjang", ErrInvalid)
 		}
-		sets = append(sets, "artist = ?")
-		args = append(args, v)
 		nextArtist = v
-		artistChanged = v != cur.Artist
+		hasArtist = true
 	}
 	if patch.Album != nil {
 		v := strings.TrimSpace(*patch.Album)
@@ -979,10 +981,15 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		}
 		sets = append(sets, "album_artist = NULLIF(?, '')")
 		args = append(args, v)
-	} else if artistChanged {
-		// Selaraskan album_artist hanya saat artist benar-benar berubah agar edit
-		// field lain pada album kompilasi tidak merusak album_artist yang ada.
-		sets = append(sets, "album_artist = NULLIF(?, '')")
+	} else if hasArtist {
+		// Evaluasi perubahan artist secara atomik terhadap nilai kolom saat UPDATE
+		// agar pembaruan paralel tidak meninggalkan album_artist basi, sambil tetap
+		// mempertahankan album_artist kompilasi ketika artist tidak berubah.
+		sets = append(sets, "album_artist = CASE WHEN artist IS NOT ? THEN NULLIF(?, '') ELSE album_artist END")
+		args = append(args, nextArtist, nextArtist)
+	}
+	if hasArtist {
+		sets = append(sets, "artist = ?")
 		args = append(args, nextArtist)
 	}
 	if patch.TrackNo != nil {
@@ -999,6 +1006,10 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 
 	if len(sets) == 0 {
 		return cur, nil
+	}
+
+	if hook := testHookBeforeMetadataUpdate; hook != nil {
+		hook()
 	}
 
 	now := time.Now().Unix()

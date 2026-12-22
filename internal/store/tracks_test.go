@@ -3,6 +3,9 @@ package store
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -209,5 +212,155 @@ func TestTracksVersionBumps(t *testing.T) {
 	}
 	if got := TracksVersion(); got <= afterInsert {
 		t.Fatalf("versi tidak naik setelah hapus: %d -> %d", afterInsert, got)
+	}
+}
+
+func strPtrTest(s string) *string { return &s }
+
+// TestUpdatePersonalTrackMetadataConcurrentPartialUpdate memverifikasi bahwa dua
+// pembaruan paralel pada field berbeda yang keduanya sudah membaca baris awal
+// sebelum salah satunya menulis tetap mempertahankan kedua perubahan.
+func TestUpdatePersonalTrackMetadataConcurrentPartialUpdate(t *testing.T) {
+	db := newTrackDB(t)
+	owner, err := CreateUser(db, CreateUserInput{
+		Username: "alice",
+		Password: strings.Repeat("x", MinPasswordLen),
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	mustUpsert(t, db, Track{
+		ID:          "tr-conc-partial",
+		Path:        "vault/alice/Song.flac",
+		Title:       "Orig Title",
+		Artist:      "Orig Artist",
+		Album:       "Orig Album",
+		AlbumArtist: "Orig Artist",
+		Codec:       "flac",
+		SizeBytes:   10 << 20,
+		ContentHash: "h-conc-partial",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner.ID,
+	})
+
+	var arrived atomic.Int32
+	bothRead := make(chan struct{})
+	release := make(chan struct{})
+	testHookBeforeMetadataUpdate = func() {
+		if arrived.Add(1) == 2 {
+			close(bothRead)
+		}
+		<-release
+	}
+	t.Cleanup(func() { testHookBeforeMetadataUpdate = nil })
+
+	var (
+		wg         sync.WaitGroup
+		err1, err2 error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err1 = UpdatePersonalTrackMetadata(db, owner.ID, "tr-conc-partial", TrackMetadataPatch{
+			Title: strPtrTest("Concurrent Title"),
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		_, err2 = UpdatePersonalTrackMetadata(db, owner.ID, "tr-conc-partial", TrackMetadataPatch{
+			Album: strPtrTest("Concurrent Album"),
+		})
+	}()
+
+	<-bothRead
+	close(release)
+	wg.Wait()
+
+	if err1 != nil || err2 != nil {
+		t.Fatalf("concurrent partial update err1=%v err2=%v", err1, err2)
+	}
+	got, err := GetTrack(db, "tr-conc-partial")
+	if err != nil {
+		t.Fatalf("GetTrack: %v", err)
+	}
+	if got.Title != "Concurrent Title" || got.Album != "Concurrent Album" {
+		t.Fatalf("lost update: title=%q album=%q", got.Title, got.Album)
+	}
+}
+
+// TestUpdatePersonalTrackMetadataConcurrentArtistSync memastikan keputusan
+// penyelarasan album_artist dievaluasi secara atomik saat UPDATE, bukan dari
+// pembacaan awal yang bisa basi akibat edit paralel lain.
+func TestUpdatePersonalTrackMetadataConcurrentArtistSync(t *testing.T) {
+	db := newTrackDB(t)
+	owner, err := CreateUser(db, CreateUserInput{
+		Username: "bob",
+		Password: strings.Repeat("x", MinPasswordLen),
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	mustUpsert(t, db, Track{
+		ID:          "tr-conc-artist",
+		Path:        "vault/bob/Race.flac",
+		Title:       "Orig",
+		Artist:      "Artist X",
+		Album:       "Mix",
+		AlbumArtist: "Artist X",
+		Codec:       "flac",
+		SizeBytes:   10 << 20,
+		ContentHash: "h-conc-artist",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner.ID,
+	})
+
+	var hookCalls atomic.Int32
+	reqARead := make(chan struct{})
+	releaseA := make(chan struct{})
+	testHookBeforeMetadataUpdate = func() {
+		// Hanya jeda panggilan pertama (Request A) tepat setelah membaca artist="Artist X".
+		if hookCalls.Add(1) == 1 {
+			close(reqARead)
+			<-releaseA
+		}
+	}
+	t.Cleanup(func() { testHookBeforeMetadataUpdate = nil })
+
+	var (
+		wg   sync.WaitGroup
+		errA error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// Request A mengirim artist="Artist X" (sama dengan nilai awal) tanpa album_artist.
+		_, errA = UpdatePersonalTrackMetadata(db, owner.ID, "tr-conc-artist", TrackMetadataPatch{
+			Title:  strPtrTest("From A"),
+			Artist: strPtrTest("Artist X"),
+		})
+	}()
+
+	<-reqARead
+	// Request B menyela dan mengubah artist + album_artist menjadi "Artist Y".
+	if _, err := UpdatePersonalTrackMetadata(db, owner.ID, "tr-conc-artist", TrackMetadataPatch{
+		Artist: strPtrTest("Artist Y"),
+	}); err != nil {
+		t.Fatalf("request B failed: %v", err)
+	}
+
+	close(releaseA)
+	wg.Wait()
+
+	if errA != nil {
+		t.Fatalf("request A failed: %v", errA)
+	}
+	got, err := GetTrack(db, "tr-conc-artist")
+	if err != nil {
+		t.Fatalf("GetTrack: %v", err)
+	}
+	if got.Artist != "Artist X" || got.AlbumArtist != "Artist X" || got.Title != "From A" {
+		t.Fatalf("concurrent artist race misgrouped: title=%q artist=%q album_artist=%q", got.Title, got.Artist, got.AlbumArtist)
 	}
 }

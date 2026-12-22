@@ -1004,12 +1004,18 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 		t.Fatalf("fts5 search setelah patch = %d %s", resp.StatusCode, body)
 	}
 
-	// 3. Validasi title kosong -> 400.
+	// 3. Validasi title / artist kosong (hanya spasi) -> 400.
 	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
 		"title": "   ",
 	}, cAlice.csrfHeader())
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty title = %d, mau 400", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"artist": "   ",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty artist = %d, mau 400", resp.StatusCode)
 	}
 
 	// 4. Isolasi lintas user & katalog global -> 404.
@@ -1061,30 +1067,4 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 	if trackNoNull != 1 {
 		t.Fatalf("track_no NULL berubah menjadi non-NULL setelah edit metadata lain")
 	}
-
-	// 7. Pembaruan paralel ke field berbeda tidak saling menimpa.
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = store.UpdatePersonalTrackMetadata(h.db, alice.ID, "tr-meta-comp", store.TrackMetadataPatch{
-			Title: strPtr("Concurrent Title"),
-		})
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = store.UpdatePersonalTrackMetadata(h.db, alice.ID, "tr-meta-comp", store.TrackMetadataPatch{
-			Album: strPtr("Concurrent Album"),
-		})
-	}()
-	wg.Wait()
-	gotComp, err := store.GetTrack(h.db, "tr-meta-comp")
-	if err != nil {
-		t.Fatalf("GetTrack tr-meta-comp: %v", err)
-	}
-	if gotComp.Title != "Concurrent Title" || gotComp.Album != "Concurrent Album" {
-		t.Fatalf("concurrent patch lost update: title=%q album=%q", gotComp.Title, gotComp.Album)
-	}
 }
-
-func strPtr(s string) *string { return &s }
