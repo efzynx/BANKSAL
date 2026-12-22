@@ -1004,12 +1004,18 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 		t.Fatalf("fts5 search setelah patch = %d %s", resp.StatusCode, body)
 	}
 
-	// 3. Validasi title kosong -> 400.
+	// 3. Validasi title / artist kosong (hanya spasi) -> 400.
 	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
 		"title": "   ",
 	}, cAlice.csrfHeader())
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty title = %d, mau 400", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"artist": "   ",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty artist = %d, mau 400", resp.StatusCode)
 	}
 
 	// 4. Isolasi lintas user & katalog global -> 404.
@@ -1032,5 +1038,33 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 	}, cAlice.csrfHeader())
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"track_no":5`) {
 		t.Fatalf("update track_no = %d %s", resp.StatusCode, body)
+	}
+
+	// 6. Edit title pada track kompilasi (artist sama) tidak menimpa album_artist.
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-meta-comp", Path: "vault/alice/Comp.flac", Title: "Orig Comp",
+		Artist: "Daft Punk", Album: "OST Mix", AlbumArtist: "Various Artists",
+		TrackNo: 0, Codec: "flac", SizeBytes: 10 << 20, ContentHash: "h-meta-comp",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+	if _, err := h.db.Exec(`UPDATE tracks SET track_no = NULL WHERE id = 'tr-meta-comp'`); err != nil {
+		t.Fatalf("set track_no null: %v", err)
+	}
+	resp, body = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-comp", map[string]any{
+		"title":    "Renamed Comp",
+		"artist":   "Daft Punk",
+		"track_no": 0,
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, `"title":"Renamed Comp"`) ||
+		!strings.Contains(body, `"album_artist":"Various Artists"`) {
+		t.Fatalf("compilation edit overwrote album_artist = %d %s", resp.StatusCode, body)
+	}
+	var trackNoNull int
+	if err := h.db.QueryRow(`SELECT CASE WHEN track_no IS NULL THEN 1 ELSE 0 END FROM tracks WHERE id = 'tr-meta-comp'`).Scan(&trackNoNull); err != nil {
+		t.Fatalf("check track_no null: %v", err)
+	}
+	if trackNoNull != 1 {
+		t.Fatalf("track_no NULL berubah menjadi non-NULL setelah edit metadata lain")
 	}
 }

@@ -915,6 +915,10 @@ type TrackMetadataPatch struct {
 	TrackNo     *int
 }
 
+// testHookBeforeMetadataUpdate dipakai pengujian konkurensi untuk mensinkronkan
+// goroutine tepat setelah pembacaan awal dan sebelum SQL UPDATE dijalankan.
+var testHookBeforeMetadataUpdate func()
+
 // UpdatePersonalTrackMetadata memperbarui metadata dasar milik ownerUserID saja.
 // Track global maupun milik user lain mengembalikan ErrTrackNotFound.
 func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, patch TrackMetadataPatch) (*Track, error) {
@@ -933,11 +937,12 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		return nil, ErrTrackNotFound
 	}
 
-	nextTitle := cur.Title
-	nextArtist := cur.Artist
-	nextAlbum := cur.Album
-	nextAlbumArtist := cur.AlbumArtist
-	nextTrackNo := cur.TrackNo
+	var (
+		sets       []string
+		args       []any
+		hasArtist  bool
+		nextArtist string
+	)
 
 	if patch.Title != nil {
 		v := strings.TrimSpace(*patch.Title)
@@ -947,7 +952,8 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: title terlalu panjang", ErrInvalid)
 		}
-		nextTitle = v
+		sets = append(sets, "title = ?")
+		args = append(args, v)
 	}
 	if patch.Artist != nil {
 		v := strings.TrimSpace(*patch.Artist)
@@ -958,41 +964,59 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 			return nil, fmt.Errorf("%w: artist terlalu panjang", ErrInvalid)
 		}
 		nextArtist = v
+		hasArtist = true
 	}
 	if patch.Album != nil {
 		v := strings.TrimSpace(*patch.Album)
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: album terlalu panjang", ErrInvalid)
 		}
-		nextAlbum = v
+		sets = append(sets, "album = NULLIF(?, '')")
+		args = append(args, v)
 	}
 	if patch.AlbumArtist != nil {
 		v := strings.TrimSpace(*patch.AlbumArtist)
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: album_artist terlalu panjang", ErrInvalid)
 		}
-		nextAlbumArtist = v
-	} else if patch.Artist != nil {
-		// Selaraskan album_artist agar pengelompokan album di Browse ikut berpindah.
-		nextAlbumArtist = nextArtist
+		sets = append(sets, "album_artist = NULLIF(?, '')")
+		args = append(args, v)
+	} else if hasArtist {
+		// Evaluasi perubahan artist secara atomik terhadap nilai kolom saat UPDATE
+		// agar pembaruan paralel tidak meninggalkan album_artist basi, sambil tetap
+		// mempertahankan album_artist kompilasi ketika artist tidak berubah.
+		sets = append(sets, "album_artist = CASE WHEN artist IS NOT ? THEN NULLIF(?, '') ELSE album_artist END")
+		args = append(args, nextArtist, nextArtist)
+	}
+	if hasArtist {
+		sets = append(sets, "artist = ?")
+		args = append(args, nextArtist)
 	}
 	if patch.TrackNo != nil {
 		if *patch.TrackNo < 0 || *patch.TrackNo > 9999 {
 			return nil, fmt.Errorf("%w: track_no tidak valid", ErrInvalid)
 		}
-		// Klien lama mengirim track_no=0 bila nomor track tidak diubah.
+		// Klien lama mengirim track_no=0 bila nomor track tidak diubah; jangan
+		// menimpa nilai NULL atau nomor track yang sudah tersimpan.
 		if *patch.TrackNo > 0 {
-			nextTrackNo = *patch.TrackNo
+			sets = append(sets, "track_no = ?")
+			args = append(args, *patch.TrackNo)
 		}
 	}
 
+	if len(sets) == 0 {
+		return cur, nil
+	}
+
+	if hook := testHookBeforeMetadataUpdate; hook != nil {
+		hook()
+	}
+
 	now := time.Now().Unix()
-	res, err := db.Exec(
-		`UPDATE tracks
-		 SET title = ?, artist = ?, album = NULLIF(?, ''), album_artist = NULLIF(?, ''), track_no = ?, updated_at = ?
-		 WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`,
-		nextTitle, nextArtist, nextAlbum, nextAlbumArtist, nextTrackNo, now, trackID, ownerUserID,
-	)
+	sets = append(sets, "updated_at = ?")
+	args = append(args, now, trackID, ownerUserID)
+	query := `UPDATE tracks SET ` + strings.Join(sets, ", ") + ` WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`
+	res, err := db.Exec(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: update metadata track %s: %w", trackID, err)
 	}
