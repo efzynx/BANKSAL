@@ -55,7 +55,7 @@ type apiPlayerTrack struct {
 	AddedAt         int64   `json:"added_at"`
 }
 
-func toAPIPlayerTrackBase(t store.Track, fav bool) apiPlayerTrack {
+func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64) apiPlayerTrack {
 	coverURL := ""
 	if t.CoverHash != "" {
 		coverURL = "/api/v1/covers/" + t.CoverHash
@@ -72,8 +72,9 @@ func toAPIPlayerTrackBase(t store.Track, fav bool) apiPlayerTrack {
 		}
 		visibility = v
 	}
+	isOwner := viewerUserID > 0 && scope == store.TrackScopePersonal && t.OwnerUserID != nil && *t.OwnerUserID == viewerUserID
 	downloadAllowed := true
-	if scope == store.TrackScopePersonal && visibility == store.TrackVisibilityPublicStream {
+	if scope == store.TrackScopePersonal && visibility == store.TrackVisibilityPublicStream && !isOwner {
 		downloadAllowed = false
 	}
 	return apiPlayerTrack{
@@ -139,8 +140,8 @@ func (s *server) attachPublicVaultOwner(out *apiPlayerTrack, t store.Track, cach
 	}
 }
 
-func (s *server) toAPIPlayerTrack(t store.Track, fav bool) apiPlayerTrack {
-	out := toAPIPlayerTrackBase(t, fav)
+func (s *server) toAPIPlayerTrack(viewerUserID int64, t store.Track, fav bool) apiPlayerTrack {
+	out := toAPIPlayerTrackBase(t, fav, viewerUserID)
 	s.attachPublicVaultOwner(&out, t, make(map[int64]*store.User))
 	return out
 }
@@ -154,7 +155,7 @@ func (s *server) toAPIPlayerTracks(userID int64, tracks []store.Track) []apiPlay
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrackBase(t, favs[t.ID])
+		out[i] = toAPIPlayerTrackBase(t, favs[t.ID], userID)
 		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	return out
@@ -320,7 +321,7 @@ func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request
 	}
 	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{t.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"track": s.toAPIPlayerTrack(*t, favs[t.ID]),
+		"track": s.toAPIPlayerTrack(u.ID, *t, favs[t.ID]),
 	})
 }
 
@@ -396,9 +397,9 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	ttlSec := s.presignTTLSeconds()
 	streamURL := ""
 	direct := false
-	streamOnly := isStreamOnly(t)
+	streamOnly := isStreamOnly(t) && !s.isOwnVaultTrack(u, t)
 	if streamOnly {
-		// Stream-only tidak boleh mendapat URL R2 langsung (bisa diunduh penuh).
+		// Stream-only untuk non-pemilik tidak boleh mendapat URL R2 langsung (bisa diunduh penuh).
 		// Paksa proxy /media agar server bisa menolak permintaan non-Range.
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	} else if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
@@ -458,7 +459,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_download_disabled", Detail: "Unduhan tidak tersedia untuk akun atau lagu ini."})
 		return
 	}
-	if isStreamOnly(t) && strings.TrimSpace(r.Header.Get("Range")) == "" {
+	if isStreamOnly(t) && !s.isOwnVaultTrack(u, t) && strings.TrimSpace(r.Header.Get("Range")) == "" {
 		// Tanpa Range berarti permintaan unduh penuh, bukan pemutaran bertahap.
 		writeJSON(w, http.StatusForbidden, apiError{Error: "stream_only", Detail: "Track ini hanya bisa di-stream (unduhan tidak diizinkan)."})
 		return
@@ -788,7 +789,7 @@ func (s *server) handleAPIFavoritesList(w http.ResponseWriter, r *http.Request, 
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrackBase(t, true)
+		out[i] = toAPIPlayerTrackBase(t, true, u.ID)
 		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
@@ -845,7 +846,7 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 			PlayedAt:         e.PlayedAt,
 			DurationPlayedMS: e.DurationPlayedMS,
 			SourceClient:     e.SourceClient,
-			Track:            s.toAPIPlayerTrack(e.Track, favs[e.Track.ID]),
+			Track:            s.toAPIPlayerTrack(u.ID, e.Track, favs[e.Track.ID]),
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": out})
@@ -885,7 +886,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	topSongs := make([]apiTopSong, len(stats.TopSongs))
 	for i, it := range stats.TopSongs {
 		topSongs[i] = apiTopSong{
-			Track: s.toAPIPlayerTrack(it.Track, favs[it.Track.ID]),
+			Track: s.toAPIPlayerTrack(u.ID, it.Track, favs[it.Track.ID]),
 			Plays: it.Plays,
 		}
 	}
@@ -1098,23 +1099,27 @@ func (s *server) streamAllowedFor(u *store.User, t *store.Track) bool {
 	return s.settings().StreamAllowed(u.Tier)
 }
 
-// isStreamOnly melaporkan track Vault yang dipublikasikan untuk stream saja.
-// Stream-only tidak boleh diunduh siapa pun, termasuk pemiliknya.
+// isStreamOnly melaporkan track Vault yang dipublikasikan untuk stream saja
+// bagi pengguna selain pemilik Vault.
 func isStreamOnly(t *store.Track) bool {
 	return t != nil && t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream
 }
 
 // downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
-// dan kebijakan tier unduhan. Stream-only selalu ditolak; pemilik/owner hanya
-// dikecualikan untuk track privat atau public_download.
+// dan kebijakan tier unduhan. Pemilik Vault selalu boleh mengunduh track
+// miliknya sendiri (termasuk saat diset public_stream); pengguna lain—bahkan
+// owner server—dilarang mengunduh track public_stream milik orang lain.
 func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
 	if u == nil || t == nil {
 		return false
 	}
+	if s.isOwnVaultTrack(u, t) {
+		return true
+	}
 	if isStreamOnly(t) {
 		return false
 	}
-	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
+	if u.IsOwner() {
 		return true
 	}
 	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {

@@ -859,3 +859,93 @@ func TestAPIMeStatsUncappedAndLossyExcluded(t *testing.T) {
 		t.Fatalf("top_songs = %+v", got.TopSongs)
 	}
 }
+
+func TestPublicStreamAllowsOwnerDownloadOnly(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeMain := newMemR2Store()
+	payload := []byte("fLaC-owner-stream-only-download-test")
+	fakeMain.seed("vault/alice/PubStream.flac", payload)
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.EncryptionKey = encKey
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "main-bucket"
+	}, fakeMain)
+
+	alice := h.newMember("alice", "rahasia-alice-123")
+	_ = h.newMember("bob", "rahasia-bob-123")
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-pub-stream-own", Path: "vault/alice/PubStream.flac", Title: "Own Stream",
+		Artist: "Alice", Album: "Singles", Codec: "flac",
+		SizeBytes: int64(len(payload)), ContentHash: "h-pub-stream-own",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+	if _, err := store.SetTracksVisibility(h.db, alice.ID, []string{"tr-pub-stream-own"}, store.TrackVisibilityPublicStream); err != nil {
+		t.Fatalf("publish public_stream: %v", err)
+	}
+
+	cAlice := newAPIClient(t, h)
+	cAlice.login("alice", "rahasia-alice-123")
+	cBob := newAPIClient(t, h)
+	cBob.login("bob", "rahasia-bob-123")
+	cOwner := newAPIClient(t, h)
+	cOwner.login(testOwnerUsername, testAdminPassword)
+
+	// 1. Alice (pemilik Vault) boleh mengunduh track public_stream miliknya sendiri.
+	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":true`) {
+		t.Fatalf("alice track detail = %d %s, mau download_allowed:true", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/me/vault/tracks", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":true`) {
+		t.Fatalf("alice vault tracks = %d %s, mau download_allowed:true", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"direct":true`) {
+		t.Fatalf("alice stream = %d %s, mau direct:true", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/media?proxy=1&download=1", nil, nil)
+	if resp.StatusCode != http.StatusOK || body != string(payload) {
+		t.Fatalf("alice media download = %d len=%d, mau 200", resp.StatusCode, len(body))
+	}
+
+	// 2. Bob (non-pemilik) hanya boleh Range stream, tidak boleh download.
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) {
+		t.Fatalf("bob track detail = %d %s, mau download_allowed:false", resp.StatusCode, body)
+	}
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"direct":false`) {
+		t.Fatalf("bob stream = %d %s, mau direct:false", resp.StatusCode, body)
+	}
+	resp, _ = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/media?proxy=1&download=1", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bob media download=1 = %d, mau 403", resp.StatusCode)
+	}
+	resp, _ = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/media?proxy=1", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bob media non-range = %d, mau 403", resp.StatusCode)
+	}
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/media?proxy=1", nil, map[string]string{
+		"Range": "bytes=0-3",
+	})
+	if resp.StatusCode != http.StatusPartialContent || body != "fLaC" {
+		t.Fatalf("bob media range = %d %q, mau 206 'fLaC'", resp.StatusCode, body)
+	}
+
+	// 3. Owner server (bukan pemilik Vault Alice) juga tidak boleh mengunduh track public_stream Alice.
+	resp, body = cOwner.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) {
+		t.Fatalf("owner track detail = %d %s, mau download_allowed:false", resp.StatusCode, body)
+	}
+	resp, _ = cOwner.do(http.MethodGet, "/api/v1/library/tracks/tr-pub-stream-own/media?proxy=1&download=1", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("owner media download=1 = %d, mau 403", resp.StatusCode)
+	}
+}
