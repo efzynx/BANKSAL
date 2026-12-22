@@ -869,7 +869,7 @@ func TestAPIMeStatsUncappedAndLossyExcluded(t *testing.T) {
 		{"month", 30},
 		{"year", 12},
 	} {
-		resp, body = c.do(http.MethodGet, "/api/v1/me/stats?limit=5&period="+tc.period+"&tz_offset=420", nil, nil)
+		resp, body = c.do(http.MethodGet, "/api/v1/me/stats?limit=5&period="+tc.period+"&tz=Asia/Jakarta&tz_offset=420", nil, nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET /api/v1/me/stats?period=%s = %d body=%s", tc.period, resp.StatusCode, body)
 		}

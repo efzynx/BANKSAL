@@ -308,10 +308,14 @@ paths:
           in: query
           schema: { type: string, enum: [all, day, week, month, year], default: all }
           description: Rentang periode agregasi & grafik (day=24 jam hari ini, week=7 hari, month=30 hari, year=12 bulan, all=sepanjang waktu).
+        - name: tz
+          in: query
+          schema: { type: string, maxLength: 64 }
+          description: Identitas zona waktu IANA klien (mis. Asia/Jakarta atau America/New_York) untuk pengelompokan kalender sadar DST. Diprioritaskan di atas tz_offset.
         - name: tz_offset
           in: query
           schema: { type: integer, minimum: -720, maximum: 840, default: 0 }
-          description: Offset zona waktu klien terhadap UTC dalam menit (mis. 420 untuk WIB UTC+7).
+          description: Fallback offset zona waktu klien terhadap UTC dalam menit bila tz tidak dikirim (mis. 420 untuk WIB UTC+7).
       responses:
         "200":
           description: Statistik mendengarkan dan deret waktu grafik
@@ -329,6 +333,21 @@ paths:
                   top_album: { type: string }
                   top_album_artist: { type: string }
                   top_album_plays: { type: integer }
+                  top_artists:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        artist: { type: string }
+                        plays: { type: integer }
+                        ratio: { type: number }
+                  top_songs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        track: { $ref: "#/components/schemas/PlayerTrack" }
+                        plays: { type: integer }
                   history_capped: { type: boolean }
                   series:
                     type: array

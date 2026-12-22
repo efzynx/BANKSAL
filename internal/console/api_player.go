@@ -856,7 +856,8 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	limit := clampInt(atoiDefault(r.URL.Query().Get("limit"), 10), 1, 50)
 	period := store.NormalizeStatsPeriod(r.URL.Query().Get("period"))
 	tzOffset := clampInt(atoiDefault(r.URL.Query().Get("tz_offset"), 0), -720, 840)
-	stats, err := store.GetUserListeningStatsForPeriod(s.db, u.ID, limit, period, tzOffset, time.Now())
+	loc := store.ResolveStatsLocation(r.URL.Query().Get("tz"), tzOffset)
+	stats, err := store.GetUserListeningStatsForPeriodInLocation(s.db, u.ID, limit, period, loc, time.Now())
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to compute stats"})

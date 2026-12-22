@@ -507,4 +507,26 @@ func TestGetUserListeningStatsForPeriod(t *testing.T) {
 	if allStats.TotalPlays != 6 {
 		t.Fatalf("all stats total_plays = %d, mau 6", allStats.TotalPlays)
 	}
+
+	// Uji DST historis: klien di America/New_York pada Desember (EST UTC-5),
+	// pemutaran pada 1 Juli 04:30 UTC (00:30 EDT lokal) harus masuk bucket 2026-07, bukan 2026-06!
+	nyLoc := ResolveStatsLocation("America/New_York", -300)
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2026, 7, 1, 4, 30, 0, 0, time.UTC), 200_000)
+	nyNow := time.Date(2026, 12, 23, 12, 0, 0, 0, nyLoc)
+	nyYear, err := GetUserListeningStatsForPeriodInLocation(db, alice.ID, 5, StatsPeriodYear, nyLoc, nyNow)
+	if err != nil {
+		t.Fatalf("ny year stats: %v", err)
+	}
+	var junePlays, julyPlays int64
+	for _, pt := range nyYear.Series {
+		switch pt.Key {
+		case "2026-06":
+			junePlays = pt.Plays
+		case "2026-07":
+			julyPlays = pt.Plays
+		}
+	}
+	if junePlays != 0 || julyPlays != 1 {
+		t.Fatalf("DST America/New_York misbucketed: 2026-06=%d 2026-07=%d (want 0 and 1)", junePlays, julyPlays)
+	}
 }
