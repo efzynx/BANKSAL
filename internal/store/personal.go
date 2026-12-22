@@ -494,14 +494,51 @@ type TopArtistStat struct {
 	Ratio  float64
 }
 
-// TopSongStat merangkum jumlah putar per lagu sepanjang waktu.
+// StatsPeriod menentukan rentang waktu agregasi statistik mendengarkan.
+type StatsPeriod string
+
+const (
+	StatsPeriodAll   StatsPeriod = "all"
+	StatsPeriodDay   StatsPeriod = "day"
+	StatsPeriodWeek  StatsPeriod = "week"
+	StatsPeriodMonth StatsPeriod = "month"
+	StatsPeriodYear  StatsPeriod = "year"
+)
+
+// NormalizeStatsPeriod memetakan parameter query period ke nilai sah (default "all").
+func NormalizeStatsPeriod(raw string) StatsPeriod {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "day", "daily", "harian", "24h":
+		return StatsPeriodDay
+	case "week", "weekly", "mingguan", "7d":
+		return StatsPeriodWeek
+	case "month", "monthly", "bulanan", "30d":
+		return StatsPeriodMonth
+	case "year", "yearly", "tahunan", "12m":
+		return StatsPeriodYear
+	default:
+		return StatsPeriodAll
+	}
+}
+
+// ListeningChartPoint adalah satu titik/batang grafik aktivitas mendengarkan.
+type ListeningChartPoint struct {
+	Key        string
+	Label      string
+	Plays      int64
+	ListenMS   int64
+	HiResPlays int64
+}
+
+// TopSongStat merangkum jumlah putar per lagu.
 type TopSongStat struct {
 	Track Track
 	Plays int64
 }
 
-// UserListeningStats adalah agregasi penuh seluruh riwayat putar userID (tanpa batas 200).
+// UserListeningStats adalah agregasi penuh riwayat putar userID (tanpa batas 200).
 type UserListeningStats struct {
+	Period         StatsPeriod
 	TotalPlays     int64
 	UniqueTracks   int64
 	TotalListenMS  int64
@@ -512,21 +549,130 @@ type UserListeningStats struct {
 	TopAlbumPlays  int64
 	TopArtists     []TopArtistStat
 	TopSongs       []TopSongStat
+	Series         []ListeningChartPoint
 }
 
 // GetUserListeningStats menghitung statistik mendengar sepanjang waktu milik userID
 // langsung melalui agregasi SQL pada tabel play_history (tanpa batas 200 entri).
 func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeningStats, error) {
+	return GetUserListeningStatsForPeriod(db, userID, topLimit, StatsPeriodAll, 0, time.Now())
+}
+
+// GetUserListeningStatsForPeriod menghitung statistik mendengar serta deret waktu
+// grafik untuk periode all/day/week/month/year dengan offset zona waktu klien (menit).
+func GetUserListeningStatsForPeriod(
+	db *sql.DB,
+	userID int64,
+	topLimit int,
+	period StatsPeriod,
+	tzOffsetMinutes int,
+	now time.Time,
+) (*UserListeningStats, error) {
 	if db == nil {
 		return nil, errors.New("store: GetUserListeningStats: db nil")
 	}
 	if topLimit <= 0 || topLimit > 50 {
 		topLimit = 10
 	}
+	period = NormalizeStatsPeriod(string(period))
+	if tzOffsetMinutes < -720 {
+		tzOffsetMinutes = -720
+	} else if tzOffsetMinutes > 840 {
+		tzOffsetMinutes = 840
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	tzOffsetSec := int64(tzOffsetMinutes) * 60
+	loc := time.FixedZone("client", int(tzOffsetSec))
+	nowLocal := now.In(loc)
+
+	var (
+		startUnix   int64
+		endUnix     int64
+		hasRange    bool
+		bucketFmt   string
+		series      []ListeningChartPoint
+		bucketIndex map[string]int
+	)
+
+	y, m, d := nowLocal.Date()
+	todayStart := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	switch period {
+	case StatsPeriodDay:
+		hasRange = true
+		startUnix = todayStart.Unix()
+		endUnix = todayStart.Add(24 * time.Hour).Unix()
+		bucketFmt = "%Y-%m-%dT%H"
+		series = make([]ListeningChartPoint, 24)
+		bucketIndex = make(map[string]int, 24)
+		for i := 0; i < 24; i++ {
+			t := todayStart.Add(time.Duration(i) * time.Hour)
+			key := t.Format("2006-01-02T15")
+			series[i] = ListeningChartPoint{Key: key, Label: fmt.Sprintf("%02d", i)}
+			bucketIndex[key] = i
+		}
+	case StatsPeriodWeek:
+		hasRange = true
+		start := todayStart.AddDate(0, 0, -6)
+		startUnix = start.Unix()
+		endUnix = todayStart.AddDate(0, 0, 1).Unix()
+		bucketFmt = "%Y-%m-%d"
+		series = make([]ListeningChartPoint, 7)
+		bucketIndex = make(map[string]int, 7)
+		for i := 0; i < 7; i++ {
+			t := start.AddDate(0, 0, i)
+			key := t.Format("2006-01-02")
+			series[i] = ListeningChartPoint{Key: key, Label: t.Format("Mon")}
+			bucketIndex[key] = i
+		}
+	case StatsPeriodMonth:
+		hasRange = true
+		start := todayStart.AddDate(0, 0, -29)
+		startUnix = start.Unix()
+		endUnix = todayStart.AddDate(0, 0, 1).Unix()
+		bucketFmt = "%Y-%m-%d"
+		series = make([]ListeningChartPoint, 30)
+		bucketIndex = make(map[string]int, 30)
+		for i := 0; i < 30; i++ {
+			t := start.AddDate(0, 0, i)
+			key := t.Format("2006-01-02")
+			series[i] = ListeningChartPoint{Key: key, Label: t.Format("02")}
+			bucketIndex[key] = i
+		}
+	case StatsPeriodYear:
+		hasRange = true
+		thisMonthStart := time.Date(y, m, 1, 0, 0, 0, 0, loc)
+		start := thisMonthStart.AddDate(0, -11, 0)
+		startUnix = start.Unix()
+		endUnix = thisMonthStart.AddDate(0, 1, 0).Unix()
+		bucketFmt = "%Y-%m"
+		series = make([]ListeningChartPoint, 12)
+		bucketIndex = make(map[string]int, 12)
+		for i := 0; i < 12; i++ {
+			t := start.AddDate(0, i, 0)
+			key := t.Format("2006-01")
+			series[i] = ListeningChartPoint{Key: key, Label: t.Format("Jan")}
+			bucketIndex[key] = i
+		}
+	}
+
 	whereScope, scopeArgs := scopeWhereClause("tracks", userID, ScopeAll)
-	baseArgs := make([]any, 0, 1+len(scopeArgs))
+	whereClause := "h.user_id = ?"
+	baseArgs := make([]any, 0, 3+len(scopeArgs))
 	baseArgs = append(baseArgs, userID)
+	if hasRange {
+		whereClause += " AND h.played_at >= ? AND h.played_at < ?"
+		baseArgs = append(baseArgs, startUnix, endUnix)
+	}
+	whereClause += " AND " + whereScope
 	baseArgs = append(baseArgs, scopeArgs...)
+
+	const hiResExpr = `CASE
+				WHEN LOWER(TRIM(COALESCE(tracks.codec, ''))) IN ('', 'flac', 'alac', 'wav', 'aiff', 'aif', 'dsd', 'dsf', 'dff', 'pcm')
+				     AND (COALESCE(tracks.bit_depth, 0) > 16 OR COALESCE(tracks.sample_rate, 0) > 48000)
+				THEN 1 ELSE 0 END`
 
 	var (
 		totalPlays    int64
@@ -541,29 +687,69 @@ func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeni
 			COUNT(DISTINCT h.track_id),
 			COALESCE(SUM(CASE WHEN h.duration_played_ms > 0 THEN h.duration_played_ms ELSE COALESCE(tracks.duration_ms, 0) END), 0),
 			COUNT(DISTINCT LOWER(TRIM(CASE WHEN COALESCE(tracks.artist, '') = '' THEN 'Unknown Artist' ELSE tracks.artist END))),
-			COALESCE(SUM(CASE
-				WHEN LOWER(TRIM(COALESCE(tracks.codec, ''))) IN ('', 'flac', 'alac', 'wav', 'aiff', 'aif', 'dsd', 'dsf', 'dff', 'pcm')
-				     AND (COALESCE(tracks.bit_depth, 0) > 16 OR COALESCE(tracks.sample_rate, 0) > 48000)
-				THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(`+hiResExpr+`), 0)
 		FROM play_history h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.user_id = ? AND `+whereScope, baseArgs...,
+		WHERE `+whereClause, baseArgs...,
 	).Scan(&totalPlays, &uniqueTracks, &totalListenMS, &uniqueArtists, &hiResPlays)
 	if err != nil {
 		return nil, fmt.Errorf("store: agregasi statistik putar: %w", err)
 	}
 
 	stats := &UserListeningStats{
+		Period:        period,
 		TotalPlays:    totalPlays,
 		UniqueTracks:  uniqueTracks,
 		TotalListenMS: totalListenMS,
 		UniqueArtists: uniqueArtists,
 		TopAlbum:      "—",
+		Series:        series,
 	}
 	if totalPlays == 0 {
 		return stats, nil
 	}
 	stats.HiResPct = int((hiResPlays * 100) / totalPlays)
+
+	// Agregasi deret waktu grafik bila periode tertentu diminta.
+	if hasRange && len(series) > 0 {
+		seriesArgs := make([]any, 0, 2+len(baseArgs))
+		seriesArgs = append(seriesArgs, bucketFmt, tzOffsetSec)
+		seriesArgs = append(seriesArgs, baseArgs...)
+		sRows, err := db.Query(`
+			SELECT
+				strftime(?, h.played_at + ?, 'unixepoch') AS bucket_key,
+				COUNT(*),
+				COALESCE(SUM(CASE WHEN h.duration_played_ms > 0 THEN h.duration_played_ms ELSE COALESCE(tracks.duration_ms, 0) END), 0),
+				COALESCE(SUM(`+hiResExpr+`), 0)
+			FROM play_history h
+			JOIN tracks ON tracks.id = h.track_id
+			WHERE `+whereClause+`
+			GROUP BY bucket_key`, seriesArgs...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("store: agregasi deret waktu statistik: %w", err)
+		}
+		defer sRows.Close()
+		for sRows.Next() {
+			var (
+				key        string
+				plays      int64
+				listenMS   int64
+				hiResCount int64
+			)
+			if err := sRows.Scan(&key, &plays, &listenMS, &hiResCount); err != nil {
+				return nil, fmt.Errorf("store: scan deret waktu statistik: %w", err)
+			}
+			if idx, ok := bucketIndex[key]; ok {
+				stats.Series[idx].Plays = plays
+				stats.Series[idx].ListenMS = listenMS
+				stats.Series[idx].HiResPlays = hiResCount
+			}
+		}
+		if err := sRows.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	// Album terfavorit
 	var (
@@ -578,7 +764,7 @@ func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeni
 			COUNT(*) AS cnt
 		FROM play_history h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.user_id = ? AND `+whereScope+`
+		WHERE `+whereClause+`
 		GROUP BY LOWER(art_disp), LOWER(alb_disp)
 		ORDER BY cnt DESC, alb_disp COLLATE NOCASE ASC
 		LIMIT 1`, baseArgs...,
@@ -597,7 +783,7 @@ func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeni
 			COUNT(*) AS cnt
 		FROM play_history h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.user_id = ? AND `+whereScope+`
+		WHERE `+whereClause+`
 		GROUP BY LOWER(art_disp)
 		ORDER BY cnt DESC, art_disp COLLATE NOCASE ASC
 		LIMIT ?`, artArgs...,
@@ -632,7 +818,7 @@ func GetUserListeningStats(db *sql.DB, userID int64, topLimit int) (*UserListeni
 		SELECT COUNT(*) AS cnt, `+trackColumnsQualified+`
 		FROM play_history h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.user_id = ? AND `+whereScope+`
+		WHERE `+whereClause+`
 		GROUP BY tracks.id
 		ORDER BY cnt DESC, tracks.title COLLATE NOCASE ASC
 		LIMIT ?`, songArgs...,

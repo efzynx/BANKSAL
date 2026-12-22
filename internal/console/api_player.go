@@ -854,7 +854,9 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 
 func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	limit := clampInt(atoiDefault(r.URL.Query().Get("limit"), 10), 1, 50)
-	stats, err := store.GetUserListeningStats(s.db, u.ID, limit)
+	period := store.NormalizeStatsPeriod(r.URL.Query().Get("period"))
+	tzOffset := clampInt(atoiDefault(r.URL.Query().Get("tz_offset"), 0), -720, 840)
+	stats, err := store.GetUserListeningStatsForPeriod(s.db, u.ID, limit, period, tzOffset, time.Now())
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to compute stats"})
@@ -875,6 +877,13 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 		Track apiPlayerTrack `json:"track"`
 		Plays int64          `json:"plays"`
 	}
+	type apiSeriesPoint struct {
+		Key        string `json:"key"`
+		Label      string `json:"label"`
+		Plays      int64  `json:"plays"`
+		ListenMS   int64  `json:"listen_ms"`
+		HiResPlays int64  `json:"hires_plays"`
+	}
 	topArtists := make([]apiTopArtist, len(stats.TopArtists))
 	for i, a := range stats.TopArtists {
 		topArtists[i] = apiTopArtist{
@@ -890,7 +899,18 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 			Plays: it.Plays,
 		}
 	}
+	series := make([]apiSeriesPoint, len(stats.Series))
+	for i, pt := range stats.Series {
+		series[i] = apiSeriesPoint{
+			Key:        pt.Key,
+			Label:      pt.Label,
+			Plays:      pt.Plays,
+			ListenMS:   pt.ListenMS,
+			HiResPlays: pt.HiResPlays,
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"period":           string(stats.Period),
 		"total_plays":      stats.TotalPlays,
 		"unique_tracks":    stats.UniqueTracks,
 		"total_listen_ms":  stats.TotalListenMS,
@@ -901,6 +921,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 		"top_album_plays":  stats.TopAlbumPlays,
 		"top_artists":      topArtists,
 		"top_songs":        topSongs,
+		"series":           series,
 		"history_capped":   false,
 	})
 }

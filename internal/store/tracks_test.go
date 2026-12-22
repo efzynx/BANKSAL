@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // newTrackDB membuka DB sementara yang sudah dimigrasi ke skema terbaru.
@@ -362,5 +363,148 @@ func TestUpdatePersonalTrackMetadataConcurrentArtistSync(t *testing.T) {
 	}
 	if got.Artist != "Artist X" || got.AlbumArtist != "Artist X" || got.Title != "From A" {
 		t.Fatalf("concurrent artist race misgrouped: title=%q artist=%q album_artist=%q", got.Title, got.Artist, got.AlbumArtist)
+	}
+}
+
+func TestGetUserListeningStatsForPeriod(t *testing.T) {
+	db := newTrackDB(t)
+	alice, err := CreateUser(db, CreateUserInput{
+		Username: "statalice",
+		Password: strings.Repeat("x", MinPasswordLen),
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+	bob, err := CreateUser(db, CreateUserInput{
+		Username: "statbob",
+		Password: strings.Repeat("y", MinPasswordLen),
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	mustUpsert(t, db, Track{
+		ID:          "tr-per-hires",
+		Path:        "global/HiRes.flac",
+		Title:       "HiRes Song",
+		Artist:      "Tulus",
+		Album:       "Monokrom",
+		Codec:       "flac",
+		BitDepth:    24,
+		SampleRate:  96000,
+		DurationMS:  200_000,
+		ContentHash: "h-per-hires",
+		Scope:       TrackScopeGlobal,
+	})
+	mustUpsert(t, db, Track{
+		ID:          "tr-per-aac",
+		Path:        "global/Lossy.m4a",
+		Title:       "Lossy Song",
+		Artist:      "Hindia",
+		Album:       "Lagipula",
+		Codec:       "aac",
+		BitDepth:    24, // tidak boleh dihitung Hi-Res karena codec lossy
+		SampleRate:  48000,
+		DurationMS:  120_000,
+		ContentHash: "h-per-aac",
+		Scope:       TrackScopeGlobal,
+	})
+	mustUpsert(t, db, Track{
+		ID:          "tr-per-bob-priv",
+		Path:        "vault/bob/Secret.flac",
+		Title:       "Secret",
+		Artist:      "Bob",
+		Album:       "Private",
+		Codec:       "flac",
+		BitDepth:    24,
+		SampleRate:  96000,
+		DurationMS:  180_000,
+		ContentHash: "h-per-bob",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &bob.ID,
+	})
+
+	// Simulasikan waktu sekarang: 2026-12-23 04:30 WIB (UTC+7 -> tzOffset = +420 menit).
+	wib := time.FixedZone("WIB", 7*3600)
+	now := time.Date(2026, 12, 23, 4, 30, 0, 0, wib)
+
+	insertPlay := func(uid int64, trackID string, ts time.Time, durMS int64) {
+		t.Helper()
+		if _, err := db.Exec(
+			`INSERT INTO play_history (user_id, track_id, played_at, duration_played_ms, source_client)
+			 VALUES (?, ?, ?, ?, 'test')`,
+			uid, trackID, ts.Unix(), durMS,
+		); err != nil {
+			t.Fatalf("insert play_history: %v", err)
+		}
+	}
+
+	// 1. Hari ini pukul 00:15 WIB (di UTC masih 22 Des 17:15 -> harus masuk bucket 2026-12-23T00!).
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2026, 12, 23, 0, 15, 0, 0, wib), 200_000)
+	// 2. Hari ini pukul 03:45 WIB (lossy AAC -> tidak masuk hires_plays).
+	insertPlay(alice.ID, "tr-per-aac", time.Date(2026, 12, 23, 3, 45, 0, 0, wib), 120_000)
+	// 3. 3 hari lalu (masuk week, month, year).
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2026, 12, 20, 14, 0, 0, 0, wib), 200_000)
+	// 4. 15 hari lalu (masuk month, year; tidak masuk week).
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2026, 12, 8, 10, 0, 0, 0, wib), 200_000)
+	// 5. 4 bulan lalu (masuk year; tidak masuk month).
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2026, 8, 15, 9, 0, 0, 0, wib), 200_000)
+	// 6. 2 tahun lalu (hanya masuk all).
+	insertPlay(alice.ID, "tr-per-hires", time.Date(2024, 5, 1, 12, 0, 0, 0, wib), 200_000)
+	// 7. Riwayat milik Bob & track private Bob tidak boleh muncul di statistik Alice.
+	insertPlay(bob.ID, "tr-per-bob-priv", time.Date(2026, 12, 23, 2, 0, 0, 0, wib), 180_000)
+
+	dayStats, err := GetUserListeningStatsForPeriod(db, alice.ID, 5, StatsPeriodDay, 420, now)
+	if err != nil {
+		t.Fatalf("day stats: %v", err)
+	}
+	if len(dayStats.Series) != 24 || dayStats.TotalPlays != 2 || dayStats.HiResPct != 50 {
+		t.Fatalf("day stats mismatch: len=%d plays=%d hires=%d%%", len(dayStats.Series), dayStats.TotalPlays, dayStats.HiResPct)
+	}
+	if dayStats.Series[0].Key != "2026-12-23T00" || dayStats.Series[0].Plays != 1 || dayStats.Series[0].HiResPlays != 1 {
+		t.Fatalf("day bucket 00 = %+v", dayStats.Series[0])
+	}
+	if dayStats.Series[3].Key != "2026-12-23T03" || dayStats.Series[3].Plays != 1 || dayStats.Series[3].HiResPlays != 0 {
+		t.Fatalf("day bucket 03 = %+v", dayStats.Series[3])
+	}
+
+	weekStats, err := GetUserListeningStatsForPeriod(db, alice.ID, 5, StatsPeriodWeek, 420, now)
+	if err != nil {
+		t.Fatalf("week stats: %v", err)
+	}
+	if len(weekStats.Series) != 7 || weekStats.TotalPlays != 3 {
+		t.Fatalf("week stats mismatch: len=%d plays=%d", len(weekStats.Series), weekStats.TotalPlays)
+	}
+	if weekStats.Series[6].Key != "2026-12-23" || weekStats.Series[6].Plays != 2 {
+		t.Fatalf("week last bucket = %+v", weekStats.Series[6])
+	}
+
+	monthStats, err := GetUserListeningStatsForPeriod(db, alice.ID, 5, StatsPeriodMonth, 420, now)
+	if err != nil {
+		t.Fatalf("month stats: %v", err)
+	}
+	if len(monthStats.Series) != 30 || monthStats.TotalPlays != 4 {
+		t.Fatalf("month stats mismatch: len=%d plays=%d", len(monthStats.Series), monthStats.TotalPlays)
+	}
+
+	yearStats, err := GetUserListeningStatsForPeriod(db, alice.ID, 5, StatsPeriodYear, 420, now)
+	if err != nil {
+		t.Fatalf("year stats: %v", err)
+	}
+	if len(yearStats.Series) != 12 || yearStats.TotalPlays != 5 {
+		t.Fatalf("year stats mismatch: len=%d plays=%d", len(yearStats.Series), yearStats.TotalPlays)
+	}
+	if yearStats.Series[11].Key != "2026-12" || yearStats.Series[11].Plays != 4 {
+		t.Fatalf("year last bucket = %+v", yearStats.Series[11])
+	}
+
+	allStats, err := GetUserListeningStats(db, alice.ID, 5)
+	if err != nil {
+		t.Fatalf("all stats: %v", err)
+	}
+	if allStats.TotalPlays != 6 {
+		t.Fatalf("all stats total_plays = %d, mau 6", allStats.TotalPlays)
 	}
 }

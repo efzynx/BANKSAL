@@ -297,6 +297,50 @@ paths:
       summary: Catat satu pemutaran lagu
       responses: { "201": { description: Tercatat } }
 
+  /api/v1/me/stats:
+    get:
+      summary: Statistik mendengarkan penuh (agregasi SQL tanpa batas 200) beserta grafik per periode
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        - name: period
+          in: query
+          schema: { type: string, enum: [all, day, week, month, year], default: all }
+          description: Rentang periode agregasi & grafik (day=24 jam hari ini, week=7 hari, month=30 hari, year=12 bulan, all=sepanjang waktu).
+        - name: tz_offset
+          in: query
+          schema: { type: integer, minimum: -720, maximum: 840, default: 0 }
+          description: Offset zona waktu klien terhadap UTC dalam menit (mis. 420 untuk WIB UTC+7).
+      responses:
+        "200":
+          description: Statistik mendengarkan dan deret waktu grafik
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  period: { type: string }
+                  total_plays: { type: integer }
+                  unique_tracks: { type: integer }
+                  total_listen_ms: { type: integer }
+                  unique_artists: { type: integer }
+                  hires_pct: { type: integer }
+                  top_album: { type: string }
+                  top_album_artist: { type: string }
+                  top_album_plays: { type: integer }
+                  history_capped: { type: boolean }
+                  series:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        label: { type: string }
+                        plays: { type: integer }
+                        listen_ms: { type: integer }
+                        hires_plays: { type: integer }
+
   /api/v1/me/subsonic-token:
     get:
       summary: Status App Password OpenSubsonic akun aktif
