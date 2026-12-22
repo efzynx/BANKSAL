@@ -933,11 +933,12 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		return nil, ErrTrackNotFound
 	}
 
-	nextTitle := cur.Title
-	nextArtist := cur.Artist
-	nextAlbum := cur.Album
-	nextAlbumArtist := cur.AlbumArtist
-	nextTrackNo := cur.TrackNo
+	var (
+		sets          []string
+		args          []any
+		artistChanged bool
+		nextArtist    string
+	)
 
 	if patch.Title != nil {
 		v := strings.TrimSpace(*patch.Title)
@@ -947,7 +948,8 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: title terlalu panjang", ErrInvalid)
 		}
-		nextTitle = v
+		sets = append(sets, "title = ?")
+		args = append(args, v)
 	}
 	if patch.Artist != nil {
 		v := strings.TrimSpace(*patch.Artist)
@@ -957,42 +959,53 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: artist terlalu panjang", ErrInvalid)
 		}
+		sets = append(sets, "artist = ?")
+		args = append(args, v)
 		nextArtist = v
+		artistChanged = v != cur.Artist
 	}
 	if patch.Album != nil {
 		v := strings.TrimSpace(*patch.Album)
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: album terlalu panjang", ErrInvalid)
 		}
-		nextAlbum = v
+		sets = append(sets, "album = NULLIF(?, '')")
+		args = append(args, v)
 	}
 	if patch.AlbumArtist != nil {
 		v := strings.TrimSpace(*patch.AlbumArtist)
 		if len([]rune(v)) > 300 {
 			return nil, fmt.Errorf("%w: album_artist terlalu panjang", ErrInvalid)
 		}
-		nextAlbumArtist = v
-	} else if patch.Artist != nil {
-		// Selaraskan album_artist agar pengelompokan album di Browse ikut berpindah.
-		nextAlbumArtist = nextArtist
+		sets = append(sets, "album_artist = NULLIF(?, '')")
+		args = append(args, v)
+	} else if artistChanged {
+		// Selaraskan album_artist hanya saat artist benar-benar berubah agar edit
+		// field lain pada album kompilasi tidak merusak album_artist yang ada.
+		sets = append(sets, "album_artist = NULLIF(?, '')")
+		args = append(args, nextArtist)
 	}
 	if patch.TrackNo != nil {
 		if *patch.TrackNo < 0 || *patch.TrackNo > 9999 {
 			return nil, fmt.Errorf("%w: track_no tidak valid", ErrInvalid)
 		}
-		// Klien lama mengirim track_no=0 bila nomor track tidak diubah.
+		// Klien lama mengirim track_no=0 bila nomor track tidak diubah; jangan
+		// menimpa nilai NULL atau nomor track yang sudah tersimpan.
 		if *patch.TrackNo > 0 {
-			nextTrackNo = *patch.TrackNo
+			sets = append(sets, "track_no = ?")
+			args = append(args, *patch.TrackNo)
 		}
 	}
 
+	if len(sets) == 0 {
+		return cur, nil
+	}
+
 	now := time.Now().Unix()
-	res, err := db.Exec(
-		`UPDATE tracks
-		 SET title = ?, artist = ?, album = NULLIF(?, ''), album_artist = NULLIF(?, ''), track_no = ?, updated_at = ?
-		 WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`,
-		nextTitle, nextArtist, nextAlbum, nextAlbumArtist, nextTrackNo, now, trackID, ownerUserID,
-	)
+	sets = append(sets, "updated_at = ?")
+	args = append(args, now, trackID, ownerUserID)
+	query := `UPDATE tracks SET ` + strings.Join(sets, ", ") + ` WHERE id = ? AND scope = 'personal' AND owner_user_id = ?`
+	res, err := db.Exec(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: update metadata track %s: %w", trackID, err)
 	}

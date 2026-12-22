@@ -337,6 +337,39 @@ paths:
       summary: Daftar track di Vault Pribadi (utama maupun BYO R2)
       responses: { "200": { description: Daftar track pribadi } }
 
+  /api/v1/me/vault/tracks/{id}:
+    patch:
+      summary: Perbarui metadata dasar satu track Vault Pribadi milik akun aktif
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, minLength: 1, maxLength: 300 }
+                artist: { type: string, minLength: 1, maxLength: 300 }
+                album: { type: string, maxLength: 300 }
+                album_artist: { type: string, maxLength: 300 }
+                track_no:
+                  type: integer
+                  minimum: 0
+                  maximum: 9999
+                  description: Nilai 0 mempertahankan track_no yang tersimpan (termasuk NULL).
+      responses:
+        "200":
+          description: Metadata track diperbarui
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  track: { $ref: "#/components/schemas/PlayerTrack" }
+        "400": { description: JSON atau nilai metadata tidak valid }
+        "404": { description: Track tidak ditemukan, global, atau milik akun lain }
+
   /api/v1/me/vault/uploads:
     post:
       summary: Mulai sesi unggah ber-chunk (16 MiB) ke Vault Pribadi atau BYO R2
