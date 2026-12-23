@@ -858,6 +858,38 @@ func TestAPIMeStatsUncappedAndLossyExcluded(t *testing.T) {
 	if len(got.TopSongs) != 2 || got.TopSongs[0].Plays != 150 || got.TopSongs[0].Track["id"] != "tr-stat-hires" {
 		t.Fatalf("top_songs = %+v", got.TopSongs)
 	}
+
+	// Cek endpoint periode grafik: day (24), week (7), month (30), year (12).
+	for _, tc := range []struct {
+		period string
+		wantN  int
+	}{
+		{"day", 24},
+		{"week", 7},
+		{"month", 30},
+		{"year", 12},
+	} {
+		resp, body = c.do(http.MethodGet, "/api/v1/me/stats?limit=5&period="+tc.period+"&tz=Asia/Jakarta&tz_offset=420", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/me/stats?period=%s = %d body=%s", tc.period, resp.StatusCode, body)
+		}
+		var per struct {
+			Period        string `json:"period"`
+			TotalPlays    int64  `json:"total_plays"`
+			HistoryCapped bool   `json:"history_capped"`
+			Series        []struct {
+				Key   string `json:"key"`
+				Label string `json:"label"`
+				Plays int64  `json:"plays"`
+			} `json:"series"`
+		}
+		if err := json.Unmarshal([]byte(body), &per); err != nil {
+			t.Fatalf("decode period=%s: %v", tc.period, err)
+		}
+		if per.Period != tc.period || per.HistoryCapped || len(per.Series) != tc.wantN || per.TotalPlays != 250 {
+			t.Fatalf("period=%s mismatch: period=%q capped=%v len=%d plays=%d", tc.period, per.Period, per.HistoryCapped, len(per.Series), per.TotalPlays)
+		}
+	}
 }
 
 func TestPublicStreamAllowsOwnerDownloadOnly(t *testing.T) {
