@@ -319,6 +319,42 @@ func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
 	})
 }
 
+// apiAccountGET mewajibkan sesi cookie aktif atau Bearer token dengan scope
+// "account" (step-up dengan kata sandi) atau "admin". Token "player" saja
+// ditolak 403 agar token playback tidak bisa mengubah profil, email, sandi,
+// avatar, Vault, atau konfigurasi BYO R2.
+func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
+		if !ok {
+			return
+		}
+		if tok != nil {
+			if !tok.HasScope("account") && !tok.HasScope("admin") {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "insufficient scope",
+					Detail: "Buka kunci edit akun dengan kata sandi Anda terlebih dahulu.",
+				})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiAccountMutate mewajibkan sesi cookie (+ CSRF) atau Bearer token berscope
+// "account" atau "admin".
+func (s *server) apiAccountMutate(h apiAuthHandler) http.Handler {
+	return s.apiAccountGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
 // apiUserGET mewajibkan sesi cookie aktif atau Bearer token dengan scope "admin".
 // Token "player" saja ditolak 403 agar tidak bisa mengakses manajemen akun, API key,
 // token Subsonic/native, mutasi profil/email/sandi, maupun mutasi Vault/BYO R2.

@@ -295,6 +295,91 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		}
 	}
 
+	// 4b. Member dan owner dapat melakukan step-up ke token tunggal "account" dengan password valid,
+	//     lalu mengelola profil/username/Vault tanpa bisa mengakses endpoint admin, key, token, atau playback.
+	resp, body = member.do(http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":   "Member Player",
+		"scopes": "player",
+	}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat player token member = %d %s", resp.StatusCode, body)
+	}
+	var mPlayerTok struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal([]byte(body), &mPlayerTok)
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":   "Member Account No Pw",
+		"scopes": "account",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "invalid current password") {
+		t.Fatalf("account token tanpa sandi = %d %s, mau 403 invalid current password", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":     "Member Account Mixed",
+		"scopes":   "player,account",
+		"password": memberSecret,
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
+		t.Fatalf("mixed player,account token = %d %s, mau 403 insufficient scope", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":     "Member Account",
+		"scopes":   "account",
+		"password": memberSecret,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint member account token = %d %s", resp.StatusCode, body)
+	}
+	var acctTok struct {
+		Plain string `json:"plain"`
+		Token struct {
+			CreatedAt int64 `json:"created_at"`
+			ExpiresAt int64 `json:"expires_at"`
+		} `json:"token"`
+	}
+	_ = json.Unmarshal([]byte(body), &acctTok)
+	if acctTok.Token.ExpiresAt-acctTok.Token.CreatedAt != 3600 {
+		t.Fatalf("account token TTL = %d detik, mau 3600", acctTok.Token.ExpiresAt-acctTok.Token.CreatedAt)
+	}
+	resp, body = doBearer(acctTok.Plain, http.MethodPatch, "/api/v1/me/profile", map[string]any{
+		"display_name": "Pendengar Baru",
+		"bio":          "Bio dari token account",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Pendengar Baru") {
+		t.Fatalf("account token PATCH /me/profile = %d %s, mau 200", resp.StatusCode, body)
+	}
+	resp, body = doBearer(acctTok.Plain, http.MethodGet, "/api/v1/me/username/check?username=pendengar2", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("account token username check = %d %s, mau 200", resp.StatusCode, body)
+	}
+	for _, tc := range []struct {
+		method  string
+		path    string
+		body    any
+		wantSub string
+	}{
+		{http.MethodGet, "/api/v1/keys", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/tokens", nil, "insufficient scope"},
+		{http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Escalate", "scopes": "admin", "password": memberSecret}, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/subsonic-token", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/users", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/library/tracks", nil, "insufficient scope"},
+	} {
+		resp, body = doBearer(acctTok.Plain, tc.method, tc.path, tc.body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, tc.wantSub) {
+			t.Fatalf("account token %s %s = %d %s, mau 403 %s", tc.method, tc.path, resp.StatusCode, body, tc.wantSub)
+		}
+	}
+	resp, _ = doBearer(acctTok.Plain, http.MethodDelete, "/api/v1/session", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout account token = %d, mau 200", resp.StatusCode)
+	}
+	resp, _ = doBearer(acctTok.Plain, http.MethodPatch, "/api/v1/me/profile", map[string]any{"bio": "after logout"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("account token setelah logout = %d, mau 401", resp.StatusCode)
+	}
+
 	// 5. Logout (DELETE /api/v1/session) dengan Bearer token otomatis mencabut token tsb
 	//    tanpa mencabut token lain milik akun yang sama.
 	resp, body = doBearer(adminTok.Plain, http.MethodDelete, "/api/v1/session", nil)

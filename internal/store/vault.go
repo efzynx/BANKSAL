@@ -298,6 +298,8 @@ const APITokenPrefix = "bks_pat_"
 const (
 	// APITokenPlayerTTL adalah masa berlaku bawaan token scope player (30 hari).
 	APITokenPlayerTTL = 30 * 24 * time.Hour
+	// APITokenAccountTTL adalah masa berlaku bawaan token scope account (1 jam).
+	APITokenAccountTTL = 1 * time.Hour
 	// APITokenAdminTTL adalah masa berlaku bawaan token scope admin (2 jam).
 	APITokenAdminTTL = 2 * time.Hour
 )
@@ -334,13 +336,13 @@ func (t *APIToken) HasScope(scope string) bool {
 }
 
 // NormalizeAPITokenScopes memvalidasi dan menormalkan daftar scope token API native.
-// Scope yang diizinkan hanya "player" dan "admin"; nilai kosong menjadi "player".
+// Scope yang diizinkan hanya "player", "account", dan "admin"; nilai kosong menjadi "player".
 func NormalizeAPITokenScopes(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return "player", nil
 	}
-	seen := make(map[string]bool, 2)
-	out := make([]string, 0, 2)
+	seen := make(map[string]bool, 3)
+	out := make([]string, 0, 3)
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == ';'
 	}) {
@@ -348,7 +350,7 @@ func NormalizeAPITokenScopes(raw string) (string, error) {
 		if s == "" {
 			continue
 		}
-		if s != "player" && s != "admin" {
+		if s != "player" && s != "account" && s != "admin" {
 			return "", fmt.Errorf("%w: scope token tidak dikenal: %s", ErrInvalid, s)
 		}
 		if !seen[s] {
@@ -390,8 +392,11 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 	hash := hex.EncodeToString(sum[:])
 	now := time.Now().Unix()
 	ttl := APITokenPlayerTTL
-	if (&APIToken{Scopes: scopes}).HasScope("admin") {
+	tokScope := &APIToken{Scopes: scopes}
+	if tokScope.HasScope("admin") {
 		ttl = APITokenAdminTTL
+	} else if tokScope.HasScope("account") {
+		ttl = APITokenAccountTTL
 	}
 	expiresAt := now + int64(ttl/time.Second)
 
