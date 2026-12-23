@@ -158,7 +158,7 @@ func (s *server) userCanDownloadByTier(r *http.Request, u *store.User) bool {
 	if hasAdminAccess(r, u) {
 		return true
 	}
-	return s.settings().DownloadAllowed(u.Tier)
+	return store.ResolveTier(s.db, s.settings(), u.Tier).CanDownload
 }
 
 func (s *server) toAPIPlayerTrack(r *http.Request, u *store.User, t store.Track, fav bool) apiPlayerTrack {
@@ -406,7 +406,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExemptFor(u, t, hasAdminAccess(r, u))
+	exempt := limits.TrackExemptTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		writeStreamLimitDenied(w, reason, retry)
 		return
@@ -498,7 +498,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExemptFor(u, t, hasAdminAccess(r, u))
+	exempt := limits.TrackExemptTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		writeStreamLimitDenied(w, reason, retry)
 		return
@@ -1182,7 +1182,7 @@ func (s *server) isOwnVaultTrack(u *store.User, t *store.Track) bool {
 // streamAllowedFor menerapkan kebijakan tier untuk streaming katalog global.
 // Vault pribadi milik sendiri dan hak admin (sesi atau token scope admin) selalu diizinkan.
 func (s *server) streamAllowedFor(r *http.Request, u *store.User, t *store.Track) bool {
-	return limits.StreamAllowed(s.settings(), u, t, hasAdminAccess(r, u))
+	return limits.StreamAllowedTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 }
 
 const (
@@ -1200,7 +1200,7 @@ func writeDownloadDenied(w http.ResponseWriter, reason string) {
 	}
 	writeJSON(w, http.StatusForbidden, apiError{
 		Error:  "tier_download_disabled",
-		Detail: "Fitur unduh offline tidak tersedia untuk tier Free. Silakan upgrade langganan ke Pro atau Premium untuk mengunduh lagu.",
+		Detail: "Fitur unduh offline tidak tersedia untuk tier akun Anda. Silakan upgrade tier untuk mengunduh lagu.",
 	})
 }
 
@@ -1208,7 +1208,7 @@ func writeDownloadDenied(w http.ResponseWriter, reason string) {
 // "" bila diizinkan, "owner_stream_only" bila dibatasi oleh pemilik lagu,
 // atau "tier_upgrade_required" bila dibatasi oleh tier akun (mis. Free).
 func (s *server) downloadDenyReason(r *http.Request, u *store.User, t *store.Track) string {
-	return limits.DownloadDenyReason(s.settings(), u, t, hasAdminAccess(r, u))
+	return limits.DownloadDenyReasonTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 }
 
 // downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)

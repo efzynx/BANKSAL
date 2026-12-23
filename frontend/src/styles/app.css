@@ -1957,6 +1957,88 @@ html:not(.has-js) .js-only {
   gap: 12px;
   margin-top: 12px;
 }
+.tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.tier-chip--neutral {
+  background: color-mix(in srgb, var(--ink-muted) 16%, transparent);
+  color: var(--ink-muted);
+  border-color: color-mix(in srgb, var(--ink-muted) 28%, transparent);
+}
+.tier-chip--blue {
+  background: color-mix(in srgb, #3b82f6 16%, transparent);
+  color: light-dark(#1d4ed8, #93c5fd);
+  border-color: color-mix(in srgb, #3b82f6 34%, transparent);
+}
+.tier-chip--gold {
+  background: color-mix(in srgb, #d99b26 18%, transparent);
+  color: light-dark(#9a6700, #f5c969);
+  border-color: color-mix(in srgb, #d99b26 38%, transparent);
+}
+.tier-chip--emerald {
+  background: color-mix(in srgb, #10b981 16%, transparent);
+  color: light-dark(#047857, #6ee7b7);
+  border-color: color-mix(in srgb, #10b981 34%, transparent);
+}
+.tier-chip--violet {
+  background: color-mix(in srgb, #8b5cf6 16%, transparent);
+  color: light-dark(#6d28d9, #c4b5fd);
+  border-color: color-mix(in srgb, #8b5cf6 34%, transparent);
+}
+.tier-chip--rose {
+  background: color-mix(in srgb, #f43f5e 16%, transparent);
+  color: light-dark(#be123c, #fda4af);
+  border-color: color-mix(in srgb, #f43f5e 34%, transparent);
+}
+.tier-color-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tier-color-btn {
+  cursor: pointer;
+  opacity: 0.68;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.tier-color-btn.is-active {
+  opacity: 1;
+  transform: translateY(-1px);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.tier-limit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tier-limit-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.tier-summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tier-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
 .set-tier-tpl-card {
   display: flex;
   flex-direction: column;

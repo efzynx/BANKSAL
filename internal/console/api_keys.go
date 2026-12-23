@@ -407,7 +407,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	settings := s.settings()
 	userID := u.ID
 	applyTemplate := func(opts *store.CreateOpts, tier store.Tier, allowUnlimited bool) {
-		tpl := settings.TemplateFor(tier)
+		tpl := store.ResolveTier(s.db, settings, tier).Template()
 		days := tpl.KeyDays
 		if days < 1 {
 			days = settings.DurasiMaksimalKey
@@ -463,13 +463,13 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		// Flag unlimited tetap khusus owner agar kuota per-IP & budget global server tetap berlaku.
 		applyTemplate(&opts, u.Tier, false)
 	} else {
-		if rawTier := strings.ToLower(strings.TrimSpace(body.Tier)); rawTier != "" {
-			t := store.Tier(rawTier)
-			if !t.Valid() {
-				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau premium."})
+		if rawTier := store.NormalizeTierSlug(body.Tier); rawTier != "" {
+			td, terr := store.TierBySlug(s.db, rawTier)
+			if terr != nil {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
 				return
 			}
-			applyTemplate(&opts, t, true)
+			applyTemplate(&opts, store.Tier(td.Slug), true)
 		}
 		if body.Unlimited != nil {
 			opts.Unlimited = *body.Unlimited

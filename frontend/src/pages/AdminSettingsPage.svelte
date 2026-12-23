@@ -3,13 +3,17 @@
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
   import Alert from '../components/Alert.svelte';
+  import ModalDialog from '../components/ModalDialog.svelte';
+  import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import {
     api,
     ApiError,
     type ApiSettingsValues,
+    type ApiTierDef,
+    type ApiTierInput,
     type ApiTierTemplate,
     type ApiTierTemplates,
-    type UserTier,
+    type TierBadgeColor,
   } from '../lib/api';
   import { setRegistrationOpen } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
@@ -131,9 +135,180 @@
     };
   }
 
+  const TIER_COLORS: Array<{ id: TierBadgeColor; label: string }> = [
+    { id: 'neutral', label: 'Neutral' },
+    { id: 'blue', label: 'Blue' },
+    { id: 'gold', label: 'Gold' },
+    { id: 'emerald', label: 'Emerald' },
+    { id: 'violet', label: 'Violet' },
+    { id: 'rose', label: 'Rose' },
+  ];
+
   let initial = $state<ApiSettingsValues | null>(null);
   let initialTemplates = $state<ApiTierTemplates | null>(null);
   let templates = $state<ApiTierTemplates>(cloneTemplates());
+  let tiers = $state<ApiTierDef[]>([]);
+  let tierModalOpen = $state(false);
+  let tierEditingSlug = $state<string | null>(null);
+  let tierDraft = $state<ApiTierInput>({
+    slug: '',
+    name: '',
+    badge_color: 'blue',
+    sort_order: 40,
+    is_default: false,
+    can_stream: true,
+    can_download: true,
+    exempt_stream_quota: false,
+    byo_enabled: true,
+    vault_quota_gb: 10,
+    vault_unlimited: false,
+    key_days: 30,
+    daily_tracks: 60,
+    daily_tracks_unlimited: false,
+    daily_mb: 5120,
+    daily_mb_unlimited: false,
+    slots: 2,
+    slots_unlimited: false,
+    key_unlimited: false,
+  });
+  let tierModalError = $state('');
+  let tierModalBusy = $state(false);
+  let tierDeleteTarget = $state<ApiTierDef | null>(null);
+  let tierDeleteBusy = $state(false);
+
+  function openCreateTier() {
+    tierEditingSlug = null;
+    const nextOrder = tiers.reduce((acc, t) => Math.max(acc, t.sort_order), 0) + 10;
+    tierDraft = {
+      slug: '',
+      name: '',
+      badge_color: 'violet',
+      sort_order: nextOrder,
+      is_default: false,
+      can_stream: true,
+      can_download: true,
+      exempt_stream_quota: false,
+      byo_enabled: true,
+      vault_quota_gb: 10,
+      vault_unlimited: false,
+      key_days: 30,
+      daily_tracks: 60,
+      daily_tracks_unlimited: false,
+      daily_mb: 5120,
+      daily_mb_unlimited: false,
+      slots: 2,
+      slots_unlimited: false,
+      key_unlimited: false,
+    };
+    tierModalError = '';
+    tierModalOpen = true;
+  }
+
+  function openEditTier(t: ApiTierDef) {
+    tierEditingSlug = t.slug;
+    tierDraft = {
+      slug: t.slug,
+      name: t.name,
+      badge_color: t.badge_color,
+      sort_order: t.sort_order,
+      is_default: t.is_default,
+      can_stream: t.can_stream,
+      can_download: t.can_download,
+      exempt_stream_quota: t.exempt_stream_quota,
+      byo_enabled: t.byo_enabled,
+      vault_quota_gb: t.vault_quota_gb,
+      vault_unlimited: t.vault_unlimited,
+      key_days: t.key_days,
+      daily_tracks: t.daily_tracks,
+      daily_tracks_unlimited: t.daily_tracks_unlimited,
+      daily_mb: t.daily_mb,
+      daily_mb_unlimited: t.daily_mb_unlimited,
+      slots: t.slots,
+      slots_unlimited: t.slots_unlimited,
+      key_unlimited: t.key_unlimited,
+    };
+    tierModalError = '';
+    tierModalOpen = true;
+  }
+
+  function applyUnlimitedAll() {
+    tierDraft = {
+      ...tierDraft,
+      can_stream: true,
+      can_download: true,
+      exempt_stream_quota: true,
+      byo_enabled: true,
+      vault_unlimited: true,
+      daily_tracks_unlimited: true,
+      daily_mb_unlimited: true,
+      slots_unlimited: true,
+      key_unlimited: true,
+    };
+  }
+
+  async function refreshTiersOnly() {
+    const res = await api.listTiers();
+    tiers = res.tiers ?? [];
+  }
+
+  async function handleTierSave(event: SubmitEvent) {
+    event.preventDefault();
+    if (tierModalBusy) return;
+    const slug = (tierEditingSlug ?? tierDraft.slug).trim().toLowerCase();
+    if (!tierEditingSlug && !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(slug)) {
+      tierModalError = 'Slug hanya boleh huruf kecil, angka, "-" atau "_" (1–32 karakter).';
+      return;
+    }
+    if (!tierDraft.name.trim()) {
+      tierModalError = 'Nama tampilan tier wajib diisi.';
+      return;
+    }
+    tierModalBusy = true;
+    tierModalError = '';
+    try {
+      const payload: ApiTierInput = {
+        ...tierDraft,
+        slug,
+        name: tierDraft.name.trim(),
+        sort_order: Number(tierDraft.sort_order) || 0,
+        vault_quota_gb: Number(tierDraft.vault_quota_gb) || 0,
+        key_days: Number(tierDraft.key_days) || 30,
+        daily_tracks: Number(tierDraft.daily_tracks) || 0,
+        daily_mb: Number(tierDraft.daily_mb) || 0,
+        slots: Number(tierDraft.slots) || 0,
+      };
+      if (tierEditingSlug) {
+        await api.updateTier(tierEditingSlug, payload);
+        showToast(`Tier "${payload.name}" diperbarui.`, 'success');
+      } else {
+        await api.createTier(payload);
+        showToast(`Tier "${payload.name}" ditambahkan.`, 'success');
+      }
+      tierModalOpen = false;
+      await refreshTiersOnly();
+    } catch (err) {
+      tierModalError = err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan tier.';
+    } finally {
+      tierModalBusy = false;
+    }
+  }
+
+  async function confirmDeleteTier() {
+    if (!tierDeleteTarget || tierDeleteBusy) return;
+    tierDeleteBusy = true;
+    errorMsg = '';
+    try {
+      await api.deleteTier(tierDeleteTarget.slug);
+      showToast(`Tier "${tierDeleteTarget.name}" dihapus.`, 'success');
+      tierDeleteTarget = null;
+      await refreshTiersOnly();
+    } catch (err) {
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus tier.';
+      tierDeleteTarget = null;
+    } finally {
+      tierDeleteBusy = false;
+    }
+  }
   let form = $state<ApiSettingsValues>({
     durasi_maksimal_key: 30,
     kuota_per_ip: 120,
@@ -216,6 +391,7 @@
       form = { ...norm };
       initialTemplates = cloneTemplates(tpls);
       templates = cloneTemplates(tpls);
+      tiers = res.tiers ?? [];
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -325,6 +501,7 @@
       form = { ...norm };
       initialTemplates = cloneTemplates(tpls);
       templates = cloneTemplates(tpls);
+      if (res.tiers) tiers = res.tiers;
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -725,77 +902,65 @@
         <section class="setting-card" aria-labelledby="set-tier-tpl-title">
           <div class="setting-card__head">
             <div class="card__text">
-              <h2 class="t-title-lg" id="set-tier-tpl-title">Template API Key &amp; Kuota per Tier</h2>
+              <h2 class="t-title-lg" id="set-tier-tpl-title">Manajemen Tier Kustom</h2>
               <p class="t-label-sm muted">
-                Otomatis diterapkan ke akun member saat akun dibuat, saat tier diubah di menu Pengguna (termasuk kuota Vault, BYO R2, dan key aktif member), serta saat member membuat API key baru. Isi <code>0</code> pada track/data/stream untuk mengikuti batas global. Akun dengan role <strong>Owner</strong> otomatis bebas batas dan selalu memiliki BYO R2 aktif.
+                Buat dan kelola tier tanpa batas jumlah dengan toggle <strong>Unlimited</strong> per opsi serta shortcut <strong>Unlimited All</strong>. Tier default otomatis dipakai untuk akun baru. Akun dengan role <strong>Owner</strong> otomatis bebas batas dan selalu memiliki BYO R2 aktif.
               </p>
             </div>
-            <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="tune" size={17} /></span>
+            <button type="button" class="btn btn--primary btn--sm" onclick={openCreateTier}>
+              <Icon name="add" size={14} />
+              <span>Tambah Tier</span>
+            </button>
           </div>
 
           <div class="set-tier-tpl-grid">
-            {#each (['free', 'pro', 'premium'] as UserTier[]) as tierKey (tierKey)}
-              {@const tpl = templates[tierKey]}
+            {#each tiers as t (t.slug)}
               <div class="set-tier-tpl-card">
                 <div class="set-tier-tpl-card__head">
-                  <strong>{tierKey.toUpperCase()}</strong>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class={`tier-chip tier-chip--${t.badge_color}`}>{t.name}</span>
+                    {#if t.is_default}
+                      <span class="t-label-sm muted">Default</span>
+                    {/if}
+                  </div>
+                  <span class="t-label-sm muted">{t.user_count} akun</span>
+                </div>
+
+                <div class="tier-summary-tags">
+                  <span class="t-label-sm muted">Vault: <strong style="color:var(--ink);">{t.vault_unlimited ? 'Unlimited' : `${t.vault_quota_gb} GB`}</strong></span>
+                  <span class="t-label-sm muted">· BYO: <strong style="color:var(--ink);">{t.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></span>
+                </div>
+                <div class="tier-summary-tags">
+                  <span class="t-label-sm muted">Stream: {t.can_stream ? 'Ya' : 'Tidak'}</span>
+                  <span class="t-label-sm muted">· Download: {t.can_download ? 'Ya' : 'Tidak'}</span>
+                  <span class="t-label-sm muted">· Bypass kuota: {t.exempt_stream_quota ? 'Ya' : 'Tidak'}</span>
+                </div>
+                <div class="tier-summary-tags">
+                  <span class="t-label-sm muted">Key: {t.key_days}h</span>
+                  <span class="t-label-sm muted">· Track: {t.daily_tracks_unlimited ? '∞' : t.daily_tracks || 'Global'}</span>
+                  <span class="t-label-sm muted">· MB: {t.daily_mb_unlimited ? '∞' : t.daily_mb || 'Global'}</span>
+                  <span class="t-label-sm muted">· Slot: {t.slots_unlimited ? '∞' : t.slots || 'Global'}</span>
+                </div>
+
+                <div class="tier-card-actions">
+                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => openEditTier(t)}>
+                    <Icon name="tune" size={14} />
+                    <span>Edit</span>
+                  </button>
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={tpl.unlimited}
-                    aria-label={`Unlimited — ${tierKey}`}
-                    class="set-switch"
-                    class:is-on={tpl.unlimited}
-                    onclick={() => {
-                      templates[tierKey].unlimited = !templates[tierKey].unlimited;
-                      savedFeedback = '';
-                    }}
+                    class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                    disabled={t.is_default}
+                    title={t.is_default ? 'Tier default tidak bisa dihapus' : 'Hapus tier'}
+                    aria-label={`Hapus tier ${t.name}`}
+                    onclick={() => (tierDeleteTarget = t)}
                   >
-                    <span class="set-switch__thumb"></span>
-                    <span class="set-switch__txt">{tpl.unlimited ? 'Unlimited' : 'Terbatas'}</span>
+                    <Icon name="delete_forever" size={14} />
                   </button>
                 </div>
-                <div class="set-tier-tpl-fields">
-                  <div class="field" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;">
-                    <span class="field__label field__label--sm">BYO R2</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={tpl.byo_enabled}
-                      aria-label={`BYO R2 — ${tierKey}`}
-                      class="set-switch"
-                      class:is-on={tpl.byo_enabled}
-                      onclick={() => {
-                        templates[tierKey].byo_enabled = !templates[tierKey].byo_enabled;
-                        savedFeedback = '';
-                      }}
-                    >
-                      <span class="set-switch__thumb"></span>
-                      <span class="set-switch__txt">{tpl.byo_enabled ? 'Aktif' : 'Terkunci'}</span>
-                    </button>
-                  </div>
-                  <label class="field">
-                    <span class="field__label field__label--sm">Umur key (hari)</span>
-                    <input class="input" type="number" min={1} max={30} bind:value={templates[tierKey].key_days} />
-                  </label>
-                  <label class="field">
-                    <span class="field__label field__label--sm">Track / hari (0 = global)</span>
-                    <input class="input" type="number" min={0} max={1000} bind:value={templates[tierKey].daily_tracks} />
-                  </label>
-                  <label class="field">
-                    <span class="field__label field__label--sm">Data MB / hari (0 = global)</span>
-                    <input class="input" type="number" min={0} max={1024000} bind:value={templates[tierKey].daily_mb} />
-                  </label>
-                  <label class="field">
-                    <span class="field__label field__label--sm">Stream bersamaan (0 = global)</span>
-                    <input class="input" type="number" min={0} max={64} bind:value={templates[tierKey].slots} />
-                  </label>
-                  <label class="field">
-                    <span class="field__label field__label--sm">Bawaan Vault (GB)</span>
-                    <input class="input" type="number" min={0} max={10000} bind:value={templates[tierKey].vault_quota_gb} />
-                  </label>
-                </div>
               </div>
+            {:else}
+              <p class="t-label-sm muted">Belum ada data tier kustom dari server.</p>
             {/each}
           </div>
         </section>
@@ -825,4 +990,152 @@
       </button>
     </form>
   {/if}
+
+  <ModalDialog
+    open={tierModalOpen}
+    title={tierEditingSlug ? `Edit Tier: ${tierDraft.name || tierEditingSlug}` : 'Tambah Tier Kustom'}
+    subtitle="Atur izin, warna badge, dan opsi Unlimited per batas atau aktifkan semuanya sekaligus."
+    icon="tune"
+    size="md"
+    lightDismiss={!tierModalBusy}
+    onClose={() => {
+      if (!tierModalBusy) tierModalOpen = false;
+    }}
+  >
+    <form class="modal__body" onsubmit={handleTierSave} novalidate>
+      {#if tierModalError}
+        <Alert kind="error" text={tierModalError} />
+      {/if}
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span class={`tier-chip tier-chip--${tierDraft.badge_color}`}>{tierDraft.name.trim() || tierDraft.slug || 'Preview'}</span>
+        <button type="button" class="btn btn--secondary btn--sm" onclick={applyUnlimitedAll}>
+          <Icon name="check_circle" size={14} />
+          <span>Unlimited All</span>
+        </button>
+      </div>
+
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label field__label--sm" for="tier-slug">Slug</label>
+          <input
+            class="input"
+            id="tier-slug"
+            type="text"
+            value={tierEditingSlug ?? tierDraft.slug}
+            disabled={Boolean(tierEditingSlug)}
+            oninput={(e) => (tierDraft.slug = (e.currentTarget as HTMLInputElement).value.toLowerCase())}
+            placeholder="mis. family"
+            maxlength={32}
+            required
+          />
+        </div>
+        <div class="field">
+          <label class="field__label field__label--sm" for="tier-name">Nama Tampilan</label>
+          <input class="input" id="tier-name" type="text" bind:value={tierDraft.name} placeholder="mis. Family VIP" maxlength={40} required />
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field__label field__label--sm">Warna Badge</span>
+        <div class="tier-color-picker">
+          {#each TIER_COLORS as col (col.id)}
+            <button
+              type="button"
+              class={`tier-chip tier-chip--${col.id} tier-color-btn`}
+              class:is-active={tierDraft.badge_color === col.id}
+              onclick={() => (tierDraft.badge_color = col.id)}
+            >
+              {col.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="field__row">
+        <label class="field">
+          <span class="field__label field__label--sm">Urutan</span>
+          <input class="input" type="number" min={0} max={9999} bind:value={tierDraft.sort_order} />
+        </label>
+        <label class="field">
+          <span class="field__label field__label--sm">Umur Key (hari, 1–30)</span>
+          <input class="input" type="number" min={1} max={30} bind:value={tierDraft.key_days} />
+        </label>
+      </div>
+
+      <div class="field">
+        <span class="field__label field__label--sm">Kuota Vault (GB)</span>
+        <div class="tier-limit-row">
+          <input class="input" type="number" min={0} max={10000} disabled={tierDraft.vault_unlimited} bind:value={tierDraft.vault_quota_gb} />
+          <button type="button" role="switch" aria-checked={tierDraft.vault_unlimited} class="set-switch" class:is-on={tierDraft.vault_unlimited} onclick={() => (tierDraft.vault_unlimited = !tierDraft.vault_unlimited)}>
+            <span class="set-switch__thumb"></span>
+            <span class="set-switch__txt">{tierDraft.vault_unlimited ? 'Unlimited' : 'Batas GB'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field__label field__label--sm">Track / hari (0 = global)</span>
+        <div class="tier-limit-row">
+          <input class="input" type="number" min={0} max={1000} disabled={tierDraft.daily_tracks_unlimited} bind:value={tierDraft.daily_tracks} />
+          <button type="button" role="switch" aria-checked={tierDraft.daily_tracks_unlimited} class="set-switch" class:is-on={tierDraft.daily_tracks_unlimited} onclick={() => (tierDraft.daily_tracks_unlimited = !tierDraft.daily_tracks_unlimited)}>
+            <span class="set-switch__thumb"></span>
+            <span class="set-switch__txt">{tierDraft.daily_tracks_unlimited ? 'Unlimited' : 'Terbatas'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field__label field__label--sm">Data MB / hari (0 = global)</span>
+        <div class="tier-limit-row">
+          <input class="input" type="number" min={0} max={1024000} disabled={tierDraft.daily_mb_unlimited} bind:value={tierDraft.daily_mb} />
+          <button type="button" role="switch" aria-checked={tierDraft.daily_mb_unlimited} class="set-switch" class:is-on={tierDraft.daily_mb_unlimited} onclick={() => (tierDraft.daily_mb_unlimited = !tierDraft.daily_mb_unlimited)}>
+            <span class="set-switch__thumb"></span>
+            <span class="set-switch__txt">{tierDraft.daily_mb_unlimited ? 'Unlimited' : 'Terbatas'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field__label field__label--sm">Stream bersamaan (0 = global)</span>
+        <div class="tier-limit-row">
+          <input class="input" type="number" min={0} max={64} disabled={tierDraft.slots_unlimited} bind:value={tierDraft.slots} />
+          <button type="button" role="switch" aria-checked={tierDraft.slots_unlimited} class="set-switch" class:is-on={tierDraft.slots_unlimited} onclick={() => (tierDraft.slots_unlimited = !tierDraft.slots_unlimited)}>
+            <span class="set-switch__thumb"></span>
+            <span class="set-switch__txt">{tierDraft.slots_unlimited ? 'Unlimited' : 'Terbatas'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.can_stream} /><span class="t-body-md">Izinkan stream</span></label>
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.can_download} /><span class="t-body-md">Izinkan download</span></label>
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.exempt_stream_quota} /><span class="t-body-md">Bypass kuota stream</span></label>
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.byo_enabled} /><span class="t-body-md">Aktifkan BYO R2</span></label>
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.key_unlimited} /><span class="t-body-md">Key unlimited (owner)</span></label>
+        <label class="check-row"><input type="checkbox" bind:checked={tierDraft.is_default} /><span class="t-body-md">Jadikan tier default</span></label>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" disabled={tierModalBusy} onclick={() => (tierModalOpen = false)}>Batal</button>
+        <button type="submit" class="btn btn--primary" disabled={tierModalBusy}>
+          <Icon name="check" size={15} />
+          <span>{tierModalBusy ? 'Menyimpan...' : 'Simpan Tier'}</span>
+        </button>
+      </div>
+    </form>
+  </ModalDialog>
+
+  <ConfirmDialog
+    open={Boolean(tierDeleteTarget)}
+    title="Hapus tier kustom?"
+    message="Tier hanya bisa dihapus jika bukan tier default dan tidak sedang dipakai akun mana pun."
+    details={tierDeleteTarget ? [{ label: 'Slug', value: tierDeleteTarget.slug }, { label: 'Nama', value: tierDeleteTarget.name }] : []}
+    confirmLabel="Ya, hapus"
+    busy={tierDeleteBusy}
+    onConfirm={confirmDeleteTier}
+    onCancel={() => {
+      if (!tierDeleteBusy) tierDeleteTarget = null;
+    }}
+  />
 </AppShell>

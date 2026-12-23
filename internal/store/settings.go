@@ -572,10 +572,14 @@ func SetSettings(db *sql.DB, values map[string]string) error {
 			return fmt.Errorf("store: tulis setelan %s: %w", k, err)
 		}
 	}
+	if err := syncLegacySettingsToTiersTx(tx, parsed); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit setelan: %w", err)
 	}
 	Invalidate()
+	InvalidateTiers()
 	return nil
 }
 

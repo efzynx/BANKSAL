@@ -406,6 +406,17 @@ func StreamAllowed(st store.Settings, u *store.User, t *store.Track, isAdmin boo
 	return st.StreamAllowed(u.Tier)
 }
 
+// StreamAllowedTier adalah varian dinamis dari StreamAllowed berbasis tabel tiers.
+func StreamAllowedTier(tier store.TierDef, u *store.User, t *store.Track, isAdmin bool) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if IsOwnVaultTrack(u, t) || isAdmin {
+		return true
+	}
+	return tier.CanStream
+}
+
 // DownloadDenyReason mengembalikan "" bila diizinkan, "owner_stream_only" bila
 // dibatasi pemilik lagu, atau "tier_upgrade_required" bila dibatasi tier akun.
 func DownloadDenyReason(st store.Settings, u *store.User, t *store.Track, isAdmin bool) string {
@@ -430,6 +441,29 @@ func DownloadDenyReason(st store.Settings, u *store.User, t *store.Track, isAdmi
 	return ""
 }
 
+// DownloadDenyReasonTier adalah varian dinamis dari DownloadDenyReason berbasis tabel tiers.
+func DownloadDenyReasonTier(tier store.TierDef, u *store.User, t *store.Track, isAdmin bool) string {
+	if u == nil || t == nil {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if IsOwnVaultTrack(u, t) {
+		return ""
+	}
+	if t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if isAdmin {
+		return ""
+	}
+	if !tier.CanDownload {
+		return DownloadDenyTierUpgrade
+	}
+	return ""
+}
+
 // TrackExempt melaporkan apakah kombinasi akun + track dibebaskan dari kuota
 // harian dan batas slot stream bersamaan (menggunakan hak owner dari u.IsOwner()).
 func TrackExempt(u *store.User, t *store.Track) bool {
@@ -440,6 +474,17 @@ func TrackExempt(u *store.User, t *store.Track) bool {
 // berlaku bila isAdmin bernilai true (mis. sesi cookie atau token scope admin).
 func TrackExemptFor(u *store.User, t *store.Track, isAdmin bool) bool {
 	if u != nil && (isAdmin || u.Tier == store.TierVVIP) {
+		return true
+	}
+	if t != nil && (t.Scope == store.TrackScopePersonal || (t.StorageID != nil && *t.StorageID != "")) {
+		return true
+	}
+	return false
+}
+
+// TrackExemptTier adalah varian dinamis dari TrackExemptFor berbasis tabel tiers.
+func TrackExemptTier(tier store.TierDef, u *store.User, t *store.Track, isAdmin bool) bool {
+	if u != nil && (isAdmin || tier.ExemptStreamQuota) {
 		return true
 	}
 	if t != nil && (t.Scope == store.TrackScopePersonal || (t.StorageID != nil && *t.StorageID != "")) {

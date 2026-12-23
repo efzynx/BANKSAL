@@ -205,10 +205,14 @@ func (s *Server) handleGetUser(w http.ResponseWriter, _ *http.Request, params pa
 		target = found
 	}
 	st, err := store.LoadSettings(s.db, s.cfg)
+	var targetTier store.TierDef
 	if err != nil {
 		st = store.DefaultSettings
 		st.DownloadFree = 0
 		st.StreamFree = 0
+		targetTier = store.TierDef{CanStream: false, CanDownload: false}
+	} else {
+		targetTier = store.ResolveTier(s.db, st, target.Tier)
 	}
 	targetIsAdmin := (target.ID == u.ID && isAdmin) || (target.ID != u.ID && target.IsOwner())
 	resp := s.okResponse()
@@ -217,13 +221,13 @@ func (s *Server) handleGetUser(w http.ResponseWriter, _ *http.Request, params pa
 		ScrobblingEnabled: true,
 		AdminRole:         targetIsAdmin,
 		SettingsRole:      targetIsAdmin,
-		DownloadRole:      targetIsAdmin || st.DownloadAllowed(target.Tier),
+		DownloadRole:      targetIsAdmin || targetTier.CanDownload,
 		UploadRole:        false,
 		PlaylistRole:      true,
 		CoverArtRole:      false,
 		CommentRole:       false,
 		PodcastRole:       false,
-		StreamRole:        targetIsAdmin || st.StreamAllowed(target.Tier),
+		StreamRole:        targetIsAdmin || targetTier.CanStream,
 		JukeboxRole:       false,
 		ShareRole:         false,
 		Folders:           []int{folderAll, folderGlobal, folderPersonal},

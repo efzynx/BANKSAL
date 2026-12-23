@@ -25,6 +25,9 @@ type apiUserDetail struct {
 	Initial           string `json:"initial"`
 	AvatarURL         string `json:"avatar_url,omitempty"`
 	Tier              string `json:"tier"`
+	TierName          string `json:"tier_name,omitempty"`
+	TierColor         string `json:"tier_color,omitempty"`
+	QuotaUnlimited    bool   `json:"quota_unlimited,omitempty"`
 	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
 	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
@@ -56,6 +59,7 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 	if u.AvatarUpdatedAt > 0 {
 		avatarURL = "/api/v1/users/" + strconv.FormatInt(u.ID, 10) + "/avatar?v=" + strconv.FormatInt(u.AvatarUpdatedAt, 10)
 	}
+	tierDef := store.ResolveTier(s.db, s.settings(), u.Tier)
 	return apiUserDetail{
 		ID:                row.ID,
 		Username:          row.Username,
@@ -65,6 +69,9 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 		Initial:           row.Initial,
 		AvatarURL:         avatarURL,
 		Tier:              string(u.Tier),
+		TierName:          tierDef.Name,
+		TierColor:         tierDef.BadgeColor,
+		QuotaUnlimited:    u.IsOwner() || tierDef.VaultUnlimited,
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
 		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),
@@ -138,16 +145,21 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
-	freeTpl := s.settings().TemplateFor(store.TierFree)
-	freeQuotaBytes := int64(freeTpl.VaultQuotaGB) * (1 << 30)
-	freeBYO := freeTpl.BYOEnabled || role == store.RoleOwner
+	defTier, terr := store.DefaultTier(s.db)
+	if terr != nil || defTier == nil {
+		fallback := store.ResolveTier(s.db, s.settings(), store.TierFree)
+		defTier = &fallback
+	}
+	defQuotaBytes := int64(defTier.VaultQuotaGB) * (1 << 30)
+	defBYO := defTier.BYOEnabled || role == store.RoleOwner
 	created, err := store.CreateUser(s.db, store.CreateUserInput{
 		Username:          body.Username,
 		DisplayName:       body.Display,
 		Password:          body.Password,
 		Role:              role,
-		StorageQuotaBytes: &freeQuotaBytes,
-		BYOStorageEnabled: &freeBYO,
+		Tier:              store.Tier(defTier.Slug),
+		StorageQuotaBytes: &defQuotaBytes,
+		BYOStorageEnabled: &defBYO,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrUserExists) {
@@ -206,12 +218,22 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 
 	st := s.settings()
 	var patch store.UserQuotaPatch
+	var targetTierDef store.TierDef
 	if body.Tier != nil {
-		t := store.Tier(strings.ToLower(strings.TrimSpace(*body.Tier)))
-		if !t.Valid() {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau premium."})
+		rawTier := store.NormalizeTierSlug(*body.Tier)
+		t := store.Tier(rawTier)
+		td, terr := store.TierBySlug(s.db, rawTier)
+		if terr != nil {
+			if errors.Is(terr, store.ErrTierNotFound) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
+				return
+			}
+			slogError(r, terr)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load tier"})
 			return
 		}
+		targetTierDef = *td
+		t = store.Tier(td.Slug)
 		patch.Tier = &t
 	}
 	if body.StorageQuotaBytes != nil {
@@ -225,14 +247,14 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		v := int64(*body.StorageQuotaGB * float64(1<<30))
 		patch.StorageQuotaBytes = &v
 	} else if patch.Tier != nil && !targetUser.IsOwner() {
-		v := int64(st.TemplateFor(*patch.Tier).VaultQuotaGB) * (1 << 30)
+		v := int64(targetTierDef.VaultQuotaGB) * (1 << 30)
 		patch.StorageQuotaBytes = &v
 	}
 	if body.BYOStorageEnabled != nil {
 		v := *body.BYOStorageEnabled
 		patch.BYOStorageEnabled = &v
 	} else if patch.Tier != nil && !targetUser.IsOwner() {
-		v := st.TemplateFor(*patch.Tier).BYOEnabled
+		v := targetTierDef.BYOEnabled
 		patch.BYOStorageEnabled = &v
 		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
 			var nilPtr *int64
@@ -249,27 +271,16 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 	}
 
 	if patch.Tier != nil && !targetUser.IsOwner() {
-		tpl := st.TemplateFor(*patch.Tier)
-		sync := &store.UserKeySyncLimits{NowUnix: s.now().Unix()}
-		if tpl.DailyTracks > 0 {
-			v := min(tpl.DailyTracks, st.KuotaMaksPerKey)
-			sync.DailyTracks = &v
-		}
-		if tpl.DailyMB > 0 {
-			if v := min(tpl.DailyMB, st.BudgetHarian*1024); v > 0 {
-				sync.DailyMB = &v
-			}
-		}
-		if tpl.Slots > 0 {
-			v := tpl.Slots
-			sync.Slots = &v
-		}
-		patch.SyncActiveKeys = sync
+		patch.SyncActiveKeys = targetTierDef.TierKeySync(st, s.now().Unix())
 	}
 
 	if err := store.UpdateUserQuota(s.db, id, patch); err != nil {
 		if errors.Is(err, store.ErrUserNotFound) {
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		if errors.Is(err, store.ErrTierNotFound) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
 			return
 		}
 		if errors.Is(err, store.ErrInvalid) {
@@ -566,10 +577,17 @@ func (s *server) settingsPayload() map[string]any {
 			AllowRegistration: st.AllowRegistration,
 		},
 		"tier_templates": apiTierTemplates{
-			Free:    toAPITierTemplate(st.TemplateFor(store.TierFree)),
-			Pro:     toAPITierTemplate(st.TemplateFor(store.TierPro)),
-			Premium: toAPITierTemplate(st.TemplateFor(store.TierPremium)),
+			Free:    toAPITierTemplate(store.ResolveTier(s.db, st, store.TierFree).Template()),
+			Pro:     toAPITierTemplate(store.ResolveTier(s.db, st, store.TierPro).Template()),
+			Premium: toAPITierTemplate(store.ResolveTier(s.db, st, store.TierPremium).Template()),
 		},
+		"tiers": func() []store.TierDef {
+			list, err := store.ListTiers(s.db)
+			if err != nil {
+				return []store.TierDef{}
+			}
+			return list
+		}(),
 		"budget_used":  used,
 		"budget_total": lim.BudgetBytes,
 	}

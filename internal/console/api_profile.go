@@ -412,16 +412,21 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 	if display == "" {
 		display = username
 	}
-	freeTpl := s.settings().TemplateFor(store.TierFree)
-	freeQuotaBytes := int64(freeTpl.VaultQuotaGB) * (1 << 30)
-	freeBYO := freeTpl.BYOEnabled
+	defTier, terr := store.DefaultTier(s.db)
+	if terr != nil || defTier == nil {
+		fallback := store.ResolveTier(s.db, s.settings(), store.TierFree)
+		defTier = &fallback
+	}
+	defQuotaBytes := int64(defTier.VaultQuotaGB) * (1 << 30)
+	defBYO := defTier.BYOEnabled
 	u, err := store.CreateUser(s.db, store.CreateUserInput{
 		Username:          username,
 		DisplayName:       display,
 		Password:          body.Password,
 		Role:              store.RoleMember,
-		StorageQuotaBytes: &freeQuotaBytes,
-		BYOStorageEnabled: &freeBYO,
+		Tier:              store.Tier(defTier.Slug),
+		StorageQuotaBytes: &defQuotaBytes,
+		BYOStorageEnabled: &defBYO,
 	})
 	if err != nil {
 		switch {
