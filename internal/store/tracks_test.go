@@ -463,10 +463,10 @@ func TestGetUserListeningStatsForPeriod(t *testing.T) {
 	if len(dayStats.Series) != 24 || dayStats.TotalPlays != 2 || dayStats.HiResPct != 50 {
 		t.Fatalf("day stats mismatch: len=%d plays=%d hires=%d%%", len(dayStats.Series), dayStats.TotalPlays, dayStats.HiResPct)
 	}
-	if dayStats.Series[0].Key != "2026-12-23T00" || dayStats.Series[0].Plays != 1 || dayStats.Series[0].HiResPlays != 1 {
+	if dayStats.Series[0].Key != "2026-12-23T00" || dayStats.Series[0].Plays != 1 || dayStats.Series[0].HiResPlays != 1 || dayStats.Series[0].HiResListenMS != 200_000 {
 		t.Fatalf("day bucket 00 = %+v", dayStats.Series[0])
 	}
-	if dayStats.Series[3].Key != "2026-12-23T03" || dayStats.Series[3].Plays != 1 || dayStats.Series[3].HiResPlays != 0 {
+	if dayStats.Series[3].Key != "2026-12-23T03" || dayStats.Series[3].Plays != 1 || dayStats.Series[3].HiResPlays != 0 || dayStats.Series[3].HiResListenMS != 0 {
 		t.Fatalf("day bucket 03 = %+v", dayStats.Series[3])
 	}
 

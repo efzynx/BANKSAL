@@ -359,6 +359,7 @@ paths:
                         plays: { type: integer }
                         listen_ms: { type: integer }
                         hires_plays: { type: integer }
+                        hires_listen_ms: { type: integer }
 
   /api/v1/me/subsonic-token:
     get:

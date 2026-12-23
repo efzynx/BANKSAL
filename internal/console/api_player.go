@@ -879,11 +879,12 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 		Plays int64          `json:"plays"`
 	}
 	type apiSeriesPoint struct {
-		Key        string `json:"key"`
-		Label      string `json:"label"`
-		Plays      int64  `json:"plays"`
-		ListenMS   int64  `json:"listen_ms"`
-		HiResPlays int64  `json:"hires_plays"`
+		Key           string `json:"key"`
+		Label         string `json:"label"`
+		Plays         int64  `json:"plays"`
+		ListenMS      int64  `json:"listen_ms"`
+		HiResPlays    int64  `json:"hires_plays"`
+		HiResListenMS int64  `json:"hires_listen_ms"`
 	}
 	topArtists := make([]apiTopArtist, len(stats.TopArtists))
 	for i, a := range stats.TopArtists {
@@ -903,11 +904,12 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	series := make([]apiSeriesPoint, len(stats.Series))
 	for i, pt := range stats.Series {
 		series[i] = apiSeriesPoint{
-			Key:        pt.Key,
-			Label:      pt.Label,
-			Plays:      pt.Plays,
-			ListenMS:   pt.ListenMS,
-			HiResPlays: pt.HiResPlays,
+			Key:           pt.Key,
+			Label:         pt.Label,
+			Plays:         pt.Plays,
+			ListenMS:      pt.ListenMS,
+			HiResPlays:    pt.HiResPlays,
+			HiResListenMS: pt.HiResListenMS,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

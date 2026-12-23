@@ -524,11 +524,12 @@ func NormalizeStatsPeriod(raw string) StatsPeriod {
 
 // ListeningChartPoint adalah satu titik/batang grafik aktivitas mendengarkan.
 type ListeningChartPoint struct {
-	Key        string
-	Label      string
-	Plays      int64
-	ListenMS   int64
-	HiResPlays int64
+	Key           string
+	Label         string
+	Plays         int64
+	ListenMS      int64
+	HiResPlays    int64
+	HiResListenMS int64
 }
 
 // TopSongStat merangkum jumlah putar per lagu.
@@ -744,12 +745,14 @@ func GetUserListeningStatsForPeriodInLocation(
 	// zona waktu klien di Go agar transisi DST historis (mis. America/New_York)
 	// maupun offset 30/45 menit tetap 100% akurat tanpa memuat baris mentah.
 	if hasRange && len(series) > 0 {
+		const durExpr = `CASE WHEN h.duration_played_ms > 0 THEN h.duration_played_ms ELSE COALESCE(tracks.duration_ms, 0) END`
 		sRows, err := db.Query(`
 			SELECT
 				CAST(h.played_at / 900 AS INTEGER) AS slot_15m,
 				COUNT(*),
-				COALESCE(SUM(CASE WHEN h.duration_played_ms > 0 THEN h.duration_played_ms ELSE COALESCE(tracks.duration_ms, 0) END), 0),
-				COALESCE(SUM(`+hiResExpr+`), 0)
+				COALESCE(SUM(`+durExpr+`), 0),
+				COALESCE(SUM(`+hiResExpr+`), 0),
+				COALESCE(SUM(CASE WHEN (`+hiResExpr+`) = 1 THEN (`+durExpr+`) ELSE 0 END), 0)
 			FROM play_history h
 			JOIN tracks ON tracks.id = h.track_id
 			WHERE `+whereClause+`
@@ -761,12 +764,13 @@ func GetUserListeningStatsForPeriodInLocation(
 		defer sRows.Close()
 		for sRows.Next() {
 			var (
-				slot15m    int64
-				plays      int64
-				listenMS   int64
-				hiResCount int64
+				slot15m       int64
+				plays         int64
+				listenMS      int64
+				hiResCount    int64
+				hiResListenMS int64
 			)
-			if err := sRows.Scan(&slot15m, &plays, &listenMS, &hiResCount); err != nil {
+			if err := sRows.Scan(&slot15m, &plays, &listenMS, &hiResCount, &hiResListenMS); err != nil {
 				return nil, fmt.Errorf("store: scan deret waktu statistik: %w", err)
 			}
 			key := time.Unix(slot15m*900, 0).In(loc).Format(bucketLayout)
@@ -774,6 +778,7 @@ func GetUserListeningStatsForPeriodInLocation(
 				stats.Series[idx].Plays += plays
 				stats.Series[idx].ListenMS += listenMS
 				stats.Series[idx].HiResPlays += hiResCount
+				stats.Series[idx].HiResListenMS += hiResListenMS
 			}
 		}
 		if err := sRows.Err(); err != nil {
