@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/mail"
 	"net/url"
 	"os"
 	"strconv"
@@ -38,6 +39,8 @@ const (
 	defaultStreamTTLSeconds  = 21600
 	defaultLogLevel          = "info"
 	defaultLibraryMode       = LibraryLocal
+	defaultSMTPPort          = 587
+	defaultSMTPFromName      = "BANKSAL"
 	// defaultPresignTTLSeconds adalah umur presigned URL R2. Pendek dengan
 	// sengaja: URL yang bocor hanya membuka satu track, sebentar.
 	defaultPresignTTLSeconds = 900
@@ -98,6 +101,15 @@ type Config struct {
 	R2Endpoint        string // R2_ENDPOINT — kosong = https://<account>.r2.cloudflarestorage.com
 	R2Prefix          string // R2_PREFIX — awalan key objek, opsional
 
+	// Konfigurasi SMTP relay (Brevo atau SMTP STARTTLS/TLS standar) untuk
+	// verifikasi email, kode konfirmasi ganti kata sandi, dan reset kata sandi.
+	SMTPHost     string // BANKSAL_SMTP_HOST (mis. smtp-relay.brevo.com)
+	SMTPPort     int    // BANKSAL_SMTP_PORT (default 587, dukung 465 implicit TLS)
+	SMTPUser     string // BANKSAL_SMTP_USER
+	SMTPPass     string // BANKSAL_SMTP_PASS
+	SMTPFrom     string // BANKSAL_SMTP_FROM
+	SMTPFromName string // BANKSAL_SMTP_FROM_NAME (default BANKSAL)
+
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
 	MediaConcurrency  int // MEDIA_CONCURRENCY
@@ -116,6 +128,28 @@ type Config struct {
 // Durations adalah tampilan time.Duration dari field yang bernilai detik.
 type Durations struct {
 	StreamTTL time.Duration
+}
+
+// SMTPConfigured melaporkan apakah konfigurasi SMTP relay sudah lengkap dan
+// konsisten (username & password harus sama-sama terisi atau sama-sama kosong).
+func (c *Config) SMTPConfigured() bool {
+	if c == nil || strings.TrimSpace(c.SMTPHost) == "" || strings.TrimSpace(c.SMTPFrom) == "" {
+		return false
+	}
+	hasUser := strings.TrimSpace(c.SMTPUser) != ""
+	hasPass := strings.TrimSpace(c.SMTPPass) != ""
+	return hasUser == hasPass
+}
+
+// SMTPAnySet melaporkan apakah sebagian variabel SMTP diisi (mencegah config setengah jadi).
+func (c *Config) SMTPAnySet() bool {
+	if c == nil {
+		return false
+	}
+	return strings.TrimSpace(c.SMTPHost) != "" ||
+		strings.TrimSpace(c.SMTPUser) != "" ||
+		strings.TrimSpace(c.SMTPPass) != "" ||
+		strings.TrimSpace(c.SMTPFrom) != ""
 }
 
 // Durations mengubah field detik menjadi time.Duration.
@@ -202,6 +236,13 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		R2Endpoint:        l.str("R2_ENDPOINT", ""),
 		R2Prefix:          l.str("R2_PREFIX", ""),
 
+		SMTPHost:     l.str("BANKSAL_SMTP_HOST", ""),
+		SMTPPort:     l.positiveInt("BANKSAL_SMTP_PORT", defaultSMTPPort),
+		SMTPUser:     l.raw("BANKSAL_SMTP_USER", ""),
+		SMTPPass:     l.raw("BANKSAL_SMTP_PASS", ""),
+		SMTPFrom:     l.str("BANKSAL_SMTP_FROM", ""),
+		SMTPFromName: l.str("BANKSAL_SMTP_FROM_NAME", defaultSMTPFromName),
+
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),
 		MediaConcurrency:  l.positiveInt("MEDIA_CONCURRENCY", defaultMediaConcurrency),
@@ -280,6 +321,37 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if !cfg.R2Configured() && strings.TrimSpace(cfg.LibraryDir) == "" {
 		problems = append(problems, "BANKSAL_LIBRARY_DIR: wajib diisi bila R2_* tidak dikonfigurasi (akar berkas audio)")
+	}
+	if cfg.SMTPAnySet() && !cfg.SMTPConfigured() {
+		var missing []string
+		if strings.TrimSpace(cfg.SMTPHost) == "" {
+			missing = append(missing, "BANKSAL_SMTP_HOST")
+		}
+		if strings.TrimSpace(cfg.SMTPFrom) == "" {
+			missing = append(missing, "BANKSAL_SMTP_FROM")
+		}
+		hasUser := strings.TrimSpace(cfg.SMTPUser) != ""
+		hasPass := strings.TrimSpace(cfg.SMTPPass) != ""
+		if hasUser && !hasPass {
+			missing = append(missing, "BANKSAL_SMTP_PASS")
+		}
+		if hasPass && !hasUser {
+			missing = append(missing, "BANKSAL_SMTP_USER")
+		}
+		problems = append(problems, fmt.Sprintf(
+			"SMTP tidak lengkap: %s kosong (isi keduanya untuk autentikasi atau kosongkan seluruh pasangan)",
+			strings.Join(missing, ", ")))
+	}
+	if cfg.SMTPConfigured() {
+		if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
+			problems = append(problems, fmt.Sprintf("BANKSAL_SMTP_PORT: port %d tidak valid (1..65535)", cfg.SMTPPort))
+		}
+		if addr, err := mail.ParseAddress(cfg.SMTPFrom); err != nil || addr.Address != cfg.SMTPFrom {
+			problems = append(problems, fmt.Sprintf("BANKSAL_SMTP_FROM: %q bukan alamat email valid", cfg.SMTPFrom))
+		}
+		if strings.ContainsAny(cfg.SMTPHost, "\r\n") || strings.ContainsAny(cfg.SMTPFromName, "\r\n") {
+			problems = append(problems, "BANKSAL_SMTP_HOST/BANKSAL_SMTP_FROM_NAME: tidak boleh memuat baris baru")
+		}
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("config tidak valid:\n  - %s", strings.Join(problems, "\n  - "))

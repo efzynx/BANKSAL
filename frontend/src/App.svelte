@@ -100,8 +100,10 @@
     <div class="loading-shell">Memeriksa sesi...</div>
   </main>
 {:else if !session.authenticated || path === '/' || path === '/masuk' || path === '/daftar'}
-  {#if path === '/daftar' && session.server.registration_open !== false}
+  {#if path === '/daftar' && session.server.registration_open === true}
     <RegisterPage />
+  {:else if path === '/daftar'}
+    <LoginPage closedRegistrationNotice={true} />
   {:else}
     <LoginPage />
   {/if}

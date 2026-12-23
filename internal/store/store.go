@@ -20,7 +20,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -360,6 +360,29 @@ ALTER TABLE users ADD COLUMN avatar_data BLOB;
 ALTER TABLE users ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tracks ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
 CREATE INDEX tracks_visibility ON tracks(scope, visibility);
+`,
+	// → versi 9: verifikasi email (pending_email, email_verified_at) & OTP reset/ganti sandi.
+	`
+ALTER TABLE users ADD COLUMN email_verified_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN pending_email TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX users_verified_email_unique
+  ON users(LOWER(email))
+  WHERE email != '' AND email_verified_at > 0;
+
+CREATE TABLE email_verifications (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose      TEXT NOT NULL,
+  target_email TEXT NOT NULL,
+  code_hash    TEXT NOT NULL,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  consumed_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX email_verifications_lookup
+  ON email_verifications(user_id, purpose, consumed_at, created_at DESC);
 `,
 }
 

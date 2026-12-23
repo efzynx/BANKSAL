@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
-  import { ApiError } from '../lib/api';
-  import { session, signUp, dashboardPath } from '../lib/session.svelte';
+  import { api, ApiError } from '../lib/api';
+  import { session, signUp, dashboardPath, setRegistrationOpen } from '../lib/session.svelte';
   import { navigate, linkClick } from '../lib/router.svelte';
 
   let username = $state('');
@@ -15,9 +16,31 @@
   let busy = $state(false);
   let errorMsg = $state('');
 
+  let registrationOpen = $derived(session.server.registration_open === true);
+  let formDisabled = $derived(busy || !registrationOpen);
+
+  onMount(() => {
+    void api
+      .getSession()
+      .then((data) => {
+        if (typeof data.server?.registration_open === 'boolean') {
+          setRegistrationOpen(data.server.registration_open);
+        } else {
+          setRegistrationOpen(false);
+        }
+      })
+      .catch(() => {
+        setRegistrationOpen(false);
+      });
+  });
+
   async function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
+    if (!registrationOpen) {
+      errorMsg = 'Pendaftaran akun publik sedang ditutup.';
+      return;
+    }
     const u = username.trim();
     if (!u || !password) {
       errorMsg = 'Username dan kata sandi wajib diisi.';
@@ -49,11 +72,12 @@
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 403) {
+          setRegistrationOpen(false);
           errorMsg = err.detail || 'Pendaftaran akun sedang ditutup.';
         } else if (err.status === 409) {
           errorMsg = err.detail || 'Username sudah dipakai.';
         } else if (err.status === 429) {
-          errorMsg = 'Terlalu banyak percobaan. Coba lagi nanti.';
+          errorMsg = err.detail || 'Terlalu banyak percobaan. Coba lagi nanti.';
         } else {
           errorMsg = err.detail || 'Gagal mendaftar. Coba lagi.';
         }
@@ -80,7 +104,9 @@
     </div>
 
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
-      {#if errorMsg}
+      {#if !registrationOpen}
+        <Alert kind="error" text="Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun." />
+      {:else if errorMsg}
         <Alert kind="error" text={errorMsg} />
       {/if}
 
@@ -98,6 +124,7 @@
             autocomplete="username"
             autocapitalize="none"
             spellcheck={false}
+            disabled={formDisabled}
             required
             autofocus
           />
@@ -115,6 +142,7 @@
             type="text"
             bind:value={displayName}
             autocomplete="name"
+            disabled={formDisabled}
           />
         </div>
       </div>
@@ -130,6 +158,7 @@
             type="email"
             bind:value={email}
             autocomplete="email"
+            disabled={formDisabled}
           />
         </div>
       </div>
@@ -145,6 +174,7 @@
             type={reveal ? 'text' : 'password'}
             bind:value={password}
             autocomplete="new-password"
+            disabled={formDisabled}
             required
           />
           <button
@@ -152,6 +182,7 @@
             class="input-wrap__action"
             aria-label={reveal ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
             aria-pressed={reveal}
+            disabled={formDisabled}
             onclick={() => (reveal = !reveal)}
           >
             <Icon name={reveal ? 'visibility_off' : 'visibility'} size={15} />
@@ -170,14 +201,15 @@
             type={reveal ? 'text' : 'password'}
             bind:value={confirm}
             autocomplete="new-password"
+            disabled={formDisabled}
             required
           />
         </div>
       </div>
 
-      <button type="submit" class="btn btn--primary btn--block" disabled={busy}>
+      <button type="submit" class="btn btn--primary btn--block" disabled={formDisabled}>
         <Icon name="person_add" size={15} />
-        <span>{busy ? 'Mendaftarkan...' : 'Daftar'}</span>
+        <span>{!registrationOpen ? 'Pendaftaran Ditutup' : busy ? 'Mendaftarkan...' : 'Daftar'}</span>
       </button>
 
       <div class="auth__meta">

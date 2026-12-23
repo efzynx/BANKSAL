@@ -18,6 +18,7 @@ import (
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/mailer"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 	"github.com/efzynx/banksal/internal/subsonic"
@@ -47,6 +48,7 @@ type server struct {
 	cfg               *config.Config
 	lim               *limits.Limits
 	blob              storage.Store
+	mail              mailer.Sender
 	jobs              *indexJobManager
 	uploads           *uploadManager
 	vaultJobs         *indexJobManager
@@ -58,7 +60,14 @@ type server struct {
 	ipSalt            string
 	sess              *auth.Manager
 	keys              *auth.WindowLimiter
+	reg               *auth.WindowLimiter
+	emailReq          *auth.WindowLimiter
+	emailFail         *auth.LoginLimiter
+	resetReq          *auth.WindowLimiter
+	resetFail         *auth.LoginLimiter
+	resetMailSem      chan struct{}
 	login             *auth.LoginLimiter
+	pwFail            *auth.LoginLimiter
 	status            *auth.WindowLimiter
 	dummyPHC          string
 	now               func() time.Time
@@ -69,6 +78,7 @@ type server struct {
 type Options struct {
 	Limits           *limits.Limits
 	Storage          storage.Store
+	Mailer           mailer.Sender
 	BYOStorageFactor func(store.UserStorage, string, string) (storage.Store, error)
 	Now              func() time.Time
 }
@@ -90,12 +100,30 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		panic(fmt.Sprintf("console: hash tiruan: %v", err))
 	}
 
+	mailSender := opts.Mailer
+	if mailSender == nil && cfg.SMTPConfigured() {
+		smtpSender, serr := mailer.NewSMTP(mailer.Config{
+			Host:     cfg.SMTPHost,
+			Port:     cfg.SMTPPort,
+			Username: cfg.SMTPUser,
+			Password: cfg.SMTPPass,
+			From:     cfg.SMTPFrom,
+			FromName: cfg.SMTPFromName,
+		})
+		if serr != nil {
+			slog.Warn("console: SMTP relay gagal diinisialisasi, fitur email dinonaktifkan", "err", serr.Error())
+		} else {
+			mailSender = smtpSender
+		}
+	}
+
 	sess := auth.NewManager(!cfg.Insecure)
 	s := &server{
 		db:              db,
 		cfg:             cfg,
 		lim:             opts.Limits,
 		blob:            opts.Storage,
+		mail:            mailSender,
 		jobs:            newIndexJobManager(opts.Now),
 		uploads:         newUploadManager(opts.Now),
 		vaultJobs:       newIndexJobManager(opts.Now),
@@ -105,7 +133,14 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		trusted:         cfg.TrustedNets,
 		sess:            sess,
 		keys:            auth.NewWindowLimiter(),
+		reg:             auth.NewWindowLimiter(),
+		emailReq:        auth.NewWindowLimiter(),
+		emailFail:       auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		resetReq:        auth.NewWindowLimiter(),
+		resetFail:       auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		resetMailSem:    make(chan struct{}, 16),
 		login:           auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
+		pwFail:          auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
 		status:          auth.NewWindowLimiter(),
 		dummyPHC:        dummyPHC,
 		now:             time.Now,
@@ -115,7 +150,13 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		s.now = opts.Now
 		sess.SetClock(opts.Now)
 		s.keys.SetClock(opts.Now)
+		s.reg.SetClock(opts.Now)
+		s.emailReq.SetClock(opts.Now)
+		s.emailFail.SetClock(opts.Now)
+		s.resetReq.SetClock(opts.Now)
+		s.resetFail.SetClock(opts.Now)
 		s.login.SetClock(opts.Now)
+		s.pwFail.SetClock(opts.Now)
 		s.status.SetClock(opts.Now)
 	}
 	if db != nil {
@@ -136,6 +177,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/session", s.handleAPISessionGet)
 	api.HandleFunc("POST /api/v1/register", s.handleAPIRegister)
+	api.HandleFunc("POST /api/v1/password-reset/request", s.handleAPIPasswordResetRequest)
+	api.HandleFunc("POST /api/v1/password-reset/confirm", s.handleAPIPasswordResetConfirm)
 	api.HandleFunc("POST /api/v1/session", s.handleAPISessionPost)
 	api.HandleFunc("DELETE /api/v1/session", s.handleAPISessionDelete)
 
@@ -191,9 +234,13 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("PATCH /api/v1/me/vault/visibility", s.apiUserMutate(s.handleAPIVaultVisibility))
 	api.Handle("PATCH /api/v1/me/vault/tracks/{id}", s.apiUserMutate(s.handleAPIVaultTrackPatch))
 
-	// Profil akun: bio, email, avatar, ganti kata sandi
+	// Profil akun: bio, email, verifikasi email, avatar, ganti kata sandi
 	api.Handle("GET /api/v1/me/profile", s.apiUserGET(s.handleAPIMeProfileGet))
 	api.Handle("PATCH /api/v1/me/profile", s.apiUserMutate(s.handleAPIMeProfilePatch))
+	api.Handle("POST /api/v1/me/email/request", s.apiUserMutate(s.handleAPIMeEmailRequest))
+	api.Handle("POST /api/v1/me/email/confirm", s.apiUserMutate(s.handleAPIMeEmailConfirm))
+	api.Handle("DELETE /api/v1/me/email/pending", s.apiUserMutate(s.handleAPIMeEmailPendingDelete))
+	api.Handle("POST /api/v1/me/password/code", s.apiUserMutate(s.handleAPIMePasswordCode))
 	api.Handle("POST /api/v1/me/password", s.apiUserMutate(s.handleAPIMePasswordChange))
 	api.Handle("PUT /api/v1/me/avatar", s.apiUserMutate(s.handleAPIMeAvatarPut))
 	api.Handle("DELETE /api/v1/me/avatar", s.apiUserMutate(s.handleAPIMeAvatarDelete))
@@ -280,8 +327,22 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 func (s *server) settings() store.Settings {
 	st, err := store.LoadSettings(s.db, s.cfg)
 	if err != nil {
-		slog.Warn("console: settings tidak terbaca", "err", err.Error())
-		return store.DefaultSettings
+		slog.Warn("console: settings tidak terbaca, fail-closed untuk registrasi & unduhan free", "err", err.Error())
+		fallback := store.DefaultSettings
+		fallback.AllowRegistration = 0
+		fallback.DownloadFree = 0
+		return fallback
 	}
 	return st
+}
+
+// registrationOpen melaporkan apakah pendaftaran akun publik benar-benar aktif.
+// Gagal membaca DB selalu dianggap tertutup (fail-closed).
+func (s *server) registrationOpen() bool {
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		slog.Warn("console: gagal memeriksa status pendaftaran, menolak secara default", "err", err.Error())
+		return false
+	}
+	return st.AllowRegistration != 0
 }

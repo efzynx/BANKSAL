@@ -11,6 +11,8 @@ export interface ApiUser {
   display: string;
   bio?: string;
   email?: string;
+  email_verified?: boolean;
+  pending_email?: string;
   avatar_url?: string;
   role: 'owner' | 'member';
   tier?: UserTier;
@@ -28,6 +30,7 @@ export interface ApiServerInfo {
   storage: string;
   dashboard?: string;
   registration_open?: boolean;
+  email_configured?: boolean;
 }
 
 export interface ApiSessionResponse {
@@ -385,6 +388,7 @@ export interface ApiPlayerTrack {
   scope: 'global' | 'personal';
   visibility?: 'private' | 'public_stream' | 'public_download' | string;
   download_allowed?: boolean;
+  download_deny_reason?: 'owner_stream_only' | 'tier_upgrade_required' | string;
   storage_id?: string | null;
   has_lyrics: boolean;
   lyrics_synced: boolean;
@@ -703,10 +707,43 @@ export const api = {
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
 
   getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),
-  updateProfile: (input: { display_name?: string; bio?: string; email?: string }) =>
-    request<{ user: ApiUser }>('PATCH', '/api/v1/me/profile', input),
-  changePassword: (input: { current_password: string; new_password: string }) =>
-    request<{ ok: boolean }>('POST', '/api/v1/me/password', input),
+  updateProfile: (input: {
+    display_name?: string;
+    bio?: string;
+    email?: string;
+    current_password?: string;
+  }) =>
+    request<{
+      user: ApiUser;
+      verification_sent?: boolean;
+      pending_email?: string;
+      expires_at?: number;
+    }>('PATCH', '/api/v1/me/profile', input),
+  requestEmailBind: (email?: string, currentPassword?: string) =>
+    request<{ ok: boolean; pending_email: string; expires_at: number; user: ApiUser }>(
+      'POST',
+      '/api/v1/me/email/request',
+      {
+        ...(email ? { email } : {}),
+        ...(currentPassword ? { current_password: currentPassword } : {}),
+      },
+    ),
+  confirmEmailBind: (code: string) =>
+    request<{ ok: boolean; user: ApiUser }>('POST', '/api/v1/me/email/confirm', { code }),
+  cancelPendingEmail: () =>
+    request<{ ok: boolean; user: ApiUser }>('DELETE', '/api/v1/me/email/pending'),
+  requestPasswordChangeCode: () =>
+    request<{ ok: boolean; expires_at: number; email_masked: string }>(
+      'POST',
+      '/api/v1/me/password/code',
+      {},
+    ),
+  changePassword: (input: { current_password: string; new_password: string; code?: string }) =>
+    request<{ ok: boolean; csrf?: string }>('POST', '/api/v1/me/password', input),
+  requestPasswordReset: (email: string) =>
+    request<{ ok: boolean; message: string }>('POST', '/api/v1/password-reset/request', { email }),
+  confirmPasswordReset: (input: { email: string; code: string; new_password: string }) =>
+    request<{ ok: boolean }>('POST', '/api/v1/password-reset/confirm', input),
   register: (input: { username: string; password: string; display_name?: string; email?: string }) =>
     request<ApiSessionResponse>('POST', '/api/v1/register', input),
   deleteAvatar: () => request<{ user: ApiUser }>('DELETE', '/api/v1/me/avatar'),

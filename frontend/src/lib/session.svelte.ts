@@ -14,6 +14,7 @@ const defaultServer: ApiServerInfo = {
   version: 'dev',
   library_mode: 'local',
   storage: 'disk',
+  registration_open: false,
 };
 
 export const session: SessionState = $state({
@@ -76,6 +77,14 @@ export async function signUp(input: {
 
 export function updateSessionUser(user: ApiUser) {
   session.user = user;
+}
+
+export function setSessionCsrf(token: string) {
+  if (token) session.csrf = token;
+}
+
+export function setRegistrationOpen(open: boolean) {
+  session.server = { ...session.server, registration_open: open };
 }
 
 export async function signOut(): Promise<void> {

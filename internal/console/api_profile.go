@@ -8,24 +8,31 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/store"
 )
 
-const avatarMaxBytes = 1 << 20 // 1 MiB
+const (
+	avatarMaxBytes     = 1 << 20 // 1 MiB
+	registerMaxPerHour = 5
+)
 
 // handleAPIMeProfileGet mengembalikan profil akun aktif.
 func (s *server) handleAPIMeProfileGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": s.apiUserFor(u)})
 }
 
-// handleAPIMeProfilePatch memperbarui display_name, bio, dan email.
+// handleAPIMeProfilePatch memperbarui display_name dan bio. Perubahan atau
+// penghapusan email yang sudah terverifikasi wajib menyertakan kata sandi saat
+// ini, dan alamat email baru selalu melewati verifikasi OTP terlebih dahulu.
 func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	var body struct {
-		DisplayName *string `json:"display_name"`
-		Bio         *string `json:"bio"`
-		Email       *string `json:"email"`
+		DisplayName     *string `json:"display_name"`
+		Bio             *string `json:"bio"`
+		Email           *string `json:"email"`
+		CurrentPassword string  `json:"current_password"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -33,17 +40,72 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 	}
 	display := u.DisplayName
 	bio := u.Bio
-	email := u.Email
 	if body.DisplayName != nil {
 		display = *body.DisplayName
 	}
 	if body.Bio != nil {
 		bio = *body.Bio
 	}
+
+	nextEmail := u.Email
+	emailChanged := false
+	clearingEmail := false
 	if body.Email != nil {
-		email = *body.Email
+		trimmed := strings.TrimSpace(*body.Email)
+		if !strings.EqualFold(trimmed, strings.TrimSpace(u.Email)) {
+			if trimmed == "" {
+				nextEmail = ""
+				clearingEmail = true
+			} else {
+				emailChanged = true
+				nextEmail = trimmed
+			}
+		}
 	}
-	if err := store.UpdateUserProfile(s.db, u.ID, display, bio, email); err != nil {
+
+	if u.EmailVerifiedAt > 0 && (emailChanged || clearingEmail) {
+		if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
+			return
+		}
+	}
+
+	if emailChanged {
+		trimmedDisplay := strings.TrimSpace(display)
+		if trimmedDisplay == "" || utf8.RuneCountInString(trimmedDisplay) > store.MaxDisplayLen {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "display_name", Detail: "Nama tampilan wajib diisi (maksimal 60 karakter)."})
+			return
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(bio)) > store.MaxBioLen {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "bio", Detail: "Bio maksimal 240 karakter."})
+			return
+		}
+		exp, ok := s.beginEmailBind(w, r, u, nextEmail)
+		if !ok {
+			return
+		}
+		if err := store.UpdateUserProfile(s.db, u.ID, display, bio, u.Email); err != nil {
+			if errors.Is(err, store.ErrInvalid) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Detail: err.Error()})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update profile"})
+			return
+		}
+		fresh, err := store.UserByID(s.db, u.ID)
+		if err != nil {
+			fresh = u
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user":              s.apiUserFor(fresh),
+			"verification_sent": true,
+			"pending_email":     nextEmail,
+			"expires_at":        exp,
+		})
+		return
+	}
+
+	if err := store.UpdateUserProfile(s.db, u.ID, display, bio, nextEmail); err != nil {
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Detail: err.Error()})
 			return
@@ -52,6 +114,13 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update profile"})
 		return
 	}
+	if clearingEmail {
+		if err := store.ClearUserEmail(s.db, u.ID, s.now()); err != nil {
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to clear email"})
+			return
+		}
+	}
 	fresh, err := store.UserByID(s.db, u.ID)
 	if err != nil {
 		fresh = u
@@ -59,19 +128,68 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, map[string]any{"user": s.apiUserFor(fresh)})
 }
 
-// handleAPIMePasswordChange mengganti kata sandi dengan verifikasi sandi lama.
+// verifyCurrentPasswordWithLimit memverifikasi kata sandi saat ini dengan
+// rate-limit lockout per akun (dipakai ganti sandi & ubah/hapus email terverifikasi).
+func (s *server) verifyCurrentPasswordWithLimit(w http.ResponseWriter, u *store.User, current string) bool {
+	pwKey := itoa64(u.ID)
+	if wait := s.pwFail.Locked(pwKey); wait > 0 {
+		w.Header().Set("Retry-After", itoa64(int64(max(wait/time.Second, 1))))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan kata sandi salah. Coba lagi nanti."})
+		return false
+	}
+	if current == "" || !auth.VerifyPassword(u.PasswordHash, current) {
+		s.pwFail.Failed(pwKey)
+		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid current password", Field: "current_password", Detail: "Kata sandi saat ini tidak cocok."})
+		return false
+	}
+	return true
+}
+
+// handleAPIMePasswordChange mengganti kata sandi dengan verifikasi sandi lama,
+// validasi sandi baru sebelum mengonsumsi OTP email (bila email sudah diverifikasi
+// dan SMTP aktif), serta pencabutan seluruh sesi & token API native lama.
 func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	pwKey := itoa64(u.ID)
 	var body struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
+		Code            string `json:"code"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	if body.CurrentPassword == "" || !auth.VerifyPassword(u.PasswordHash, body.CurrentPassword) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid current password", Field: "current_password", Detail: "Kata sandi saat ini tidak cocok."})
+	if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
 		return
+	}
+	// Validasi panjang sandi baru sebelum membakar kode OTP sekali pakai.
+	if utf8.RuneCountInString(body.NewPassword) < store.MinPasswordLen {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: "Kata sandi minimal 8 karakter."})
+		return
+	}
+	if u.EmailVerifiedAt > 0 && s.mail != nil {
+		if strings.TrimSpace(body.Code) == "" {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "code_required",
+				Field:  "code",
+				Detail: "Masukkan kode konfirmasi 6 digit yang dikirim ke email Anda.",
+			})
+			return
+		}
+		if err := store.ConsumeEmailVerification(s.db, u.ID, store.PurposeChangePassword, u.Email, body.Code, s.now()); err != nil {
+			if errors.Is(err, store.ErrEmailCodeInvalid) {
+				s.pwFail.Failed(pwKey)
+				writeJSON(w, http.StatusBadRequest, apiError{
+					Error:  "invalid_code",
+					Field:  "code",
+					Detail: "Kode konfirmasi salah atau kedaluwarsa.",
+				})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to verify code"})
+			return
+		}
 	}
 	if err := store.UpdateUserPassword(s.db, u.ID, body.NewPassword); err != nil {
 		if errors.Is(err, store.ErrInvalid) {
@@ -82,10 +200,24 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.pwFail.Reset(pwKey)
+	s.sess.DestroyUser(u.ID)
+	if _, err := store.RevokeAllAPITokens(s.db, u.ID); err != nil {
+		slogError(r, err)
+	}
+	out := map[string]any{"ok": true}
+	if !isBearerRequest(r) {
+		freshSess := s.sess.NewSessionFor(w, r, auth.Identity{
+			UserID:   u.ID,
+			Username: u.Username,
+			Role:     string(u.Role),
+		})
+		out["csrf"] = freshSess.CSRF
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-func detectAvatarMime(data []byte, headerType string) string {
+func detectAvatarMime(data []byte) string {
 	sniff := http.DetectContentType(data)
 	for _, allowed := range []string{"image/jpeg", "image/png", "image/webp"} {
 		if sniff == allowed {
@@ -95,9 +227,6 @@ func detectAvatarMime(data []byte, headerType string) string {
 	// Sebagian implementasi DetectContentType belum mengenali WebP.
 	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
 		return "image/webp"
-	}
-	if strings.HasPrefix(headerType, "image/jpeg") || strings.HasPrefix(headerType, "image/png") || strings.HasPrefix(headerType, "image/webp") {
-		return strings.TrimSpace(strings.Split(headerType, ";")[0])
 	}
 	return ""
 }
@@ -118,7 +247,7 @@ func (s *server) handleAPIMeAvatarPut(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "avatar too large", Detail: "Ukuran avatar maksimal 1 MB."})
 		return
 	}
-	mime := detectAvatarMime(data, r.Header.Get("Content-Type"))
+	mime := detectAvatarMime(data)
 	if mime == "" {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "unsupported image", Detail: "Avatar harus JPEG, PNG, atau WebP."})
 		return
@@ -169,10 +298,25 @@ func (s *server) handleAPIUserAvatarGet(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleAPIRegister mendaftarkan akun member baru (publik, bisa ditutup admin
-// lewat setelan allow_registration). Langsung membuat sesi setelah berhasil.
+// lewat setelan allow_registration). Selalu fail-closed saat status gagal dibaca,
+// menolak origin browser tak terdaftar, mewajibkan JSON ketat, dan membatasi laju per IP.
 func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
-	if s.settings().AllowRegistration == 0 {
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "service_unavailable", Detail: "Gagal memeriksa status pendaftaran."})
+		return
+	}
+	if st.AllowRegistration == 0 {
 		writeJSON(w, http.StatusForbidden, apiError{Error: "registration_disabled", Detail: "Pendaftaran akun sedang ditutup."})
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !s.webOriginAllowed(origin) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "origin_not_allowed", Detail: "Origin tidak diizinkan untuk pendaftaran."})
+		return
+	}
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, apiError{Error: "unsupported_media_type", Detail: "Gunakan Content-Type: application/json."})
 		return
 	}
 	ip := s.clientIP(r)
@@ -181,19 +325,24 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan. Coba lagi nanti."})
 		return
 	}
+	if ok, wait := s.reg.Allow(ip, registerMaxPerHour, time.Hour); !ok {
+		w.Header().Set("Retry-After", itoa64(int64(wait/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan pendaftaran. Coba lagi nanti."})
+		return
+	}
 	var body struct {
 		Username    string `json:"username"`
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name"`
 		Email       string `json:"email"`
 	}
-	if err := decodeAPIJSON(w, r, &body); err != nil {
+	if err := decodeStrictAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
 	username := strings.TrimSpace(body.Username)
 	email := strings.TrimSpace(body.Email)
-	if email != "" && (len(email) > store.MaxEmailLen || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n")) {
+	if err := store.ValidateEmail(email); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid email", Field: "email", Detail: "Format email tidak valid."})
 		return
 	}
