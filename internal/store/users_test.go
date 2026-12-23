@@ -378,3 +378,69 @@ func TestKeysByUser(t *testing.T) {
 		t.Fatalf("KeysByUser id asing = %d (%v), mau 0", len(got), err)
 	}
 }
+
+// TestRandomUserIDAndUsernameChange memverifikasi ID acak unik 9 digit,
+// cek ketersediaan username (termasuk beda kapitalisasi milik sendiri), dan
+// sinkronisasi subsonic_tokens saat username diperbarui.
+func TestRandomUserIDAndUsernameChange(t *testing.T) {
+	db := newTestDB(t)
+
+	mkUser := func(name string) *User {
+		t.Helper()
+		var in CreateUserInput
+		in.Username = name
+		in.Password = strings.Repeat("k", 12) + "-" + name
+		u, err := CreateUser(db, in)
+		if err != nil {
+			t.Fatalf("CreateUser %s: %v", name, err)
+		}
+		return u
+	}
+	u1 := mkUser("alpha")
+	u2 := mkUser("beta")
+	for _, id := range []int64{u1.ID, u2.ID} {
+		if id < minRandomUserID || id > maxRandomUserID {
+			t.Fatalf("user id %d tidak dalam rentang acak [%d, %d]", id, minRandomUserID, maxRandomUserID)
+		}
+	}
+	if u1.ID == u2.ID {
+		t.Fatalf("user id bentrok: %d", u1.ID)
+	}
+	if err := UpsertSubsonicToken(db, u1.ID, u1.Username, []byte("enc")); err != nil {
+		t.Fatalf("UpsertSubsonicToken: %v", err)
+	}
+
+	if _, avail, valid, _, err := UsernameAvailable(db, "beta", u1.ID); err != nil || !valid || avail {
+		t.Fatalf("cek beta = avail:%v valid:%v err:%v", avail, valid, err)
+	}
+	if _, avail, valid, _, err := UsernameAvailable(db, "ALPHA", u1.ID); err != nil || !valid || !avail {
+		t.Fatalf("cek ALPHA milik sendiri = avail:%v valid:%v err:%v", avail, valid, err)
+	}
+	if _, avail, valid, _, err := UsernameAvailable(db, "bad name", u1.ID); err != nil || valid || avail {
+		t.Fatalf("cek spasi = avail:%v valid:%v err:%v", avail, valid, err)
+	}
+	if _, avail, valid, _, err := UsernameAvailable(db, "gamma", u1.ID); err != nil || !valid || !avail {
+		t.Fatalf("cek gamma = avail:%v valid:%v err:%v", avail, valid, err)
+	}
+
+	if _, err := UpdateUsername(db, u1.ID, "BETA"); !errors.Is(err, ErrUserExists) {
+		t.Fatalf("UpdateUsername duplikat = %v, mau ErrUserExists", err)
+	}
+	if got, err := UpdateUsername(db, u1.ID, "gamma"); err != nil || got != "gamma" {
+		t.Fatalf("UpdateUsername gamma = %q err=%v", got, err)
+	}
+	reloaded, err := UserByID(db, u1.ID)
+	if err != nil {
+		t.Fatalf("UserByID: %v", err)
+	}
+	if reloaded.Username != "gamma" {
+		t.Fatalf("username = %q, mau gamma", reloaded.Username)
+	}
+	subTok, err := GetSubsonicTokenByUser(db, u1.ID)
+	if err != nil {
+		t.Fatalf("GetSubsonicTokenByUser: %v", err)
+	}
+	if subTok.Username != "gamma" {
+		t.Fatalf("subsonic username = %q, mau gamma", subTok.Username)
+	}
+}

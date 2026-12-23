@@ -1,9 +1,11 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/mail"
 	"strings"
 	"time"
@@ -12,6 +14,22 @@ import (
 
 	"github.com/efzynx/banksal/internal/auth"
 )
+
+const (
+	// minRandomUserID & maxRandomUserID menghasilkan ID acak unik 9 digit positif
+	// yang aman untuk JSON/JavaScript (< 2^53) dan SQLite/Go/Rust/Kotlin int64.
+	minRandomUserID int64 = 100_000_000
+	maxRandomUserID int64 = 999_999_999
+)
+
+func generateRandomUserID() (int64, error) {
+	span := big.NewInt(maxRandomUserID - minRandomUserID + 1)
+	n, err := rand.Int(rand.Reader, span)
+	if err != nil {
+		return 0, err
+	}
+	return minRandomUserID + n.Int64(), nil
+}
 
 // Akun operator (docs/ARCHITECTURE.md §5, §6). Satu akun = satu orang; key
 // miliknya ditautkan lewat keys.user_id.
@@ -156,20 +174,34 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 	}
 
 	now := time.Now().Unix()
-	res, err := db.Exec(
-		`INSERT INTO users (username, display_name, password_hash, role, created_at)
-		 VALUES (?, ?, ?, ?, ?)`,
-		username, display, hash, string(role), now,
-	)
-	if err != nil {
+	var id int64
+	var lastErr error
+	for attempt := 0; attempt < 16; attempt++ {
+		cand, gerr := generateRandomUserID()
+		if gerr != nil {
+			return nil, fmt.Errorf("store: buat id user acak: %w", gerr)
+		}
+		_, err = db.Exec(
+			`INSERT INTO users (id, username, display_name, password_hash, role, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			cand, username, display, hash, string(role), now,
+		)
+		if err == nil {
+			id = cand
+			lastErr = nil
+			break
+		}
 		if isUniqueViolation(err) {
+			if strings.Contains(err.Error(), "users.id") {
+				lastErr = err
+				continue
+			}
 			return nil, fmt.Errorf("%w: %q", ErrUserExists, username)
 		}
 		return nil, fmt.Errorf("store: simpan user: %w", err)
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("store: id user baru: %w", err)
+	if lastErr != nil {
+		return nil, fmt.Errorf("store: simpan user setelah retry id acak: %w", lastErr)
 	}
 
 	LogEventUser(db, "user_create", &id, nil, nil, fmt.Sprintf("%s (%s)", username, role))
@@ -521,7 +553,7 @@ func usernameOf(db *sql.DB, id int64) string {
 
 // MaxBioLen dan MaxEmailLen membatasi panjang profil.
 const (
-	MaxBioLen   = 240
+	MaxBioLen   = 300
 	MaxEmailLen = 160
 )
 
@@ -548,6 +580,87 @@ func ValidateEmail(email string) error {
 		return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
 	}
 	return nil
+}
+
+// UsernameAvailable memeriksa validitas dan ketersediaan username (tidak peka
+// huruf besar/kecil). Bila excludeUserID cocok dengan pemilik username tersebut,
+// username dianggap tersedia (mis. mengubah kapitalisasi akun sendiri).
+func UsernameAvailable(db *sql.DB, username string, excludeUserID int64) (normalized string, available bool, valid bool, reason string, err error) {
+	if db == nil {
+		return "", false, false, "", errors.New("store: UsernameAvailable: db nil")
+	}
+	clean, nerr := normalizeUsername(username)
+	if nerr != nil {
+		msg := strings.TrimPrefix(nerr.Error(), ErrInvalid.Error()+": ")
+		return strings.TrimSpace(username), false, false, msg, nil
+	}
+	var ownerID int64
+	qerr := db.QueryRow(`SELECT id FROM users WHERE username = ?`, clean).Scan(&ownerID)
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return clean, true, true, "", nil
+	}
+	if qerr != nil {
+		return clean, false, true, "", fmt.Errorf("store: cek username %q: %w", clean, qerr)
+	}
+	if excludeUserID > 0 && ownerID == excludeUserID {
+		return clean, true, true, "", nil
+	}
+	return clean, false, true, "Username sudah dipakai.", nil
+}
+
+// UpdateUsername mengganti username akun (user_id tetap permanen sebagai
+// kredensial) dan menyinkronkan subsonic_tokens.username dalam satu transaksi.
+func UpdateUsername(db *sql.DB, id int64, newUsername string) (string, error) {
+	if db == nil {
+		return "", errors.New("store: UpdateUsername: db nil")
+	}
+	clean, err := normalizeUsername(newUsername)
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return "", fmt.Errorf("store: mulai transaksi ganti username: %w", err)
+	}
+	var oldName string
+	if err := tx.QueryRow(`SELECT username FROM users WHERE id = ?`, id).Scan(&oldName); err != nil {
+		tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrUserNotFound
+		}
+		return "", fmt.Errorf("store: baca user #%d: %w", id, err)
+	}
+	var clash int64
+	err = tx.QueryRow(`SELECT id FROM users WHERE username = ? AND id != ?`, clean, id).Scan(&clash)
+	if err == nil {
+		tx.Rollback()
+		return "", fmt.Errorf("%w: %q", ErrUserExists, clean)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		tx.Rollback()
+		return "", fmt.Errorf("store: cek duplikat username %q: %w", clean, err)
+	}
+	if _, err := tx.Exec(`UPDATE users SET username = ? WHERE id = ?`, clean, id); err != nil {
+		tx.Rollback()
+		if isUniqueViolation(err) {
+			return "", fmt.Errorf("%w: %q", ErrUserExists, clean)
+		}
+		return "", fmt.Errorf("store: ubah username user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`UPDATE subsonic_tokens SET username = ? WHERE user_id = ?`, clean, id); err != nil {
+		tx.Rollback()
+		if isUniqueViolation(err) {
+			return "", fmt.Errorf("%w: %q", ErrUserExists, clean)
+		}
+		return "", fmt.Errorf("store: sinkron subsonic username user #%d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("store: commit ganti username: %w", err)
+	}
+	if oldName != clean {
+		LogEventUser(db, "user_username", &id, nil, nil, oldName+" -> "+clean)
+	}
+	return clean, nil
 }
 
 // UpdateUserProfile memperbarui display_name, bio, dan email akun.

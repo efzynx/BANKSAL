@@ -15,9 +15,73 @@ import (
 )
 
 const (
-	avatarMaxBytes     = 1 << 20 // 1 MiB
-	registerMaxPerHour = 5
+	avatarMaxBytes      = 1 << 20 // 1 MiB
+	registerMaxPerHour  = 5
+	usernameCheckPerMin = 60
 )
+
+// handleAPIMeUsernameCheck memeriksa ketersediaan username untuk akun aktif
+// (debounce live check saat pengguna mengetik username baru).
+func (s *server) handleAPIMeUsernameCheck(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if ok, wait := s.userCheck.Allow("u:"+itoa64(u.ID), usernameCheckPerMin, time.Minute); !ok {
+		w.Header().Set("Retry-After", itoa64(int64(max(wait/time.Second, 1))))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak pengecekan username. Tunggu sebentar."})
+		return
+	}
+	raw := r.URL.Query().Get("username")
+	clean, available, valid, reason, err := store.UsernameAvailable(s.db, raw, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to check username"})
+		return
+	}
+	unchanged := valid && clean == u.Username
+	writeJSON(w, http.StatusOK, map[string]any{
+		"username":  clean,
+		"valid":     valid,
+		"available": available,
+		"unchanged": unchanged,
+		"reason":    reason,
+	})
+}
+
+// handleAPIMeUsernamePatch mengganti username akun aktif dengan konfirmasi
+// kata sandi saat ini. User ID acak tetap permanen sebagai kredensial utama.
+func (s *server) handleAPIMeUsernamePatch(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	var body struct {
+		Username        string `json:"username"`
+		CurrentPassword string `json:"current_password"`
+	}
+	if err := decodeStrictAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
+		return
+	}
+	if _, err := store.UpdateUsername(s.db, u.ID, body.Username); err != nil {
+		switch {
+		case errors.Is(err, store.ErrUserExists):
+			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: "Username sudah dipakai."})
+		case errors.Is(err, store.ErrInvalid):
+			msg := strings.TrimPrefix(err.Error(), store.ErrInvalid.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_username", Field: "username", Detail: msg})
+		default:
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update username"})
+		}
+		return
+	}
+	s.pwFail.Reset(itoa64(u.ID))
+	fresh, err := store.UserByID(s.db, u.ID)
+	if err != nil {
+		fresh = u
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": s.apiUserFor(fresh),
+	})
+}
 
 // handleAPIMeProfileGet mengembalikan profil akun aktif.
 func (s *server) handleAPIMeProfileGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
@@ -76,7 +140,7 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if utf8.RuneCountInString(strings.TrimSpace(bio)) > store.MaxBioLen {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "bio", Detail: "Bio maksimal 240 karakter."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "bio", Detail: "Bio maksimal 300 karakter."})
 			return
 		}
 		exp, ok := s.beginEmailBind(w, r, u, nextEmail)

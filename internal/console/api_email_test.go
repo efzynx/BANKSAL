@@ -61,7 +61,7 @@ func (f *fakeMailer) lastOTP(t *testing.T) (string, mailer.Message) {
 		t.Fatal("tidak ada email terkirim")
 	}
 	msg := f.sent[len(f.sent)-1]
-	m := regexp.MustCompile(`\[(\d{6})\]`).FindStringSubmatch(msg.Subject)
+	m := regexp.MustCompile(`\b(\d{6})\b`).FindStringSubmatch(msg.Subject)
 	if len(m) != 2 {
 		t.Fatalf("OTP 6 digit tidak ditemukan di subjek %q", msg.Subject)
 	}

@@ -61,6 +61,7 @@ type server struct {
 	sess              *auth.Manager
 	keys              *auth.WindowLimiter
 	reg               *auth.WindowLimiter
+	userCheck         *auth.WindowLimiter
 	emailReq          *auth.WindowLimiter
 	emailFail         *auth.LoginLimiter
 	resetReq          *auth.WindowLimiter
@@ -134,6 +135,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		sess:            sess,
 		keys:            auth.NewWindowLimiter(),
 		reg:             auth.NewWindowLimiter(),
+		userCheck:       auth.NewWindowLimiter(),
 		emailReq:        auth.NewWindowLimiter(),
 		emailFail:       auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
 		resetReq:        auth.NewWindowLimiter(),
@@ -151,6 +153,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		sess.SetClock(opts.Now)
 		s.keys.SetClock(opts.Now)
 		s.reg.SetClock(opts.Now)
+		s.userCheck.SetClock(opts.Now)
 		s.emailReq.SetClock(opts.Now)
 		s.emailFail.SetClock(opts.Now)
 		s.resetReq.SetClock(opts.Now)
@@ -234,9 +237,11 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("PATCH /api/v1/me/vault/visibility", s.apiUserMutate(s.handleAPIVaultVisibility))
 	api.Handle("PATCH /api/v1/me/vault/tracks/{id}", s.apiUserMutate(s.handleAPIVaultTrackPatch))
 
-	// Profil akun: bio, email, verifikasi email, avatar, ganti kata sandi
+	// Profil akun: bio, email, verifikasi email, avatar, ganti kata sandi, username
 	api.Handle("GET /api/v1/me/profile", s.apiUserGET(s.handleAPIMeProfileGet))
 	api.Handle("PATCH /api/v1/me/profile", s.apiUserMutate(s.handleAPIMeProfilePatch))
+	api.Handle("GET /api/v1/me/username/check", s.apiUserGET(s.handleAPIMeUsernameCheck))
+	api.Handle("PATCH /api/v1/me/username", s.apiUserMutate(s.handleAPIMeUsernamePatch))
 	api.Handle("POST /api/v1/me/email/request", s.apiUserMutate(s.handleAPIMeEmailRequest))
 	api.Handle("POST /api/v1/me/email/confirm", s.apiUserMutate(s.handleAPIMeEmailConfirm))
 	api.Handle("DELETE /api/v1/me/email/pending", s.apiUserMutate(s.handleAPIMeEmailPendingDelete))

@@ -5,6 +5,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -437,14 +438,140 @@ func Migrate(db *sql.DB) error {
 	switch {
 	case version < 0:
 		return fmt.Errorf("store: user_version %d tidak valid", version)
-	case version > len(migrations):
-		return fmt.Errorf("store: user_version %d lebih baru dari yang dikenal (%d); binary terlalu lama", version, len(migrations))
+	case version > SchemaVersion:
+		return fmt.Errorf("store: user_version %d lebih baru dari yang dikenal (%d); binary terlalu lama", version, SchemaVersion)
 	}
 
-	for v := version; v < len(migrations); v++ {
-		if err := apply(db, v+1, migrations[v]); err != nil {
+	for v := version; v < SchemaVersion; v++ {
+		next := v + 1
+		if next == 10 {
+			if err := migrateV10RandomUserIDs(db); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := apply(db, next, migrations[v]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// migrateV10RandomUserIDs mengonversi users.id berurutan (< 100_000_000) menjadi
+// ID acak unik 9 digit (100_000_000..999_999_999) beserta seluruh FK terkait
+// pada satu koneksi SQLite dengan PRAGMA foreign_keys = OFF di luar transaksi.
+func migrateV10RandomUserIDs(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: ambil koneksi migrasi 10: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("store: matikan foreign_keys migrasi 10: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: mulai transaksi migrasi 10: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM users ORDER BY id ASC`)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: baca users.id migrasi 10: %w", err)
+	}
+	used := make(map[int64]bool)
+	var oldIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			tx.Rollback()
+			return fmt.Errorf("store: scan users.id migrasi 10: %w", err)
+		}
+		used[id] = true
+		if id > 0 && id < minRandomUserID {
+			oldIDs = append(oldIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		tx.Rollback()
+		return fmt.Errorf("store: iterasi users.id migrasi 10: %w", err)
+	}
+	rows.Close()
+
+	type idPair struct{ oldID, newID int64 }
+	pairs := make([]idPair, 0, len(oldIDs))
+	for _, oldID := range oldIDs {
+		var nextID int64
+		for attempt := 0; attempt < 64; attempt++ {
+			cand, gerr := generateRandomUserID()
+			if gerr != nil {
+				tx.Rollback()
+				return fmt.Errorf("store: buat user id acak migrasi 10: %w", gerr)
+			}
+			if !used[cand] {
+				nextID = cand
+				used[cand] = true
+				break
+			}
+		}
+		if nextID == 0 {
+			tx.Rollback()
+			return errors.New("store: gagal memilih user id acak unik pada migrasi 10")
+		}
+		pairs = append(pairs, idPair{oldID: oldID, newID: nextID})
+	}
+
+	fkUpdates := []string{
+		`UPDATE users SET id = ? WHERE id = ?`,
+		`UPDATE keys SET user_id = ? WHERE user_id = ?`,
+		`UPDATE events SET user_id = ? WHERE user_id = ?`,
+		`UPDATE user_storages SET user_id = ? WHERE user_id = ?`,
+		`UPDATE tracks SET owner_user_id = ? WHERE owner_user_id = ?`,
+		`UPDATE playlists SET user_id = ? WHERE user_id = ?`,
+		`UPDATE favorites SET user_id = ? WHERE user_id = ?`,
+		`UPDATE play_history SET user_id = ? WHERE user_id = ?`,
+		`UPDATE subsonic_tokens SET user_id = ? WHERE user_id = ?`,
+		`UPDATE api_tokens SET user_id = ? WHERE user_id = ?`,
+		`UPDATE email_verifications SET user_id = ? WHERE user_id = ?`,
+	}
+	for _, pair := range pairs {
+		for _, q := range fkUpdates {
+			if _, err := tx.ExecContext(ctx, q, pair.newID, pair.oldID); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("store: remap user id %d→%d (%s): %w", pair.oldID, pair.newID, q, err)
+			}
+		}
+	}
+
+	chkRows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: foreign_key_check migrasi 10: %w", err)
+	}
+	if chkRows.Next() {
+		var tbl, parent string
+		var rowid, fkid int64
+		_ = chkRows.Scan(&tbl, &rowid, &parent, &fkid)
+		chkRows.Close()
+		tx.Rollback()
+		return fmt.Errorf("store: integritas FK gagal pada migrasi 10 (table=%s rowid=%d parent=%s)", tbl, rowid, parent)
+	}
+	chkRows.Close()
+
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: set user_version=10: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit migrasi 10: %w", err)
 	}
 	return nil
 }

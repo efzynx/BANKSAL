@@ -707,6 +707,16 @@ export const api = {
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
 
   getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),
+  checkUsernameAvailability: (username: string) =>
+    request<{
+      username: string;
+      valid: boolean;
+      available: boolean;
+      unchanged: boolean;
+      reason?: string;
+    }>('GET', `/api/v1/me/username/check?username=${encodeURIComponent(username)}`),
+  changeUsername: (input: { username: string; current_password: string }) =>
+    request<{ ok: boolean; user: ApiUser }>('PATCH', '/api/v1/me/username', input),
   updateProfile: (input: {
     display_name?: string;
     bio?: string;

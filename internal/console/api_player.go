@@ -47,6 +47,7 @@ type apiPlayerTrack struct {
 	Visibility         string  `json:"visibility,omitempty"`
 	DownloadAllowed    bool    `json:"download_allowed"`
 	DownloadDenyReason string  `json:"download_deny_reason,omitempty"`
+	OwnerUserID        int64   `json:"owner_user_id,omitempty"`
 	OwnerUsername      string  `json:"owner_username,omitempty"`
 	OwnerDisplay       string  `json:"owner_display,omitempty"`
 	StorageID          *string `json:"storage_id,omitempty"`
@@ -143,6 +144,7 @@ func (s *server) attachPublicVaultOwner(out *apiPlayerTrack, t store.Track, cach
 	if owner == nil || strings.TrimSpace(owner.Username) == "" {
 		return
 	}
+	out.OwnerUserID = ownerID
 	out.OwnerUsername = owner.Username
 	if display := strings.TrimSpace(owner.DisplayName); display != "" {
 		out.OwnerDisplay = display

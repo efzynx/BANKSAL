@@ -8,6 +8,8 @@
   import { showToast } from '../lib/toast.svelte';
   import { gb, pct } from '../lib/format';
 
+  type SectionTab = 'all' | 'quotas' | 'budget' | 'access';
+
   const BOUNDS: Record<keyof ApiSettingsValues, { min: number; max: number; label: string }> = {
     durasi_maksimal_key: { min: 1, max: 30, label: 'Durasi maksimal' },
     kuota_per_ip: { min: 1, max: 10000, label: 'Kuota per IP' },
@@ -24,11 +26,80 @@
     allow_registration: { min: 0, max: 1, label: 'Pendaftaran Publik' },
   };
 
+  const PRESETS: Array<{ id: string; label: string; desc: string; values: Partial<ApiSettingsValues> }> = [
+    {
+      id: 'strict',
+      label: 'Ketat',
+      desc: 'Personal / hemat bandwidth',
+      values: {
+        durasi_maksimal_key: 7,
+        kuota_per_ip: 40,
+        kuota_maks_per_key: 25,
+        budget_harian: 10,
+        stream_bersamaan: 2,
+        buat_key_per_jam: 3,
+      },
+    },
+    {
+      id: 'balanced',
+      label: 'Seimbang',
+      desc: 'Default rekomendasi',
+      values: {
+        durasi_maksimal_key: 30,
+        kuota_per_ip: 120,
+        kuota_maks_per_key: 60,
+        budget_harian: 20,
+        stream_bersamaan: 3,
+        buat_key_per_jam: 5,
+      },
+    },
+    {
+      id: 'generous',
+      label: 'Lega',
+      desc: 'Keluarga & banyak perangkat',
+      values: {
+        durasi_maksimal_key: 30,
+        kuota_per_ip: 300,
+        kuota_maks_per_key: 150,
+        budget_harian: 100,
+        stream_bersamaan: 8,
+        buat_key_per_jam: 15,
+      },
+    },
+  ];
+
+  const TIER_ROWS: Array<{
+    tier: string;
+    desc: string;
+    streamKey: keyof ApiSettingsValues;
+    downloadKey: keyof ApiSettingsValues;
+  }> = [
+    {
+      tier: 'Free',
+      desc: 'Akun standar baru',
+      streamKey: 'stream_free',
+      downloadKey: 'download_free',
+    },
+    {
+      tier: 'Pro',
+      desc: 'Pelanggan menengah',
+      streamKey: 'stream_pro',
+      downloadKey: 'download_pro',
+    },
+    {
+      tier: 'Premium',
+      desc: 'Akses penuh tanpa batas kuota harian',
+      streamKey: 'stream_premium',
+      downloadKey: 'download_premium',
+    },
+  ];
+
   let loading = $state(true);
   let saving = $state(false);
   let errorMsg = $state('');
   let invalidField = $state<string | null>(null);
   let savedFeedback = $state('');
+  let activeSection = $state<SectionTab>('all');
 
   let initial = $state<ApiSettingsValues | null>(null);
   let form = $state<ApiSettingsValues>({
@@ -49,39 +120,55 @@
   let budgetUsed = $state(0);
   let budgetTotal = $state(20 * 1024 * 1024 * 1024);
 
-  let dirty = $derived.by(() => {
-    if (!initial) return false;
-    return (
-      form.durasi_maksimal_key !== initial.durasi_maksimal_key ||
-      form.kuota_per_ip !== initial.kuota_per_ip ||
-      form.kuota_maks_per_key !== initial.kuota_maks_per_key ||
-      form.budget_harian !== initial.budget_harian ||
-      form.stream_bersamaan !== initial.stream_bersamaan ||
-      form.buat_key_per_jam !== initial.buat_key_per_jam ||
-      form.stream_free !== initial.stream_free ||
-      form.stream_pro !== initial.stream_pro ||
-      form.stream_premium !== initial.stream_premium ||
-      form.download_free !== initial.download_free ||
-      form.download_pro !== initial.download_pro ||
-      form.download_premium !== initial.download_premium ||
-      form.allow_registration !== initial.allow_registration
-    );
+  let changedCount = $derived.by(() => {
+    if (!initial) return 0;
+    let n = 0;
+    for (const key of Object.keys(BOUNDS) as Array<keyof ApiSettingsValues>) {
+      if (Number(form[key]) !== Number(initial[key])) n += 1;
+    }
+    return n;
   });
+  let dirty = $derived(changedCount > 0);
 
-  let budgetPct = $derived(pct(budgetUsed, budgetTotal));
+  let previewBudgetTotal = $derived(
+    Number.isFinite(Number(form.budget_harian)) && Number(form.budget_harian) > 0
+      ? Number(form.budget_harian) * 1024 * 1024 * 1024
+      : budgetTotal,
+  );
+  let budgetPct = $derived(pct(budgetUsed, previewBudgetTotal));
+  let regOpen = $derived(Number(form.allow_registration) === 1);
+
+  function normalize(raw: ApiSettingsValues): ApiSettingsValues {
+    return {
+      durasi_maksimal_key: Number(raw.durasi_maksimal_key),
+      kuota_per_ip: Number(raw.kuota_per_ip),
+      kuota_maks_per_key: Number(raw.kuota_maks_per_key),
+      budget_harian: Number(raw.budget_harian),
+      stream_bersamaan: Number(raw.stream_bersamaan),
+      buat_key_per_jam: Number(raw.buat_key_per_jam),
+      stream_free: raw.stream_free ?? 1,
+      stream_pro: raw.stream_pro ?? 1,
+      stream_premium: raw.stream_premium ?? 1,
+      download_free: raw.download_free ?? 0,
+      download_pro: raw.download_pro ?? 1,
+      download_premium: raw.download_premium ?? 1,
+      allow_registration: raw.allow_registration ?? 1,
+    };
+  }
 
   async function load() {
     loading = true;
     errorMsg = '';
     try {
       const res = await api.getSettings();
-      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
-      form = { ...initial };
-      setRegistrationOpen(Number(initial.allow_registration) === 1);
+      const norm = normalize(res.settings);
+      initial = { ...norm };
+      form = { ...norm };
+      setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat pengaturan.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat pengaturan.';
     } finally {
       loading = false;
     }
@@ -90,6 +177,33 @@
   $effect(() => {
     void load();
   });
+
+  function resetChanges() {
+    if (!initial) return;
+    form = { ...initial };
+    invalidField = null;
+    errorMsg = '';
+    savedFeedback = '';
+  }
+
+  function applyPreset(values: Partial<ApiSettingsValues>) {
+    form = { ...form, ...values };
+    savedFeedback = '';
+    errorMsg = '';
+    invalidField = null;
+  }
+
+  function stepField(key: keyof ApiSettingsValues, delta: number) {
+    const b = BOUNDS[key];
+    const next = Math.min(b.max, Math.max(b.min, (Number(form[key]) || b.min) + delta));
+    form[key] = next;
+    savedFeedback = '';
+  }
+
+  function toggleKey(key: keyof ApiSettingsValues) {
+    form[key] = Number(form[key]) === 1 ? 0 : 1;
+    savedFeedback = '';
+  }
 
   function validateClient(): { field: keyof ApiSettingsValues; message: string } | null {
     for (const key of Object.keys(BOUNDS) as Array<keyof ApiSettingsValues>) {
@@ -128,24 +242,11 @@
 
     saving = true;
     try {
-      const res = await api.putSettings({
-        durasi_maksimal_key: Number(form.durasi_maksimal_key),
-        kuota_per_ip: Number(form.kuota_per_ip),
-        kuota_maks_per_key: Number(form.kuota_maks_per_key),
-        budget_harian: Number(form.budget_harian),
-        stream_bersamaan: Number(form.stream_bersamaan),
-        buat_key_per_jam: Number(form.buat_key_per_jam),
-        stream_free: Number(form.stream_free),
-        stream_pro: Number(form.stream_pro),
-        stream_premium: Number(form.stream_premium),
-        download_free: Number(form.download_free),
-        download_pro: Number(form.download_pro),
-        download_premium: Number(form.download_premium),
-        allow_registration: Number(form.allow_registration),
-      });
-      initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
-      form = { ...initial };
-      setRegistrationOpen(Number(initial.allow_registration) === 1);
+      const res = await api.putSettings(normalize(form));
+      const norm = normalize(res.settings);
+      initial = { ...norm };
+      form = { ...norm };
+      setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
       savedFeedback = 'Pengaturan disimpan. Berlaku untuk request berikutnya.';
@@ -161,22 +262,34 @@
       saving = false;
     }
   }
+
+  function showSection(tab: SectionTab): boolean {
+    return activeSection === 'all' || activeSection === tab;
+  }
 </script>
 
 <AppShell nav="admin" active="pengaturan">
   <div class="page-head">
     <div class="page-head__text">
       <h1 class="t-display-lg">Pengaturan</h1>
+      <p class="t-body-md muted">Atur kuota, batas server, pendaftaran publik, dan izin tiap tier dalam satu layar.</p>
     </div>
-    <button
-      type="submit"
-      class="btn btn--primary only-desktop"
-      form="form-pengaturan"
-      disabled={saving || loading}
-    >
-      <Icon name="check" size={15} />
-      <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
-    </button>
+    <div class="set-head-actions only-desktop">
+      {#if dirty}
+        <button type="button" class="btn btn--secondary" onclick={resetChanges} disabled={saving}>
+          Batalkan
+        </button>
+      {/if}
+      <button
+        type="submit"
+        class="btn btn--primary"
+        form="form-pengaturan"
+        disabled={saving || loading}
+      >
+        <Icon name="check" size={15} />
+        <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+      </button>
+    </div>
   </div>
 
   <Subnav kind="admin" active="pengaturan" />
@@ -187,218 +300,367 @@
     <Alert kind="success" text={savedFeedback} />
   {/if}
 
-  {#if dirty}
-    <Alert kind="info" text="Ada perubahan yang belum disimpan." />
-  {/if}
-
   {#if loading}
     <div class="loading-shell">Memuat pengaturan...</div>
   {:else}
-    <form id="form-pengaturan" onsubmit={handleSubmit} novalidate>
-      <div class="settings-grid">
-        <div class="stack-24 col-7">
-          <section class="setting-card" aria-labelledby="set-durasi">
-            <div class="setting-card__head">
-              <div class="card__text">
-                <h2 class="t-title-lg" id="set-durasi">Masa Berlaku Key</h2>
-                <p class="t-label-sm muted">Batas atas umur key baru</p>
-              </div>
-              <span class="icon-tile icon-tile--sm"><Icon name="key" size={18} /></span>
-            </div>
-            <div class="setting-card__rows">
-              <div class="setting">
-                <label class="setting__label" for="set-durasi-input">Durasi maksimal</label>
-                <div class="number-box">
-                  <input
-                    id="set-durasi-input"
-                    name="durasi_maksimal_key"
-                    type="number"
-                    min={1}
-                    max={30}
-                    inputmode="numeric"
-                    bind:value={form.durasi_maksimal_key}
-                    aria-invalid={invalidField === 'durasi_maksimal_key' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">hari</span>
-                </div>
-                <p class="setting__hint">
-                  Key baru kedaluwarsa otomatis setelah {form.durasi_maksimal_key} hari.
-                </p>
-              </div>
-            </div>
-          </section>
+    <!-- Bar status ringkas + filter cepat + preset 1 klik -->
+    <div class="set-toolbar">
+      <div class="set-tabs" role="tablist" aria-label="Kategori pengaturan">
+        {#each [
+          ['all', 'Semua'],
+          ['quotas', 'Kuota & Key'],
+          ['budget', 'Budget & Teknis'],
+          ['access', 'Akses Tier'],
+        ] as [id, label]}
+          <button
+            type="button"
+            role="tab"
+            class="set-tab"
+            class:is-active={activeSection === id}
+            aria-selected={activeSection === id}
+            onclick={() => (activeSection = id as SectionTab)}
+          >
+            {label}
+          </button>
+        {/each}
+      </div>
 
-          <section class="setting-card" aria-labelledby="set-kuota">
-            <div class="setting-card__head">
-              <div class="card__text">
-                <h2 class="t-title-lg" id="set-kuota">Kuota Harian</h2>
-                <p class="t-label-sm muted">Track per alamat IP dan batas atas per key</p>
-              </div>
-              <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="monitoring" size={18} /></span>
-            </div>
-            <div class="setting-card__rows">
-              <div class="setting">
-                <label class="setting__label" for="set-kuota-ip">Kuota per IP</label>
-                <div class="number-box">
-                  <input
-                    id="set-kuota-ip"
-                    name="kuota_per_ip"
-                    type="number"
-                    min={1}
-                    max={10000}
-                    inputmode="numeric"
-                    bind:value={form.kuota_per_ip}
-                    aria-invalid={invalidField === 'kuota_per_ip' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">track / hari</span>
-                </div>
-                <p class="setting__hint">Fairness: satu alamat tidak bisa menghabiskan katalog.</p>
-              </div>
+      <div class="set-presets" aria-label="Preset kuota cepat">
+        <span class="t-label-sm muted">Preset:</span>
+        {#each PRESETS as preset (preset.id)}
+          <button
+            type="button"
+            class="set-preset-chip"
+            title={preset.desc}
+            onclick={() => applyPreset(preset.values)}
+          >
+            {preset.label}
+          </button>
+        {/each}
+      </div>
+    </div>
 
-              <div class="setting">
-                <label class="setting__label" for="set-kuota-key">Kuota maksimal per key</label>
-                <div class="number-box">
-                  <input
-                    id="set-kuota-key"
-                    name="kuota_maks_per_key"
-                    type="number"
-                    min={1}
-                    max={1000}
-                    inputmode="numeric"
-                    bind:value={form.kuota_maks_per_key}
-                    aria-invalid={invalidField === 'kuota_maks_per_key' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">track / hari</span>
-                </div>
-                <p class="setting__hint">Batas atas kalau admin memberi kuota khusus ke satu key.</p>
-              </div>
-            </div>
-          </section>
+    <!-- Ringkasan status live -->
+    <div class="set-summary-strip">
+      <div class="set-summary-item">
+        <div class="set-summary-head">
+          <span class="t-label-sm muted">Budget hari ini</span>
+          <span class="t-label-sm cell-key">{gb(budgetUsed)} / {gb(previewBudgetTotal)} GB ({budgetPct}%)</span>
         </div>
-
-        <div class="stack-24 col-5">
-          <section class="setting-card" aria-labelledby="set-budget">
-            <div class="setting-card__head">
-              <div class="card__text">
-                <h2 class="t-title-lg" id="set-budget">Budget Server</h2>
-                <p class="t-label-sm muted">Batas total byte yang boleh dikirim per hari</p>
-              </div>
-              <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="speed" size={18} /></span>
-            </div>
-            <div class="setting-card__rows">
-              <div class="setting">
-                <label class="setting__label" for="set-budget-input">Budget harian</label>
-                <div class="number-box">
-                  <input
-                    id="set-budget-input"
-                    name="budget_harian"
-                    type="number"
-                    min={1}
-                    max={10000}
-                    inputmode="numeric"
-                    bind:value={form.budget_harian}
-                    aria-invalid={invalidField === 'budget_harian' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">GB</span>
-                </div>
-                <p class="setting__hint">Kalau habis, request baru ditolak 403 sampai 00:00 WIB.</p>
-              </div>
-
-              <div class="setting-meter">
-                <div class="meter__head">
-                  <span class="meter__label">Terpakai hari ini</span>
-                  <span class="meter__value">{gb(budgetUsed)} / {gb(budgetTotal)} GB</span>
-                </div>
-                <div
-                  class="track"
-                  role="progressbar"
-                  aria-label="Budget terpakai hari ini"
-                  aria-valuenow={budgetPct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <span class="track__fill track__fill--tertiary" style="width:{budgetPct}%"></span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="setting-card" aria-labelledby="set-teknis">
-            <div class="setting-card__head">
-              <div class="card__text">
-                <h2 class="t-title-lg" id="set-teknis">Batasan Teknis</h2>
-                <p class="t-label-sm muted">Perlindungan dasar di lapisan HTTP</p>
-              </div>
-              <span class="icon-tile icon-tile--sm"><Icon name="shield_lock" size={18} /></span>
-            </div>
-            <div class="setting-card__rows">
-              <div class="setting">
-                <label class="setting__label" for="set-slots">Stream bersamaan</label>
-                <div class="number-box">
-                  <input
-                    id="set-slots"
-                    name="stream_bersamaan"
-                    type="number"
-                    min={1}
-                    max={64}
-                    inputmode="numeric"
-                    bind:value={form.stream_bersamaan}
-                    aria-invalid={invalidField === 'stream_bersamaan' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">stream</span>
-                </div>
-                <p class="setting__hint">Per alamat IP, dihitung per track.</p>
-              </div>
-
-              <div class="setting">
-                <label class="setting__label" for="set-buat">Pembuatan key</label>
-                <div class="number-box">
-                  <input
-                    id="set-buat"
-                    name="buat_key_per_jam"
-                    type="number"
-                    min={1}
-                    max={120}
-                    inputmode="numeric"
-                    bind:value={form.buat_key_per_jam}
-                    aria-invalid={invalidField === 'buat_key_per_jam' ? 'true' : undefined}
-                    required
-                  />
-                  <span class="number-box__unit">per jam</span>
-                </div>
-                <p class="setting__hint">Per akun per jam, mencegah spam key.</p>
-              </div>
-            </div>
-          </section>
+        <div
+          class="track"
+          role="progressbar"
+          aria-label="Budget terpakai hari ini"
+          aria-valuenow={budgetPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <span class="track__fill track__fill--tertiary" style="width:{budgetPct}%"></span>
         </div>
       </div>
 
-      <section class="setting-card" aria-labelledby="set-akses" style="margin-top:20px">
-        <div class="setting-card__head">
-          <div class="card__text">
-            <h2 class="t-title-lg" id="set-akses">Izin Akses per Tier</h2>
-            <p class="t-label-sm muted">Stream & unduhan katalog Global. Vault pribadi milik sendiri selalu boleh.</p>
+      <div class="set-summary-divider"></div>
+
+      <div class="set-summary-meta">
+        <div>
+          <span class="t-label-sm muted">Pendaftaran</span>
+          <strong class="set-status-pill" class:is-open={regOpen}>
+            {regOpen ? 'Dibuka' : 'Ditutup'}
+          </strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">Max key</span>
+          <strong class="cell-key">{form.durasi_maksimal_key}h</strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">Stream / IP</span>
+          <strong class="cell-key">{form.stream_bersamaan}x</strong>
+        </div>
+      </div>
+    </div>
+
+    <form id="form-pengaturan" onsubmit={handleSubmit} novalidate class="set-form">
+      <div class="set-cards-grid">
+        {#if showSection('quotas')}
+          <section class="setting-card" aria-labelledby="set-quotas-title">
+            <div class="setting-card__head">
+              <div class="card__text">
+                <h2 class="t-title-lg" id="set-quotas-title">Kuota &amp; Masa Berlaku Key</h2>
+                <p class="t-label-sm muted">Kendali umur key baru dan jatah harian per pengguna.</p>
+              </div>
+              <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="key" size={17} /></span>
+            </div>
+
+            <div class="set-row-list">
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-durasi-input">Durasi maksimal</label>
+                  <p class="setting__hint">Batas umur key baru (1–30 hari).</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi durasi" onclick={() => stepField('durasi_maksimal_key', -1)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-durasi-input"
+                      name="durasi_maksimal_key"
+                      type="number"
+                      min={1}
+                      max={30}
+                      inputmode="numeric"
+                      bind:value={form.durasi_maksimal_key}
+                      aria-invalid={invalidField === 'durasi_maksimal_key' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">hari</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah durasi" onclick={() => stepField('durasi_maksimal_key', 1)}>+</button>
+                </div>
+              </div>
+
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-kuota-ip">Kuota per IP</label>
+                  <p class="setting__hint">Fairness track per hari per alamat IP (1–10.000).</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi kuota IP" onclick={() => stepField('kuota_per_ip', -10)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-kuota-ip"
+                      name="kuota_per_ip"
+                      type="number"
+                      min={1}
+                      max={10000}
+                      inputmode="numeric"
+                      bind:value={form.kuota_per_ip}
+                      aria-invalid={invalidField === 'kuota_per_ip' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">trk</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah kuota IP" onclick={() => stepField('kuota_per_ip', 10)}>+</button>
+                </div>
+              </div>
+
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-kuota-key">Kuota maksimal per key</label>
+                  <p class="setting__hint">Batas atas bila admin mengatur key khusus (1–1.000).</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi kuota key" onclick={() => stepField('kuota_maks_per_key', -10)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-kuota-key"
+                      name="kuota_maks_per_key"
+                      type="number"
+                      min={1}
+                      max={1000}
+                      inputmode="numeric"
+                      bind:value={form.kuota_maks_per_key}
+                      aria-invalid={invalidField === 'kuota_maks_per_key' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">trk</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah kuota key" onclick={() => stepField('kuota_maks_per_key', 10)}>+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        {/if}
+
+        {#if showSection('budget')}
+          <section class="setting-card" aria-labelledby="set-budget-title">
+            <div class="setting-card__head">
+              <div class="card__text">
+                <h2 class="t-title-lg" id="set-budget-title">Budget &amp; Batas Teknis</h2>
+                <p class="t-label-sm muted">Reset 00:00 WIB dan perlindungan dasar lapisan HTTP.</p>
+              </div>
+              <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="speed" size={17} /></span>
+            </div>
+
+            <div class="set-row-list">
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-budget-input">Budget harian</label>
+                  <p class="setting__hint">Total data keluar sebelum ditolak sampai 00:00 WIB.</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi budget" onclick={() => stepField('budget_harian', -5)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-budget-input"
+                      name="budget_harian"
+                      type="number"
+                      min={1}
+                      max={10000}
+                      inputmode="numeric"
+                      bind:value={form.budget_harian}
+                      aria-invalid={invalidField === 'budget_harian' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">GB</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah budget" onclick={() => stepField('budget_harian', 5)}>+</button>
+                </div>
+              </div>
+
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-slots">Stream bersamaan</label>
+                  <p class="setting__hint">Batas stream aktif per IP dalam satu waktu (1–64).</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi stream bersamaan" onclick={() => stepField('stream_bersamaan', -1)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-slots"
+                      name="stream_bersamaan"
+                      type="number"
+                      min={1}
+                      max={64}
+                      inputmode="numeric"
+                      bind:value={form.stream_bersamaan}
+                      aria-invalid={invalidField === 'stream_bersamaan' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">x</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah stream bersamaan" onclick={() => stepField('stream_bersamaan', 1)}>+</button>
+                </div>
+              </div>
+
+              <div class="set-row">
+                <div class="set-row__text">
+                  <label class="setting__label" for="set-buat">Pembuatan key</label>
+                  <p class="setting__hint">Batas pembuatan key per akun per jam (1–120).</p>
+                </div>
+                <div class="set-stepper">
+                  <button type="button" class="set-step-btn" aria-label="Kurangi batas key" onclick={() => stepField('buat_key_per_jam', -1)}>−</button>
+                  <div class="number-box set-num">
+                    <input
+                      id="set-buat"
+                      name="buat_key_per_jam"
+                      type="number"
+                      min={1}
+                      max={120}
+                      inputmode="numeric"
+                      bind:value={form.buat_key_per_jam}
+                      aria-invalid={invalidField === 'buat_key_per_jam' ? 'true' : undefined}
+                      required
+                    />
+                    <span class="number-box__unit">/jam</span>
+                  </div>
+                  <button type="button" class="set-step-btn" aria-label="Tambah batas key" onclick={() => stepField('buat_key_per_jam', 1)}>+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        {/if}
+      </div>
+
+      {#if showSection('access')}
+        <section class="setting-card" aria-labelledby="set-akses-title">
+          <div class="setting-card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg" id="set-akses-title">Izin Akses Tier &amp; Pendaftaran</h2>
+              <p class="t-label-sm muted">Berlaku untuk katalog Global. Vault pribadi milik sendiri selalu dapat diakses &amp; diunduh pemiliknya.</p>
+            </div>
+            <span class="icon-tile icon-tile--sm"><Icon name="shield_lock" size={17} /></span>
           </div>
-          <span class="icon-tile icon-tile--sm"><Icon name="shield_lock" size={18} /></span>
+
+          <div class="set-matrix" role="table" aria-label="Matriks izin tier">
+            <div class="set-matrix__row set-matrix__head" role="row">
+              <span role="columnheader">Tier</span>
+              <span role="columnheader">Streaming</span>
+              <span role="columnheader">Unduh Offline</span>
+            </div>
+            {#each TIER_ROWS as row (row.tier)}
+              {@const streamOn = Number(form[row.streamKey]) === 1}
+              {@const dlOn = Number(form[row.downloadKey]) === 1}
+              <div class="set-matrix__row" role="row">
+                <div class="set-matrix__tier" role="cell">
+                  <strong>{row.tier}</strong>
+                  <span class="t-label-sm muted">{row.desc}</span>
+                </div>
+                <div role="cell">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={streamOn}
+                    aria-label={`Stream — ${row.tier}`}
+                    class="set-switch"
+                    class:is-on={streamOn}
+                    onclick={() => toggleKey(row.streamKey)}
+                  >
+                    <span class="set-switch__thumb"></span>
+                    <span class="set-switch__txt">{streamOn ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                </div>
+                <div role="cell">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={dlOn}
+                    aria-label={`Download — ${row.tier}`}
+                    class="set-switch"
+                    class:is-on={dlOn}
+                    onclick={() => toggleKey(row.downloadKey)}
+                  >
+                    <span class="set-switch__thumb"></span>
+                    <span class="set-switch__txt">{dlOn ? 'Aktif' : 'Mati'}</span>
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+
+          <div class="set-reg-card">
+            <div class="set-row__text">
+              <div class="set-reg-title">
+                <strong>Pendaftaran akun publik</strong>
+                <span class="set-status-pill" class:is-open={regOpen}>
+                  {regOpen ? 'Dibuka' : 'Ditutup'}
+                </span>
+              </div>
+              <p class="setting__hint">
+                Saat ditutup, halaman <code>/daftar</code> dan endpoint <code>POST /api/v1/register</code> menolak pendaftaran baru (HTTP 403).
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={regOpen}
+              aria-label="Pendaftaran akun publik dibuka"
+              class="set-switch"
+              class:is-on={regOpen}
+              onclick={() => toggleKey('allow_registration')}
+            >
+              <span class="set-switch__thumb"></span>
+              <span class="set-switch__txt">{regOpen ? 'Dibuka' : 'Ditutup'}</span>
+            </button>
+          </div>
+        </section>
+      {/if}
+
+      {#if dirty}
+        <div class="set-save-bar" role="status" aria-live="polite">
+          <div class="set-save-bar__info">
+            <span class="set-dirty-dot"></span>
+            <span>Ada perubahan yang belum disimpan ({changedCount}).</span>
+          </div>
+          <div class="set-save-bar__actions">
+            <button type="button" class="btn btn--secondary btn--sm" onclick={resetChanges} disabled={saving}>
+              Batalkan
+            </button>
+            <button type="submit" class="btn btn--primary btn--sm" disabled={saving}>
+              <Icon name="check" size={14} />
+              <span>{saving ? 'Menyimpan...' : 'Simpan'}</span>
+            </button>
+          </div>
         </div>
-        <div class="setting-card__rows">
-          {#each [['stream_free','Stream — Free'],['stream_pro','Stream — Pro'],['stream_premium','Stream — Premium'],['download_free','Download — Free'],['download_pro','Download — Pro'],['download_premium','Download — Premium'],['allow_registration','Pendaftaran akun publik dibuka']] as [key, label]}
-            <label class="setting__label" style="display:flex;align-items:center;gap:10px">
-              <input
-                type="checkbox"
-                checked={Number(form[key as keyof ApiSettingsValues]) === 1}
-                onchange={(e) => { form[key as keyof ApiSettingsValues] = e.currentTarget.checked ? 1 : 0; }}
-              />
-              <span>{label}</span>
-            </label>
-          {/each}
-        </div>
-      </section>
+      {/if}
 
       <button type="submit" class="btn btn--primary btn--block only-mobile cta-end" disabled={saving}>
         <Icon name="check" size={15} />
