@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -632,10 +633,10 @@ func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
 	}
 
 	if err := Migrate(db); err != nil {
-		t.Fatalf("Migrate v9→v10: %v", err)
+		t.Fatalf("Migrate v9→v11: %v", err)
 	}
-	if got := userVersion(t, db); got != 10 {
-		t.Fatalf("user_version = %d, mau 10", got)
+	if got := userVersion(t, db); got != 11 {
+		t.Fatalf("user_version = %d, mau 11", got)
 	}
 
 	u1, err := UserByName(db, "owner_legacy")
@@ -696,6 +697,107 @@ func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
 	old2, ok2, err := LegacyUserID(db, u2.ID)
 	if err != nil || !ok2 || old2 != 2 {
 		t.Fatalf("LegacyUserID(u2) = (%d, %v, %v), mau (2, true, nil)", old2, ok2, err)
+	}
+}
+
+// TestMigrateV10ToV11TokenExpiryAndBlobQueue memastikan token admin warisan
+// dicabut saat migrasi v11, token expired ditolak, dan antrean blob bekerja.
+func TestMigrateV10ToV11TokenExpiryAndBlobQueue(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v10.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 10; i++ {
+		if migrations[i].fn != nil {
+			if err := migrations[i].fn(db); err != nil {
+				t.Fatalf("apply v%d: %v", i+1, err)
+			}
+			if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
+
+	u, err := CreateUser(db, CreateUserInput{
+		Username: "owner_v10", Password: "owner-v10-pass-check", Role: RoleOwner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at)
+		 VALUES ('legacy-admin', ?, 'Old Admin', 'hash-admin', 'admin', 100),
+		        ('legacy-player', ?, 'Old Player', 'hash-player', 'player', 100)`,
+		u.ID, u.ID,
+	); err != nil {
+		t.Fatalf("seed legacy tokens: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v10→v11: %v", err)
+	}
+
+	var adminRevoked, playerRevoked sql.NullInt64
+	if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = 'legacy-admin'`).Scan(&adminRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = 'legacy-player'`).Scan(&playerRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if !adminRevoked.Valid {
+		t.Fatal("legacy admin token seharusnya otomatis dicabut pada migrasi v11")
+	}
+	if playerRevoked.Valid {
+		t.Fatal("legacy player token seharusnya tetap aktif pada migrasi v11")
+	}
+
+	tok, plain, err := CreateAPIToken(db, u.ID, "Expiring", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.ExpiresAt == nil || *tok.ExpiresAt <= tok.CreatedAt {
+		t.Fatalf("expires_at tidak diset: %+v", tok)
+	}
+	if _, err := FindAPIToken(db, plain); err != nil {
+		t.Fatalf("token baru harus valid: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE api_tokens SET expires_at = ? WHERE id = ?`, time.Now().Unix()-10, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindAPIToken(db, plain); err != ErrTokenNotFound {
+		t.Fatalf("token expired harus ditolak, dapat %v", err)
+	}
+	pruned, err := PruneRevokedAPITokens(db, time.Now().Unix())
+	if err != nil || pruned < 1 {
+		t.Fatalf("PruneRevokedAPITokens = %d, %v; mau >= 1", pruned, err)
+	}
+
+	if err := EnqueuePendingBlobDelete(db, "vault/u/a.flac", "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := ListPendingBlobDeletes(db, 10)
+	if err != nil || len(items) != 1 || items[0].Path != "vault/u/a.flac" || items[0].Attempts != 1 {
+		t.Fatalf("ListPendingBlobDeletes = %+v, %v", items, err)
+	}
+	if err := TouchPendingBlobDeleteError(db, items[0].ID, "still down"); err != nil {
+		t.Fatal(err)
+	}
+	items, err = ListPendingBlobDeletes(db, 10)
+	if err != nil || items[0].Attempts != 2 {
+		t.Fatalf("attempts setelah touch = %+v, %v", items, err)
+	}
+	if err := DeletePendingBlobDelete(db, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	items, err = ListPendingBlobDeletes(db, 10)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("antrean seharusnya kosong: %+v, %v", items, err)
 	}
 }
 

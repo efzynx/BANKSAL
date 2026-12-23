@@ -393,7 +393,7 @@ func (s *server) handleAPIPasswordResetConfirm(w http.ResponseWriter, r *http.Re
 	s.resetFail.Reset(ipKey)
 	s.pwFail.Reset(itoa64(u.ID))
 	s.sess.DestroyUser(u.ID)
-	if _, err := store.RevokeAllAPITokens(s.db, u.ID); err != nil {
+	if err := store.RevokeAllUserCredentials(s.db, u.ID); err != nil {
 		slogError(r, err)
 	}
 	w.Header().Set("Cache-Control", "no-store")

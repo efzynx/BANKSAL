@@ -21,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 10
+const SchemaVersion = 11
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -406,6 +406,24 @@ CREATE INDEX email_verifications_lookup
 	// → versi 10: ID akun acak unik 9 digit + tabel user_id_remap untuk
 	// dekripsi/re-seal aman kredensial Subsonic & BYO R2 yang terikat AAD ID lama.
 	{fn: migrateV10RandomUserIDs},
+	// → versi 11: expires_at pada api_tokens, cabut token admin warisan pra-step-up,
+	// dan tabel antrean persisten pending_blob_deletes untuk pembersihan objek Vault.
+	{ddl: `
+ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
+UPDATE api_tokens
+SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER)
+WHERE revoked_at IS NULL
+  AND (',' || LOWER(REPLACE(scopes, ' ', '')) || ',') LIKE '%,admin,%';
+
+CREATE TABLE IF NOT EXISTS pending_blob_deletes (
+  id         INTEGER PRIMARY KEY,
+  path       TEXT NOT NULL UNIQUE,
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+`,
+	},
 }
 
 // Open membuka database di path, membuat direktorinya bila perlu, memasang

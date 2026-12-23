@@ -521,13 +521,30 @@ func TestOpenSubsonicBrowseIsolationMediaLyricsAndCollections(t *testing.T) {
 		t.Fatalf("Bob must not see Alice's artist/song in search3: %+v", kwResp.SearchResult3)
 	}
 
-	// 5. stream: 302 redirect to main R2 AND BYO R2
+	// 5. stream: policy enforcement (Free tier must use Range proxy, no 302 presign);
+	//    Owner App Password and own BYO Vault still get 302 redirect.
 	qStreamMain := env.authTokenParams("alice", env.alicePass)
 	qStreamMain.Set("id", globalTrack.ID)
-	recMain := httptest.NewRecorder()
-	env.handler.ServeHTTP(recMain, httptest.NewRequest(http.MethodGet, "/rest/stream?"+qStreamMain.Encode(), nil))
-	if recMain.Code != http.StatusFound || recMain.Header().Get("Location") != "https://main-r2.example.com/"+globalTrack.Path {
-		t.Fatalf("expected 302 to main R2, got %d loc=%q", recMain.Code, recMain.Header().Get("Location"))
+	recMainNoRange := httptest.NewRecorder()
+	env.handler.ServeHTTP(recMainNoRange, httptest.NewRequest(http.MethodGet, "/rest/stream?"+qStreamMain.Encode(), nil))
+	if recMainNoRange.Code == http.StatusFound || !strings.Contains(recMainNoRange.Body.String(), `"code":50`) {
+		t.Fatalf("expected Free tier un-ranged stream denied (code 50), got %d body=%s", recMainNoRange.Code, recMainNoRange.Body.String())
+	}
+	env.mainStore.files[globalTrack.Path] = []byte("fLaC0123456789")
+	reqMainRange := httptest.NewRequest(http.MethodGet, "/rest/stream?"+qStreamMain.Encode(), nil)
+	reqMainRange.Header.Set("Range", "bytes=0-3")
+	recMainRange := httptest.NewRecorder()
+	env.handler.ServeHTTP(recMainRange, reqMainRange)
+	if recMainRange.Code != http.StatusPartialContent || recMainRange.Body.String() != "fLaC" {
+		t.Fatalf("expected Free tier ranged stream proxied 206 'fLaC', got %d body=%q", recMainRange.Code, recMainRange.Body.String())
+	}
+
+	qStreamOwner := env.authTokenParams("owner", env.ownerPass)
+	qStreamOwner.Set("id", globalTrack.ID)
+	recOwner := httptest.NewRecorder()
+	env.handler.ServeHTTP(recOwner, httptest.NewRequest(http.MethodGet, "/rest/stream?"+qStreamOwner.Encode(), nil))
+	if recOwner.Code != http.StatusFound || recOwner.Header().Get("Location") != "https://main-r2.example.com/"+globalTrack.Path {
+		t.Fatalf("expected 302 to main R2 for owner App Password, got %d loc=%q", recOwner.Code, recOwner.Header().Get("Location"))
 	}
 
 	qStreamBYO := env.authTokenParams("alice", env.alicePass)
@@ -536,6 +553,52 @@ func TestOpenSubsonicBrowseIsolationMediaLyricsAndCollections(t *testing.T) {
 	env.handler.ServeHTTP(recBYO, httptest.NewRequest(http.MethodGet, "/rest/stream?"+qStreamBYO.Encode(), nil))
 	if recBYO.Code != http.StatusFound || recBYO.Header().Get("Location") != "https://alice-byo-r2.example.com/"+aliceBYOTrack.Path {
 		t.Fatalf("expected 302 to Alice BYO R2, got %d loc=%q", recBYO.Code, recBYO.Header().Get("Location"))
+	}
+
+	// Owner menggunakan apiKey scope "player" diperlakukan sebagai member (tier free).
+	ownerPlayerTok, ownerPlayerKey, err := store.CreateAPIToken(env.db, env.owner.ID, "Owner Player", "player")
+	if err != nil {
+		t.Fatalf("create owner player token: %v", err)
+	}
+	_ = ownerPlayerTok
+	qOwnerPlayer := url.Values{"apiKey": {ownerPlayerKey}, "f": {"json"}, "id": {globalTrack.ID}}
+	guOwnerPlayer := env.getJSON(t, "getUser", qOwnerPlayer)
+	if guOwnerPlayer.User == nil || guOwnerPlayer.User.AdminRole || guOwnerPlayer.User.DownloadRole {
+		t.Fatalf("owner player apiKey must not have admin/download role: %+v", guOwnerPlayer.User)
+	}
+	dlOwnerPlayer := env.getJSON(t, "download", qOwnerPlayer)
+	if dlOwnerPlayer.Error == nil || dlOwnerPlayer.Error.Code != subsonic.ErrNotAuthorized {
+		t.Fatalf("owner player apiKey download Global must be denied (code 50), got %+v", dlOwnerPlayer)
+	}
+
+	// public_stream Vault track milik Alice: Bob tidak boleh mengunduh maupun mendapat 302.
+	pubStreamTrack := mustInsertTrack(t, env.db, store.Track{
+		Path:        "vault/alice/pubstream.flac",
+		Title:       "Stream Only Song",
+		Artist:      "Alice Indie",
+		Album:       "Public EP",
+		Codec:       "flac",
+		SizeBytes:   16,
+		ContentHash: "hash-pubstream-1",
+		Scope:       store.TrackScopePersonal,
+		Visibility:  store.TrackVisibilityPublicStream,
+		OwnerUserID: &aliceID,
+		UpdatedAt:   time.Now().Unix(),
+	})
+	if _, err := store.SetTracksVisibility(env.db, env.alice.ID, []string{pubStreamTrack.ID}, store.TrackVisibilityPublicStream); err != nil {
+		t.Fatalf("set track visibility: %v", err)
+	}
+	env.mainStore.files[pubStreamTrack.Path] = []byte("fLaCstreamonly12")
+	qBobPub := env.authTokenParams("bob", env.bobPass)
+	qBobPub.Set("id", pubStreamTrack.ID)
+	dlBobPub := env.getJSON(t, "download", qBobPub)
+	if dlBobPub.Error == nil || dlBobPub.Error.Code != subsonic.ErrNotAuthorized {
+		t.Fatalf("Bob must be denied downloading public_stream track, got %+v", dlBobPub)
+	}
+	recBobPubStream := httptest.NewRecorder()
+	env.handler.ServeHTTP(recBobPubStream, httptest.NewRequest(http.MethodGet, "/rest/stream?"+qBobPub.Encode(), nil))
+	if recBobPubStream.Code == http.StatusFound || !strings.Contains(recBobPubStream.Body.String(), `"code":50`) {
+		t.Fatalf("Bob un-ranged stream on public_stream must not return 302, got %d body=%s", recBobPubStream.Code, recBobPubStream.Body.String())
 	}
 
 	// Bob streaming Alice's track -> Subsonic error 70

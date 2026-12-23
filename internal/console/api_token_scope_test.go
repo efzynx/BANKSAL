@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/efzynx/banksal/internal/store"
 )
 
 func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
@@ -70,14 +72,8 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		}
 	}
 
-	// Token player milik owner tidak boleh memakai privilege owner pada endpoint keys.
-	resp, body = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/keys", map[string]any{
-		"note":      "override attempt",
-		"unlimited": true,
-	})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("player token owner override kuota key = %d %s, mau 403", resp.StatusCode, body)
-	}
+	// Token player ditolak 403 insufficient scope pada seluruh endpoint akun, key,
+	// token, Vault-mutate, BYO, dan mutasi profil/email/sandi/avatar (termasuk rantai bind-email).
 	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"note": "key member"}, member.csrfHeader())
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("buat key member = %d %s", resp.StatusCode, body)
@@ -88,14 +84,65 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		} `json:"key"`
 	}
 	_ = json.Unmarshal([]byte(body), &memberKey)
-	resp, _ = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/keys/"+strconv.FormatInt(memberKey.Key.ID, 10)+"/revoke", nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("player token owner cabut key member = %d, mau 404", resp.StatusCode)
+
+	deniedCases := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/keys", nil},
+		{http.MethodPost, "/api/v1/keys", map[string]any{"note": "override attempt", "unlimited": true}},
+		{http.MethodPost, "/api/v1/keys/" + strconv.FormatInt(memberKey.Key.ID, 10) + "/revoke", nil},
+		{http.MethodGet, "/api/v1/me/tokens", nil},
+		{http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Nested Player", "scopes": "player"}},
+		{http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Mixed Scope", "scopes": "player,admin", "password": testAdminPassword}},
+		{http.MethodDelete, "/api/v1/me/tokens/fake-id", nil},
+		{http.MethodGet, "/api/v1/me/subsonic-token", nil},
+		{http.MethodPost, "/api/v1/me/subsonic-token", nil},
+		{http.MethodDelete, "/api/v1/me/subsonic-token", nil},
+		{http.MethodPost, "/api/v1/me/vault/uploads", map[string]any{"filename": "a.flac", "size_bytes": 100}},
+		{http.MethodPost, "/api/v1/me/vault/delete", map[string]any{"track_ids": []string{"x"}}},
+		{http.MethodPatch, "/api/v1/me/vault/visibility", map[string]any{"track_ids": []string{"x"}, "visibility": "private"}},
+		{http.MethodPatch, "/api/v1/me/vault/tracks/x", map[string]any{"title": "hack"}},
+		{http.MethodGet, "/api/v1/me/byo-storage", nil},
+		{http.MethodPut, "/api/v1/me/byo-storage", map[string]any{"label": "r2"}},
+		{http.MethodPatch, "/api/v1/me/profile", map[string]any{"bio": "nope"}},
+		{http.MethodPatch, "/api/v1/me/username", map[string]any{"username": "baru"}},
+		{http.MethodPost, "/api/v1/me/email/request", map[string]any{"email": "x@example.test"}},
+		{http.MethodPost, "/api/v1/me/password", map[string]any{"new_password": "new-value-check"}},
+		{http.MethodPut, "/api/v1/me/avatar", map[string]any{}},
+		{http.MethodDelete, "/api/v1/me/avatar", nil},
 	}
-	// Owner player token juga hanya melihat key miliknya sendiri (bukan key member).
-	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/keys", nil)
-	if resp.StatusCode != http.StatusOK || strings.Contains(body, "key member") {
-		t.Fatalf("player token owner list keys membocorkan key member: %d %s", resp.StatusCode, body)
+	for _, tc := range deniedCases {
+		resp, body = doBearer(playerTok.Plain, tc.method, tc.path, tc.body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
+			t.Fatalf("player token %s %s = %d %s, mau 403 insufficient scope", tc.method, tc.path, resp.StatusCode, body)
+		}
+	}
+
+	// Endpoint read-only yang dibutuhkan player tetap diizinkan (200).
+	for _, ep := range []string{"/api/v1/me/profile", "/api/v1/me/vault/quota", "/api/v1/me/vault/tracks", "/api/v1/library/albums", "/api/v1/library/tracks", "/api/v1/me/stats"} {
+		resp, body = doBearer(playerTok.Plain, http.MethodGet, ep, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("player token GET %s = %d %s, mau 200", ep, resp.StatusCode, body)
+		}
+	}
+
+	// Owner player token diperlakukan sebagai member (tier free) untuk kebijakan unduhan track global.
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:        "trk-scope-global-1",
+		Path:      "global/scope.flac",
+		Title:     "Scope Global",
+		Artist:    "Artis",
+		Codec:     "flac",
+		SizeBytes: 100,
+		Scope:     store.TrackScopeGlobal,
+	}); err != nil {
+		t.Fatalf("seed global track: %v", err)
+	}
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-1", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) || !strings.Contains(body, `"tier_upgrade_required"`) {
+		t.Fatalf("owner player token harus tunduk kebijakan tier free: %d %s", resp.StatusCode, body)
 	}
 
 	// Scope tidak dikenal ditolak 400.
@@ -175,5 +222,73 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 	resp, _ = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/me/profile", nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("player token setelah logout = %d, mau 401", resp.StatusCode)
+	}
+
+	// 6. Reset password & disable user wajib mencabut API token, Subsonic token, dan addon key.
+	memberUser, err := store.UserByName(h.db, "pendengar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, mPlain, err := store.CreateAPIToken(h.db, memberUser.ID, "Member Phone", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSubsonicToken(h.db, memberUser.ID, memberUser.Username, []byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateKey(h.db, store.CreateOpts{
+		Note:   "member addon key",
+		Days:   1,
+		UserID: &memberUser.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DisableUser(h.db, memberUser.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FindAPIToken(h.db, mPlain); err != store.ErrTokenNotFound {
+		t.Fatalf("api token setelah disable user harus dicabut, dapat %v", err)
+	}
+	if _, err := store.GetSubsonicTokenByUser(h.db, memberUser.ID); err != store.ErrTokenNotFound {
+		t.Fatalf("subsonic token setelah disable user harus dihapus, dapat %v", err)
+	}
+	mKeys, _ := store.KeysByUser(h.db, memberUser.ID)
+	for _, k := range mKeys {
+		if k.RevokedAt == nil {
+			t.Fatalf("addon key #%d masih aktif setelah disable user", k.ID)
+		}
+	}
+
+	// Reset password pada user lain juga mencabut semua kredensial turunan.
+	resetUserSecret := strings.Join([]string{"reset", "target", "pw"}, "-")
+	resetUser := h.newMember("resetter", resetUserSecret)
+	_, rPlain, err := store.CreateAPIToken(h.db, resetUser.ID, "Reset Phone", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSubsonicToken(h.db, resetUser.ID, resetUser.Username, []byte{4, 5, 6}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateKey(h.db, store.CreateOpts{
+		Note:   "reset addon key",
+		Days:   1,
+		UserID: &resetUser.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetUserPassword(h.db, resetUser.ID, strings.Join([]string{"rotated", "target", "pw"}, "-")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FindAPIToken(h.db, rPlain); err != store.ErrTokenNotFound {
+		t.Fatalf("api token setelah reset password harus dicabut, dapat %v", err)
+	}
+	if _, err := store.GetSubsonicTokenByUser(h.db, resetUser.ID); err != store.ErrTokenNotFound {
+		t.Fatalf("subsonic token setelah reset password harus dihapus, dapat %v", err)
+	}
+	rKeys, _ := store.KeysByUser(h.db, resetUser.ID)
+	for _, k := range rKeys {
+		if k.RevokedAt == nil {
+			t.Fatalf("addon key #%d masih aktif setelah reset password", k.ID)
+		}
 	}
 }

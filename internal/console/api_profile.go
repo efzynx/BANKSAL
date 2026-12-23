@@ -266,7 +266,7 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 	}
 	s.pwFail.Reset(pwKey)
 	s.sess.DestroyUser(u.ID)
-	if _, err := store.RevokeAllAPITokens(s.db, u.ID); err != nil {
+	if err := store.RevokeAllUserCredentials(s.db, u.ID); err != nil {
 		slogError(r, err)
 	}
 	out := map[string]any{"ok": true}

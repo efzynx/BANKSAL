@@ -127,7 +127,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, errCode, errMsg := s.authenticate(params)
+	u, isAdmin, errCode, errMsg := s.authenticate(params)
 	if errCode != 0 {
 		s.writeError(w, params, errCode, errMsg)
 		return
@@ -142,7 +142,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "tokenInfo":
 		s.handleTokenInfo(w, r, params, u)
 	case "getUser":
-		s.handleGetUser(w, r, params, u)
+		s.handleGetUser(w, r, params, u, isAdmin)
 
 	// Browse & Search
 	case "getMusicFolders":
@@ -172,9 +172,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Media & Lirik
 	case "stream":
-		s.handleStream(w, r, params, u)
+		s.handleStream(w, r, params, u, isAdmin)
 	case "download":
-		s.handleDownload(w, r, params, u)
+		s.handleDownload(w, r, params, u, isAdmin)
 	case "getCoverArt":
 		s.handleGetCoverArt(w, r, params, u)
 	case "getLyricsBySongId":

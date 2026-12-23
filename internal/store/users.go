@@ -281,8 +281,50 @@ func ListUsers(db *sql.DB) ([]*User, error) {
 	return out, nil
 }
 
-// SetUserPassword mengganti kata sandi akun (dipakai reset password owner dan,
-// nanti, ganti sandi sendiri). Hash lama tidak dipakai ulang.
+// revokeUserCredentialsTx mencabut seluruh token API native, App Password Subsonic,
+// dan addon key milik userID dalam satu transaksi.
+func revokeUserCredentialsTx(tx *sql.Tx, id int64, now int64) error {
+	if _, err := tx.Exec(
+		`UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL`,
+		now, id,
+	); err != nil {
+		return fmt.Errorf("store: cabut api_tokens user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM subsonic_tokens WHERE user_id = ?`, id); err != nil {
+		return fmt.Errorf("store: hapus subsonic_tokens user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE keys SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL`,
+		now, id,
+	); err != nil {
+		return fmt.Errorf("store: cabut keys user #%d: %w", id, err)
+	}
+	return nil
+}
+
+// RevokeAllUserCredentials mencabut seluruh token API, App Password Subsonic,
+// dan addon key milik userID secara atomik serta menaikkan generasi cache key.
+func RevokeAllUserCredentials(db *sql.DB, id int64) error {
+	if db == nil {
+		return errors.New("store: RevokeAllUserCredentials: db nil")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := revokeUserCredentialsTx(tx, id, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	bumpKeysVersion()
+	return nil
+}
+
+// SetUserPassword mengganti kata sandi akun dan mencabut seluruh kredensial
+// turunan (API token, App Password Subsonic, addon key).
 func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if db == nil {
 		return errors.New("store: SetUserPassword: db nil")
@@ -291,7 +333,12 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if err != nil {
 		return err
 	}
-	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
 	if err != nil {
 		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
 	}
@@ -302,19 +349,32 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if n == 0 {
 		return ErrUserNotFound
 	}
+	if err := revokeUserCredentialsTx(tx, id, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit ubah sandi user #%d: %w", id, err)
+	}
+	bumpKeysVersion()
 	LogEventUser(db, "user_password", &id, nil, nil, usernameOf(db, id))
 	return nil
 }
 
-// DisableUser menonaktifkan akun: login ditolak, key lamanya tetap berlaku
-// sampai dicabut sendiri. Idempoten — akun yang sudah nonaktif tidak berubah.
+// DisableUser menonaktifkan akun dan mencabut seluruh kredensial turunannya
+// (API token, App Password Subsonic, addon key). Idempoten.
 func DisableUser(db *sql.DB, id int64) error {
 	if db == nil {
 		return errors.New("store: DisableUser: db nil")
 	}
-	res, err := db.Exec(
+	now := time.Now().Unix()
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(
 		`UPDATE users SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL`,
-		time.Now().Unix(), id,
+		now, id,
 	)
 	if err != nil {
 		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
@@ -324,11 +384,28 @@ func DisableUser(db *sql.DB, id int64) error {
 		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
 	}
 	if n == 0 {
-		if _, err := UserByID(db, id); err != nil {
+		var exists int64
+		if qerr := tx.QueryRow(`SELECT id FROM users WHERE id = ?`, id).Scan(&exists); errors.Is(qerr, sql.ErrNoRows) {
+			return ErrUserNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		if err := revokeUserCredentialsTx(tx, id, now); err != nil {
 			return err
 		}
-		return nil // sudah nonaktif
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		bumpKeysVersion()
+		return nil
 	}
+	if err := revokeUserCredentialsTx(tx, id, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit nonaktifkan user #%d: %w", id, err)
+	}
+	bumpKeysVersion()
 	LogEventUser(db, "user_disable", &id, nil, nil, usernameOf(db, id))
 	return nil
 }
@@ -351,7 +428,7 @@ type DeletedUserCleanup struct {
 //   - Melepas tautan events (user_id = NULL) agar audit log tetap utuh.
 //   - Menghapus user beserta cascade user_storages, personal tracks (+ FTS via trigger),
 //     playlists, favorites, play_history, subsonic_tokens, api_tokens, email_verifications.
-func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
+func DeleteUserPermanent(db *sql.DB, id int64, actorUserID *int64) (DeletedUserCleanup, error) {
 	var out DeletedUserCleanup
 	if db == nil {
 		return out, errors.New("store: DeleteUserPermanent: db nil")
@@ -441,6 +518,12 @@ func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return out, ErrUserNotFound
 	}
+	if _, err := tx.Exec(
+		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, 'user_delete', NULL, ?, NULL, ?)`,
+		time.Now().Unix(), actorUserID, out.Username,
+	); err != nil {
+		return out, fmt.Errorf("store: catat audit hapus user #%d: %w", id, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return out, fmt.Errorf("store: commit hapus user #%d: %w", id, err)
 	}
@@ -448,7 +531,6 @@ func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
 	bumpKeysVersion()
 	bumpTracksVersion()
 	_, _ = PruneOrphanCovers(db)
-	LogEventUser(db, "user_delete", nil, nil, nil, out.Username)
 	return out, nil
 }
 

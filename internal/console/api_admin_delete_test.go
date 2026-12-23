@@ -79,6 +79,25 @@ func TestAPIUsersPermanentDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"deleted":true`) {
 		t.Fatalf("hapus permanen = %d %s, mau 200", resp.StatusCode, body)
 	}
+	// Audit log user_delete wajib mencatat actor owner dalam transaksi yang sama.
+	var auditActor int64
+	var auditDetail string
+	if err := h.db.QueryRow(
+		`SELECT user_id, detail FROM events WHERE kind = 'user_delete' ORDER BY id DESC LIMIT 1`,
+	).Scan(&auditActor, &auditDetail); err != nil {
+		t.Fatalf("baca audit user_delete: %v", err)
+	}
+	if auditActor != list.SelfID || auditDetail != "hapusaku" {
+		t.Fatalf("audit user_delete = actor:%d detail:%q, mau actor:%d detail:hapusaku", auditActor, auditDetail, list.SelfID)
+	}
+	// Tanpa storage deleter (s.blob == nil), blob vault harus masuk antrean retry persisten.
+	pending, err := store.ListPendingBlobDeletes(h.db, 10)
+	if err != nil || len(pending) != 1 || pending[0].Path != "vault/hapusaku/song.flac" {
+		t.Fatalf("pending_blob_deletes = %+v, err=%v; mau vault/hapusaku/song.flac", pending, err)
+	}
+	if !strings.Contains(body, `"cleanup_incomplete":true`) {
+		t.Fatalf("respons harus menandai cleanup_incomplete=true: %s", body)
+	}
 
 	// Akun benar-benar hilang dari DB.
 	if _, err := store.UserByID(h.db, uid); err != store.ErrUserNotFound {

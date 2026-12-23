@@ -379,12 +379,67 @@ func UserActorKey(userID int64) string {
 	return "u:" + strconv.FormatInt(userID, 10)
 }
 
+const (
+	// DownloadDenyOwnerStreamOnly menandakan pemilik lagu membatasi akses hanya stream.
+	DownloadDenyOwnerStreamOnly = "owner_stream_only"
+	// DownloadDenyTierUpgrade menandakan tier akun belum mengizinkan unduh offline.
+	DownloadDenyTierUpgrade = "tier_upgrade_required"
+)
+
+// IsOwnVaultTrack melaporkan apakah track personal dimiliki akun u.
+func IsOwnVaultTrack(u *store.User, t *store.Track) bool {
+	if u == nil || t == nil || t.Scope != store.TrackScopePersonal || t.OwnerUserID == nil {
+		return false
+	}
+	return *t.OwnerUserID == u.ID
+}
+
+// StreamAllowed menerapkan kebijakan tier untuk streaming katalog global (dipakai
+// bersama oleh konsol REST dan OpenSubsonic).
+func StreamAllowed(st store.Settings, u *store.User, t *store.Track, isAdmin bool) bool {
+	if u == nil || t == nil {
+		return false
+	}
+	if IsOwnVaultTrack(u, t) || isAdmin {
+		return true
+	}
+	return st.StreamAllowed(u.Tier)
+}
+
+// DownloadDenyReason mengembalikan "" bila diizinkan, "owner_stream_only" bila
+// dibatasi pemilik lagu, atau "tier_upgrade_required" bila dibatasi tier akun.
+func DownloadDenyReason(st store.Settings, u *store.User, t *store.Track, isAdmin bool) string {
+	if u == nil || t == nil {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if IsOwnVaultTrack(u, t) {
+		return ""
+	}
+	if t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
+		return DownloadDenyOwnerStreamOnly
+	}
+	if isAdmin {
+		return ""
+	}
+	if !st.DownloadAllowed(u.Tier) {
+		return DownloadDenyTierUpgrade
+	}
+	return ""
+}
+
 // TrackExempt melaporkan apakah kombinasi akun + track dibebaskan dari kuota
-// harian dan batas slot stream bersamaan:
-//   - Owner & tier VVIP selalu bebas batas
-//   - Track Vault Pribadi (scope=personal) & BYO R2 (storage_id != "") selalu bebas batas
+// harian dan batas slot stream bersamaan (menggunakan hak owner dari u.IsOwner()).
 func TrackExempt(u *store.User, t *store.Track) bool {
-	if u != nil && (u.IsOwner() || u.Tier == store.TierVVIP) {
+	return TrackExemptFor(u, t, u != nil && u.IsOwner())
+}
+
+// TrackExemptFor adalah varian scope-aware dari TrackExempt: hak owner hanya
+// berlaku bila isAdmin bernilai true (mis. sesi cookie atau token scope admin).
+func TrackExemptFor(u *store.User, t *store.Track, isAdmin bool) bool {
+	if u != nil && (isAdmin || u.Tier == store.TierVVIP) {
 		return true
 	}
 	if t != nil && (t.Scope == store.TrackScopePersonal || (t.StorageID != nil && *t.StorageID != "")) {

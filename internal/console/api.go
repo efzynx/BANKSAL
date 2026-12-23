@@ -278,7 +278,44 @@ func hasAdminAccess(r *http.Request, u *store.User) bool {
 	return true
 }
 
-// apiUserGET mewajibkan sesi aktif (owner maupun member) tanpa pemeriksaan CSRF.
+// apiPlayerGET mewajibkan sesi aktif atau Bearer token (scope "player" maupun "admin")
+// untuk endpoint katalog, playback, lirik, playlist, favorit, riwayat, statistik,
+// dan pembacaan read-only profil/kuota Vault.
+func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
+		if !ok {
+			return
+		}
+		if tok != nil {
+			if !tok.HasScope("player") && !tok.HasScope("admin") {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "insufficient scope",
+					Detail: "Token ini tidak memiliki izin untuk mengakses endpoint player.",
+				})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiPlayerMutate mewajibkan sesi aktif (+ CSRF untuk cookie) atau Bearer token
+// (scope "player" maupun "admin").
+func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
+	return s.apiPlayerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiUserGET mewajibkan sesi cookie aktif atau Bearer token dengan scope "admin".
+// Token "player" saja ditolak 403 agar tidak bisa mengakses manajemen akun, API key,
+// token Subsonic/native, mutasi profil/email/sandi, maupun mutasi Vault/BYO R2.
 func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, u, tok, ok := s.apiAuthenticate(w, r)
@@ -286,6 +323,13 @@ func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 			return
 		}
 		if tok != nil {
+			if !tok.HasScope("admin") {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "insufficient scope",
+					Detail: "Endpoint ini memerlukan sesi konsol atau token dengan izin admin.",
+				})
+				return
+			}
 			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
 		}
 		h(w, r, sess, u)

@@ -329,7 +329,8 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
-	cleanup, err := store.DeleteUserPermanent(s.db, id)
+	actorID := sess.Identity.UserID
+	cleanup, err := store.DeleteUserPermanent(s.db, id, &actorID)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserNotFound):
@@ -372,13 +373,27 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 		}
 	}
 	var failedPaths []string
-	if s.blob != nil && len(cleanup.PrimaryVaultPaths) > 0 {
-		if del, ok := s.blob.(storage.Deleter); ok {
-			delCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-			defer cancel()
+	if len(cleanup.PrimaryVaultPaths) > 0 {
+		del, ok := s.blob.(storage.Deleter)
+		if s.blob == nil || !ok {
+			reason := "storage deleter unavailable"
 			for _, objPath := range cleanup.PrimaryVaultPaths {
-				if derr := del.Delete(delCtx, objPath); derr != nil {
+				if qerr := store.EnqueuePendingBlobDelete(s.db, objPath, reason); qerr != nil {
+					slogError(r, fmt.Errorf("console: enqueue blob vault %s: %w", objPath, qerr))
+				}
+				failedPaths = append(failedPaths, objPath)
+			}
+		} else {
+			baseCtx := context.WithoutCancel(r.Context())
+			for _, objPath := range cleanup.PrimaryVaultPaths {
+				delCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+				derr := del.Delete(delCtx, objPath)
+				cancel()
+				if derr != nil {
 					slogError(r, fmt.Errorf("console: hapus blob vault %s: %w", objPath, derr))
+					if qerr := store.EnqueuePendingBlobDelete(s.db, objPath, derr.Error()); qerr != nil {
+						slogError(r, fmt.Errorf("console: enqueue blob vault %s: %w", objPath, qerr))
+					}
 					failedPaths = append(failedPaths, objPath)
 				}
 			}

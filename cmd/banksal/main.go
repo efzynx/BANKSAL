@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -269,7 +270,13 @@ func run() (err error) {
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
 
+	// Katalog dari SQLite + byte audio dari storage (Cloudflare R2 atau disk lokal).
+	st, err := buildStorage(cfg)
+	if err != nil {
+		return err
+	}
 	go func() {
+		retryPendingBlobDeletes(baseCtx, db, st, logger)
 		ticker := time.NewTicker(pruneInterval)
 		defer ticker.Stop()
 		for {
@@ -282,15 +289,10 @@ func run() (err error) {
 				} else if n > 0 {
 					logger.Info("api_tokens dicabut lama dipangkas", "rows", n, "retention", revokedTokenRetention.String())
 				}
+				retryPendingBlobDeletes(baseCtx, db, st, logger)
 			}
 		}
 	}()
-
-	// Katalog dari SQLite + byte audio dari storage (Cloudflare R2 atau disk lokal).
-	st, err := buildStorage(cfg)
-	if err != nil {
-		return err
-	}
 	lib := library.New(db, st)
 	logger.Info("pustaka aktif",
 		"storage", storageName(cfg),
@@ -338,6 +340,36 @@ func run() (err error) {
 	}
 	logger.Info("server berhenti")
 	return exitErr
+}
+
+// retryPendingBlobDeletes mencoba ulang penghapusan objek Vault utama yang gagal
+// saat penghapusan permanen user. Berhenti lebih awal bila konteks dibatalkan.
+func retryPendingBlobDeletes(ctx context.Context, db *sql.DB, st storage.Store, logger *slog.Logger) {
+	del, ok := st.(storage.Deleter)
+	if !ok || db == nil {
+		return
+	}
+	items, err := store.ListPendingBlobDeletes(db, 100)
+	if err != nil {
+		logger.Warn("baca antrean pending_blob_deletes gagal", "error", err.Error())
+		return
+	}
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		derr := del.Delete(delCtx, item.Path)
+		cancel()
+		if derr != nil {
+			logger.Warn("retry hapus blob vault gagal", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			_ = store.TouchPendingBlobDeleteError(db, item.ID, derr.Error())
+			continue
+		}
+		if cerr := store.DeletePendingBlobDelete(db, item.ID); cerr != nil {
+			logger.Warn("hapus baris pending_blob_deletes gagal", "id", item.ID, "error", cerr.Error())
+		}
+	}
 }
 
 // buildStorage memilih tempat byte audio: R2 bila kredensialnya lengkap,

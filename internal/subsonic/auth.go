@@ -19,9 +19,10 @@ import (
 //  2. Token MD5 Subsonic (u + t + s, dengan t = md5(appPassword + s))
 //  3. Password langsung atau hex-encoded (u + p / p=enc:<hex>) terhadap App Password
 //
-// Kata sandi utama web (argon2id) tidak pernah diterima di endpoint /rest/*;
-// pengguna harus membuat Subsonic App Password khusus atau API token native.
-func (s *Server) authenticate(params paramBag) (*store.User, int, string) {
+// Nilai boolean kedua (isAdmin) hanya true untuk App Password milik owner atau
+// Bearer/apiKey yang memiliki scope "admin". Kata sandi utama web (argon2id)
+// tidak pernah diterima di endpoint /rest/*.
+func (s *Server) authenticate(params paramBag) (*store.User, bool, int, string) {
 	apiKey := strings.TrimSpace(params.get("apiKey"))
 	username := strings.TrimSpace(params.get("u"))
 	token := strings.TrimSpace(params.get("t"))
@@ -30,46 +31,49 @@ func (s *Server) authenticate(params paramBag) (*store.User, int, string) {
 
 	hasUserAuth := username != "" || token != "" || salt != "" || password != ""
 	if apiKey != "" && hasUserAuth {
-		return nil, ErrConflictingAuth, "Multiple conflicting authentication mechanisms provided"
+		return nil, false, ErrConflictingAuth, "Multiple conflicting authentication mechanisms provided"
 	}
 
 	if apiKey != "" {
 		tok, err := store.FindAPIToken(s.db, apiKey)
 		if err != nil {
-			return nil, ErrInvalidAPIKey, "Invalid API key"
+			return nil, false, ErrInvalidAPIKey, "Invalid API key"
+		}
+		if !tok.HasScope("player") && !tok.HasScope("admin") {
+			return nil, false, ErrInvalidAPIKey, "Invalid API key"
 		}
 		u, err := store.UserByID(s.db, tok.UserID)
 		if err != nil || !u.Active() {
-			return nil, ErrInvalidAPIKey, "Invalid API key"
+			return nil, false, ErrInvalidAPIKey, "Invalid API key"
 		}
 		store.TouchAPIToken(s.db, tok.ID)
-		return u, 0, ""
+		return u, u.IsOwner() && tok.HasScope("admin"), 0, ""
 	}
 
 	if username == "" {
-		return nil, ErrMissingParam, "Required parameter 'u' or 'apiKey' is missing"
+		return nil, false, ErrMissingParam, "Required parameter 'u' or 'apiKey' is missing"
 	}
 	if token != "" && password != "" {
-		return nil, ErrConflictingAuth, "Provide either token/salt or password, not both"
+		return nil, false, ErrConflictingAuth, "Provide either token/salt or password, not both"
 	}
 	if token == "" && password == "" {
-		return nil, ErrMissingParam, "Required authentication parameter ('t'/'s' or 'p') is missing"
+		return nil, false, ErrMissingParam, "Required authentication parameter ('t'/'s' or 'p') is missing"
 	}
 	if token != "" && salt == "" {
-		return nil, ErrMissingParam, "Required parameter 's' is missing"
+		return nil, false, ErrMissingParam, "Required parameter 's' is missing"
 	}
 
 	subTok, err := store.GetSubsonicTokenByUsername(s.db, username)
 	if err != nil {
-		return nil, ErrWrongCredentials, "Wrong username or password"
+		return nil, false, ErrWrongCredentials, "Wrong username or password"
 	}
 	encKey, err := s.encryptionKey()
 	if err != nil {
-		return nil, ErrGeneric, "Server encryption key is not configured"
+		return nil, false, ErrGeneric, "Server encryption key is not configured"
 	}
 	secretBytes, err := openAndResealSubsonicSecret(s.db, encKey, subTok.UserID, subTok.SecretEnc)
 	if err != nil {
-		return nil, ErrWrongCredentials, "Wrong username or password"
+		return nil, false, ErrWrongCredentials, "Wrong username or password"
 	}
 	secret := string(secretBytes)
 
@@ -78,24 +82,24 @@ func (s *Server) authenticate(params paramBag) (*store.User, int, string) {
 		expected := hex.EncodeToString(sum[:])
 		got := strings.ToLower(token)
 		if len(got) != len(expected) || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
-			return nil, ErrWrongCredentials, "Wrong username or password"
+			return nil, false, ErrWrongCredentials, "Wrong username or password"
 		}
 	} else {
 		plainPass, ok := decodeSubsonicPassword(password)
 		if !ok {
-			return nil, ErrWrongCredentials, "Wrong username or password"
+			return nil, false, ErrWrongCredentials, "Wrong username or password"
 		}
 		if len(plainPass) != len(secret) || subtle.ConstantTimeCompare([]byte(plainPass), []byte(secret)) != 1 {
-			return nil, ErrWrongCredentials, "Wrong username or password"
+			return nil, false, ErrWrongCredentials, "Wrong username or password"
 		}
 	}
 
 	u, err := store.UserByID(s.db, subTok.UserID)
 	if err != nil || !u.Active() {
-		return nil, ErrWrongCredentials, "Wrong username or password"
+		return nil, false, ErrWrongCredentials, "Wrong username or password"
 	}
 	store.TouchSubsonicToken(s.db, subTok.UserID)
-	return u, 0, ""
+	return u, u.IsOwner(), 0, ""
 }
 
 func decodeSubsonicPassword(raw string) (string, bool) {
@@ -185,9 +189,9 @@ func (s *Server) handleTokenInfo(w http.ResponseWriter, _ *http.Request, params 
 	s.writeOK(w, params, resp)
 }
 
-func (s *Server) handleGetUser(w http.ResponseWriter, _ *http.Request, params paramBag, u *store.User) {
+func (s *Server) handleGetUser(w http.ResponseWriter, _ *http.Request, params paramBag, u *store.User, isAdmin bool) {
 	reqUser := strings.TrimSpace(params.get("username"))
-	if reqUser != "" && !strings.EqualFold(reqUser, u.Username) && !u.IsOwner() {
+	if reqUser != "" && !strings.EqualFold(reqUser, u.Username) && !isAdmin {
 		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to view other accounts")
 		return
 	}
@@ -200,19 +204,26 @@ func (s *Server) handleGetUser(w http.ResponseWriter, _ *http.Request, params pa
 		}
 		target = found
 	}
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		st = store.DefaultSettings
+		st.DownloadFree = 0
+		st.StreamFree = 0
+	}
+	targetIsAdmin := (target.ID == u.ID && isAdmin) || (target.ID != u.ID && target.IsOwner())
 	resp := s.okResponse()
 	resp.User = &UserInfo{
 		Username:          target.Username,
 		ScrobblingEnabled: true,
-		AdminRole:         target.IsOwner(),
-		SettingsRole:      target.IsOwner(),
-		DownloadRole:      true,
+		AdminRole:         targetIsAdmin,
+		SettingsRole:      targetIsAdmin,
+		DownloadRole:      targetIsAdmin || st.DownloadAllowed(target.Tier),
 		UploadRole:        false,
 		PlaylistRole:      true,
 		CoverArtRole:      false,
 		CommentRole:       false,
 		PodcastRole:       false,
-		StreamRole:        true,
+		StreamRole:        targetIsAdmin || st.StreamAllowed(target.Tier),
 		JukeboxRole:       false,
 		ShareRole:         false,
 		Folders:           []int{folderAll, folderGlobal, folderPersonal},

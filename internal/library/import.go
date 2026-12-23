@@ -385,16 +385,31 @@ func IndexObjectScoped(
 	track.Scope = own.Scope
 	track.OwnerUserID = own.OwnerUserID
 	track.StorageID = own.StorageID
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
+	}
 	if len(tags.CoverData) > 0 {
 		if cover, ok := normalizeCover(tags.CoverData); ok {
+			if err := ctx.Err(); err != nil {
+				return zero, store.TrackNone, err
+			}
 			if err := store.UpsertCover(db, cover); err != nil {
 				return zero, store.TrackNone, err
 			}
 			track.CoverHash = cover.Hash
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		if track.CoverHash != "" {
+			_, _ = store.PruneOrphanCovers(db)
+		}
+		return zero, store.TrackNone, err
+	}
 	out, err := store.UpsertTrack(db, track)
 	if err != nil {
+		if track.CoverHash != "" {
+			_, _ = store.PruneOrphanCovers(db)
+		}
 		return zero, out, err
 	}
 	return track, out, nil
@@ -487,16 +502,31 @@ func UploadAndIndexFileScoped(
 	track.Scope = own.Scope
 	track.OwnerUserID = own.OwnerUserID
 	track.StorageID = own.StorageID
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
+	}
 	if len(tags.CoverData) > 0 {
 		if cover, ok := normalizeCover(tags.CoverData); ok {
+			if err := ctx.Err(); err != nil {
+				return zero, store.TrackNone, err
+			}
 			if err := store.UpsertCover(db, cover); err != nil {
 				return zero, store.TrackNone, err
 			}
 			track.CoverHash = cover.Hash
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		if track.CoverHash != "" {
+			_, _ = store.PruneOrphanCovers(db)
+		}
+		return zero, store.TrackNone, err
+	}
 	out, err := store.UpsertTrack(db, track)
 	if err != nil {
+		if track.CoverHash != "" {
+			_, _ = store.PruneOrphanCovers(db)
+		}
 		return zero, out, err
 	}
 	if own.Scope == "" || own.Scope == store.TrackScopeGlobal {

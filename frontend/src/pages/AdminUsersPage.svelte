@@ -186,9 +186,18 @@
     if (!deleteTarget || deleteBusy) return;
     deleteBusy = true;
     try {
-      await api.deleteUser(deleteTarget.id);
+      const res = await api.deleteUser(deleteTarget.id);
       deleteTarget = null;
-      showToast('Akun dihapus permanen beserta data pribadinya.', 'success');
+      if (res.cleanup_incomplete) {
+        const count = res.failed_blob_paths?.length ?? 0;
+        errorMsg =
+          count > 0
+            ? `Akun dihapus, namun ${count} berkas Vault gagal dihapus sekarang dan telah dimasukkan ke antrean pembersihan ulang otomatis.`
+            : 'Akun dihapus, namun pembersihan berkas Vault belum tuntas dan telah dijadwalkan ulang otomatis.';
+        showToast('Akun dihapus. Pembersihan berkas Vault dijadwalkan ulang.', 'error');
+      } else {
+        showToast('Akun dihapus permanen beserta data pribadinya.', 'success');
+      }
       await load();
     } catch (err) {
       deleteTarget = null;
