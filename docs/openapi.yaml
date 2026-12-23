@@ -59,6 +59,10 @@ components:
         scope: { type: string, enum: [global, personal] }
         visibility: { type: string, enum: [private, public_stream, public_download] }
         download_allowed: { type: boolean }
+        download_deny_reason:
+          type: string
+          enum: [owner_stream_only, tier_upgrade_required]
+          description: "Alasan eksplisit saat download_allowed bernilai false: dibatasi pemilik lagu atau butuh upgrade langganan tier."
         owner_username: { type: string, description: "Username pemilik untuk track Vault publik" }
         owner_display: { type: string, description: "Nama tampilan pemilik untuk track Vault publik" }
         storage_id: { type: string, nullable: true }
@@ -148,6 +152,19 @@ paths:
       summary: Logout dan hapus cookie sesi
       responses:
         "200": { description: Sesi diakhiri }
+
+  /api/v1/register:
+    post:
+      summary: Pendaftaran akun publik (fail-closed saat allow_registration=0)
+      security: []
+      responses:
+        "201": { description: Akun member baru dibuat dan sesi dimulai }
+        "400": { description: JSON, email, atau kata sandi tidak valid }
+        "403": { description: Pendaftaran publik ditutup (registration_disabled) atau origin ditolak }
+        "409": { description: Username sudah dipakai }
+        "415": { description: Content-Type bukan application/json }
+        "429": { description: Terlalu banyak percobaan pendaftaran }
+        "503": { description: Status pendaftaran gagal diperiksa }
 
   /api/v1/library/albums:
     get:
@@ -528,3 +545,56 @@ paths:
       responses:
         "200": { description: Kuota & tier akun diperbarui }
         "403": { description: Khusus owner }
+
+  /api/v1/me/email/request:
+    post:
+      summary: Kirim kode OTP 6 digit untuk menautkan atau memverifikasi alamat email
+      responses:
+        "200": { description: Kode OTP dikirim ke pending_email }
+        "400": { description: Format email tidak valid atau sudah terverifikasi }
+        "409": { description: Email sudah diverifikasi oleh akun lain }
+        "429": { description: Terlalu banyak permintaan }
+        "502": { description: Pengiriman SMTP relay gagal }
+        "503": { description: SMTP relay belum dikonfigurasi }
+
+  /api/v1/me/email/confirm:
+    post:
+      summary: Konfirmasi kode OTP 6 digit untuk mengaktifkan email terverifikasi
+      responses:
+        "200": { description: Email berhasil diverifikasi }
+        "400": { description: Kode salah atau kedaluwarsa }
+        "409": { description: Email sudah diverifikasi oleh akun lain }
+        "429": { description: Terlalu banyak percobaan salah }
+
+  /api/v1/me/email/pending:
+    delete:
+      summary: Batalkan permintaan perubahan/verifikasi email yang tertunda
+      responses:
+        "200": { description: Permintaan pending email dibatalkan }
+
+  /api/v1/me/password/code:
+    post:
+      summary: Kirim kode OTP 6 digit untuk konfirmasi ganti kata sandi ke email terverifikasi
+      responses:
+        "200": { description: Kode konfirmasi dikirim }
+        "400": { description: Email belum diverifikasi }
+        "429": { description: Terlalu banyak permintaan }
+        "502": { description: Pengiriman SMTP relay gagal }
+        "503": { description: SMTP relay belum dikonfigurasi }
+
+  /api/v1/password-reset/request:
+    post:
+      summary: Ajukan kode OTP reset kata sandi via email terverifikasi (respons netral anti-enumerasi)
+      responses:
+        "200": { description: Jika email terdaftar dan terverifikasi, kode reset telah dikirim }
+        "400": { description: Format email tidak valid }
+        "429": { description: Terlalu banyak permintaan }
+        "503": { description: SMTP relay belum dikonfigurasi }
+
+  /api/v1/password-reset/confirm:
+    post:
+      summary: Reset kata sandi memakai kode OTP 6 digit dan cabut seluruh sesi lama
+      responses:
+        "200": { description: Kata sandi berhasil direset }
+        "400": { description: Email/kode tidak valid atau kata sandi terlalu pendek }
+        "429": { description: Terlalu banyak percobaan gagal }

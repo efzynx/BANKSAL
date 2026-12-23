@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
 	"unicode"
@@ -75,6 +76,8 @@ type User struct {
 	Tier              Tier
 	Bio               string
 	Email             string
+	EmailVerifiedAt   int64
+	PendingEmail      string
 	AvatarUpdatedAt   int64
 	StorageQuotaBytes int64
 	StorageUsedBytes  int64
@@ -427,7 +430,7 @@ func RecalcUserStorageUsed(db *sql.DB, userID int64) (int64, error) {
 
 // userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
 const userColumns = `id, username, display_name, password_hash, role, tier,
-	bio, email, avatar_updated_at,
+	bio, email, email_verified_at, pending_email, avatar_updated_at,
 	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at,
 	created_at, disabled_at, last_login_at`
 
@@ -444,7 +447,7 @@ func scanUser(s scanner) (*User, error) {
 	)
 	if err := s.Scan(
 		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier,
-		&u.Bio, &u.Email, &u.AvatarUpdatedAt,
+		&u.Bio, &u.Email, &u.EmailVerifiedAt, &u.PendingEmail, &u.AvatarUpdatedAt,
 		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires,
 		&u.CreatedAt, &disabled, &lastSeen,
 	); err != nil {
@@ -522,6 +525,31 @@ const (
 	MaxEmailLen = 160
 )
 
+// ValidateEmail memeriksa format email secara ketat (boleh kosong bila opsional).
+func ValidateEmail(email string) error {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(email) > MaxEmailLen || strings.ContainsAny(email, " \t\r\n") {
+		return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
+	}
+	for _, r := range email {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
+		}
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email {
+		return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
+	}
+	_, domain, ok := strings.Cut(email, "@")
+	if !ok || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.HasPrefix(domain, "-") || strings.HasSuffix(domain, "-") {
+		return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
+	}
+	return nil
+}
+
 // UpdateUserProfile memperbarui display_name, bio, dan email akun.
 func UpdateUserProfile(db *sql.DB, id int64, displayName, bio, email string) error {
 	if db == nil {
@@ -539,12 +567,19 @@ func UpdateUserProfile(db *sql.DB, id int64, displayName, bio, email string) err
 		return fmt.Errorf("%w: bio maksimal %d karakter", ErrInvalid, MaxBioLen)
 	}
 	email = strings.TrimSpace(email)
-	if email != "" {
-		if utf8.RuneCountInString(email) > MaxEmailLen || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
-			return fmt.Errorf("%w: format email tidak valid", ErrInvalid)
-		}
+	if err := ValidateEmail(email); err != nil {
+		return err
 	}
-	res, err := db.Exec(`UPDATE users SET display_name = ?, bio = ?, email = ? WHERE id = ?`, display, bio, email, id)
+	res, err := db.Exec(`
+		UPDATE users
+		SET display_name = ?,
+		    bio = ?,
+		    email = ?,
+		    email_verified_at = CASE WHEN LOWER(email) = LOWER(?) THEN email_verified_at ELSE 0 END,
+		    pending_email = CASE WHEN LOWER(email) = LOWER(?) THEN pending_email ELSE '' END
+		WHERE id = ?`,
+		display, bio, email, email, email, id,
+	)
 	if err != nil {
 		return fmt.Errorf("store: ubah profil user #%d: %w", id, err)
 	}

@@ -166,7 +166,7 @@ func (s *server) handleAPIVaultTracks(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+		"tracks": s.toAPIPlayerTracks(u, tracks),
 		"total":  total,
 		"limit":  limit,
 		"offset": offset,
@@ -406,7 +406,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 	used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"outcome":    outcome.String(),
-		"track":      s.toAPIPlayerTrack(u.ID, track, false),
+		"track":      s.toAPIPlayerTrack(u, track, false),
 		"used_bytes": used,
 	})
 }
@@ -854,6 +854,6 @@ func (s *server) handleAPIVaultTrackPatch(w http.ResponseWriter, r *http.Request
 	}
 	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{updated.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"track": s.toAPIPlayerTrack(u.ID, *updated, favs[updated.ID]),
+		"track": s.toAPIPlayerTrack(u, *updated, favs[updated.ID]),
 	})
 }

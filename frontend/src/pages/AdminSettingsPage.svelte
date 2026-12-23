@@ -4,6 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import Alert from '../components/Alert.svelte';
   import { api, ApiError, type ApiSettingsValues } from '../lib/api';
+  import { setRegistrationOpen } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { gb, pct } from '../lib/format';
 
@@ -76,6 +77,7 @@
       const res = await api.getSettings();
       initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
       form = { ...initial };
+      setRegistrationOpen(Number(initial.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
     } catch (err) {
@@ -143,6 +145,7 @@
       });
       initial = { ...res.settings, stream_free: res.settings.stream_free ?? 1, stream_pro: res.settings.stream_pro ?? 1, stream_premium: res.settings.stream_premium ?? 1, download_free: res.settings.download_free ?? 0, download_pro: res.settings.download_pro ?? 1, download_premium: res.settings.download_premium ?? 1, allow_registration: res.settings.allow_registration ?? 1 };
       form = { ...initial };
+      setRegistrationOpen(Number(initial.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
       savedFeedback = 'Pengaturan disimpan. Berlaku untuk request berikutnya.';

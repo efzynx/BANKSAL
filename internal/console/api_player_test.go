@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -589,7 +590,10 @@ func TestAPILibraryTrackMediaProxyFallback(t *testing.T) {
 		Scope: store.TrackScopePersonal, OwnerUserID: &bob.ID,
 	})
 
-	_ = alice
+	tierPro := store.TierPro
+	if err := store.UpdateUserQuota(h.db, alice.ID, store.UserQuotaPatch{Tier: &tierPro}); err != nil {
+		t.Fatalf("UpdateUserQuota pro: %v", err)
+	}
 	cAlice := newAPIClient(t, h)
 	cAlice.login("alice", "rahasia-alice-123")
 
@@ -684,26 +688,41 @@ func TestAPILibraryTrackStreamEnforcesDailyQuotaAndExemptsVaultAndVVIP(t *testin
 	cAlice := newAPIClient(t, h)
 	cAlice.login("alice", "rahasia-alice-123")
 
-	// 1. Track Global pertama sukses (200) & menambah GlobalBytes + TotalTracks.
-	resp, _ := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g1/stream", nil, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("stream global #1 = %d, mau 200", resp.StatusCode)
+	// 1. Track Global pertama (akun Free -> proxy /media) sukses (200), mencatat 1 track,
+	// lalu byte dihitung akurat saat /media mengirim payload audio.
+	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g1/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"direct":false`) {
+		t.Fatalf("stream global #1 = %d body=%s, mau 200 dengan direct:false", resp.StatusCode, body)
 	}
-	if snap := h.lim.Snapshot(); snap.GlobalBytes != 2048 || snap.TotalTracks != 1 {
-		t.Fatalf("snapshot setelah stream #1 = (bytes=%d, tracks=%d), mau (2048, 1)", snap.GlobalBytes, snap.TotalTracks)
+	if snap := h.lim.Snapshot(); snap.TotalTracks != 1 || snap.GlobalBytes != 0 {
+		t.Fatalf("snapshot tepat setelah /stream #1 = (bytes=%d, tracks=%d), mau (0, 1)", snap.GlobalBytes, snap.TotalTracks)
+	}
+	reqMedia, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/library/tracks/tr-lim-g1/media?proxy=1", nil)
+	reqMedia.Header.Set("Range", "bytes=0-7")
+	respMedia, err := cAlice.client.Do(reqMedia)
+	if err != nil {
+		t.Fatalf("media global #1: %v", err)
+	}
+	mediaBytes, _ := io.ReadAll(respMedia.Body)
+	respMedia.Body.Close()
+	if respMedia.StatusCode != http.StatusPartialContent || string(mediaBytes) != "fLaC-one" {
+		t.Fatalf("media global #1 = %d %q, mau 206 'fLaC-one'", respMedia.StatusCode, string(mediaBytes))
+	}
+	if snap := h.lim.Snapshot(); snap.GlobalBytes != 8 || snap.TotalTracks != 1 {
+		t.Fatalf("snapshot setelah /media #1 = (bytes=%d, tracks=%d), mau (8, 1)", snap.GlobalBytes, snap.TotalTracks)
 	}
 
-	// 2. Replay track yang sama tetap 200 & tidak menggandakan byte.
+	// 2. Replay track yang sama tetap 200 & tidak menggandakan byte saat /stream dipanggil ulang.
 	resp, _ = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g1/stream", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("replay global #1 = %d, mau 200", resp.StatusCode)
 	}
-	if snap := h.lim.Snapshot(); snap.GlobalBytes != 2048 {
-		t.Fatalf("replay menggandakan GlobalBytes menjadi %d, mau tetap 2048", snap.GlobalBytes)
+	if snap := h.lim.Snapshot(); snap.GlobalBytes != 8 {
+		t.Fatalf("replay /stream menggandakan GlobalBytes menjadi %d, mau tetap 8", snap.GlobalBytes)
 	}
 
 	// 3. Track Global kedua melebihi kuota_per_ip=1 -> 429 Too Many Requests.
-	resp, body := cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g2/stream", nil, nil)
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/library/tracks/tr-lim-g2/stream", nil, nil)
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("stream global #2 = %d body=%s, mau 429", resp.StatusCode, body)
 	}
@@ -1098,5 +1117,277 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 	}
 	if trackNoNull != 1 {
 		t.Fatalf("track_no NULL berubah menjadi non-NULL setelah edit metadata lain")
+	}
+}
+
+func TestAPIRegisterSecurityAndHardening(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.WebOrigins = []string{"https://app.contoh.test"}
+	})
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+	validPW := strings.Repeat("p", store.MinPasswordLen)
+
+	// 1. Matikan registrasi publik -> session melaporkan false & POST /api/v1/register wajib 403.
+	resp, body := owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"allow_registration":  0,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable registration = %d %s", resp.StatusCode, body)
+	}
+	resp, body = doJSON(t, h, http.MethodGet, "/api/v1/session", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"registration_open":false`) {
+		t.Fatalf("GET session saat ditutup = %d %s", resp.StatusCode, body)
+	}
+	// Simulasi Postman/Insomnia langsung ke endpoint registrasi (tanpa cookie/Origin).
+	resp, body = doJSON(t, h, http.MethodPost, "/api/v1/register", map[string]any{
+		"username": "intruder",
+		"password": validPW,
+	}, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"registration_disabled"`) {
+		t.Fatalf("POST register saat ditutup = %d %s, mau 403 registration_disabled", resp.StatusCode, body)
+	}
+
+	// 2. Buka kembali registrasi -> cek Origin asing, Content-Type non-JSON, email ketat, trailing JSON, dan rate limit.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"allow_registration":  1,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enable registration = %d %s", resp.StatusCode, body)
+	}
+
+	regBody := func(name, cred, email string) map[string]any {
+		m := map[string]any{"username": name}
+		if email != "" {
+			m["email"] = email
+		}
+		m["password"] = cred
+		return m
+	}
+
+	resp, _ = doJSON(t, h, http.MethodPost, "/api/v1/register", regBody("badorg", validPW, ""), map[string]string{"Origin": "https://evil.example"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("register origin asing = %d, mau 403", resp.StatusCode)
+	}
+
+	formVals := url.Values{}
+	formVals.Set("username", "form")
+	formVals.Set("password", validPW)
+	reqForm, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/api/v1/register", strings.NewReader(formVals.Encode()))
+	reqForm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	respForm, err := h.web.Do(reqForm)
+	if err != nil {
+		t.Fatalf("form register: %v", err)
+	}
+	respForm.Body.Close()
+	if respForm.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("register form content-type = %d, mau 415", respForm.StatusCode)
+	}
+
+	// Percobaan 1: email tanpa domain bertitik -> 400.
+	resp, _ = doJSON(t, h, http.MethodPost, "/api/v1/register", regBody("bademail", validPW, "user@localhost"), nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("register email invalid = %d, mau 400", resp.StatusCode)
+	}
+
+	// Percobaan 2: trailing JSON garbage -> 400.
+	trailPayload, err := json.Marshal(regBody("trail", validPW, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailPayload = append(trailPayload, []byte(" {}")...)
+	reqTrail, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/api/v1/register", bytes.NewReader(trailPayload))
+	reqTrail.Header.Set("Content-Type", "application/json")
+	respTrail, err := h.web.Do(reqTrail)
+	if err != nil {
+		t.Fatalf("trailing json register: %v", err)
+	}
+	respTrail.Body.Close()
+	if respTrail.StatusCode != http.StatusBadRequest {
+		t.Fatalf("register trailing json = %d, mau 400", respTrail.StatusCode)
+	}
+
+	// Percobaan 3: registrasi valid -> 201.
+	resp, body = doJSON(t, h, http.MethodPost, "/api/v1/register", regBody("newmember", validPW, "member@banksal.test"), nil)
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"email":"member@banksal.test"`) {
+		t.Fatalf("register valid = %d %s", resp.StatusCode, body)
+	}
+
+	// Percobaan 4 & 5 masih di bawah batas 5/jam; percobaan ke-6 wajib 429.
+	for i := 0; i < 2; i++ {
+		_, _ = doJSON(t, h, http.MethodPost, "/api/v1/register", regBody("spam"+strconv.Itoa(i), validPW, ""), nil)
+	}
+	resp, _ = doJSON(t, h, http.MethodPost, "/api/v1/register", regBody("spamlimit", validPW, ""), nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("register ke-6 dalam 1 jam = %d, mau 429", resp.StatusCode)
+	}
+
+	// 3. Avatar upload menolak HTML yang menyamar sebagai Content-Type: image/png.
+	fakeReq, _ := http.NewRequest(http.MethodPut, h.srv.URL+"/api/v1/me/avatar", strings.NewReader("<html><script>alert(1)</script></html>"))
+	fakeReq.Header.Set("Content-Type", "image/png")
+	fakeReq.Header.Set("X-CSRF-Token", owner.csrf)
+	fakeResp, err := owner.client.Do(fakeReq)
+	if err != nil {
+		t.Fatalf("spoof avatar: %v", err)
+	}
+	fakeResp.Body.Close()
+	if fakeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("spoofed avatar html = %d, mau 400", fakeResp.StatusCode)
+	}
+
+	// 4. Rate limit brute force ganti kata sandi.
+	for i := 0; i < 5; i++ {
+		resp, _ = owner.do(http.MethodPost, "/api/v1/me/password", map[string]any{
+			"current_password": strings.Repeat("w", store.MinPasswordLen),
+			"new_password":     validPW,
+		}, owner.csrfHeader())
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("wrong current password %d = %d, mau 403", i, resp.StatusCode)
+		}
+	}
+	resp, _ = owner.do(http.MethodPost, "/api/v1/me/password", map[string]any{
+		"current_password": testAdminPassword,
+		"new_password":     validPW,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("password change setelah 5 salah = %d, mau 429", resp.StatusCode)
+	}
+}
+
+func TestAPIDownloadDenyReasonDistinction(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeMain := newMemR2Store()
+	payload := []byte("fLaC-download-reason-test")
+	fakeMain.seed("global/Song.flac", payload)
+	fakeMain.seed("vault/alice/PubStream.flac", payload)
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.EncryptionKey = encKey
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "main-bucket"
+	}, fakeMain)
+
+	pwAlice := strings.Repeat("a", store.MinPasswordLen)
+	pwFree := strings.Repeat("f", store.MinPasswordLen)
+	pwPro := strings.Repeat("p", store.MinPasswordLen)
+	alice := h.newMember("dlalice", pwAlice)
+	_ = h.newMember("dlfree", pwFree)
+	pro := h.newMember("dlpro", pwPro)
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-dl-global", Path: "global/Song.flac", Title: "Global Song",
+		Artist: "Global", Album: "Catalog", Codec: "flac",
+		SizeBytes: int64(len(payload)), ContentHash: "h-dl-global",
+		Scope: store.TrackScopeGlobal,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-dl-owner-stream", Path: "vault/alice/PubStream.flac", Title: "Stream Only Song",
+		Artist: "Alice", Album: "Vault", Codec: "flac",
+		SizeBytes: int64(len(payload)), ContentHash: "h-dl-owner-stream",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID,
+	})
+	if _, err := store.SetTracksVisibility(h.db, alice.ID, []string{"tr-dl-owner-stream"}, store.TrackVisibilityPublicStream); err != nil {
+		t.Fatalf("publish public_stream: %v", err)
+	}
+
+	cOwner := newAPIClient(t, h)
+	cOwner.login(testOwnerUsername, testAdminPassword)
+	cFree := newAPIClient(t, h)
+	cFree.login("dlfree", pwFree)
+	cPro := newAPIClient(t, h)
+	cPro.login("dlpro", pwPro)
+
+	// Upgrade dlpro ke tier pro.
+	resp, body := cOwner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(pro.ID, 10)+"/quota", map[string]any{
+		"tier": "pro",
+	}, cOwner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upgrade pro = %d %s", resp.StatusCode, body)
+	}
+
+	// Free user pada track Global -> tier_upgrade_required, direct:false, media?download=1 -> 403 tier_download_disabled.
+	resp, body = cFree.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-global", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) || !strings.Contains(body, `"download_deny_reason":"tier_upgrade_required"`) {
+		t.Fatalf("free global track = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cFree.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-global/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"direct":false`) {
+		t.Fatalf("free global stream must proxy = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cFree.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-global/media?proxy=1&download=1", nil, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"tier_download_disabled"`) {
+		t.Fatalf("free global download = %d %s", resp.StatusCode, body)
+	}
+	// Tanpa download=1 dan tanpa Range: tetap wajib 403 (bukan 302 presigned atau unduh penuh proxy).
+	noRedirect := &http.Client{
+		Jar: cFree.client.Jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	for _, path := range []string{
+		"/api/v1/library/tracks/tr-dl-global/media",
+		"/api/v1/library/tracks/tr-dl-global/media?proxy=1",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, h.srv.URL+path, nil)
+		r, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), `"tier_download_disabled"`) {
+			t.Fatalf("free %s tanpa Range = %d %s, mau 403 tier_download_disabled", path, r.StatusCode, string(raw))
+		}
+	}
+	// Dengan Range header: streaming bertahap tetap diizinkan (206), tanpa 302 presigned.
+	reqRange, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/library/tracks/tr-dl-global/media", nil)
+	reqRange.Header.Set("Range", "bytes=0-3")
+	rRange, err := noRedirect.Do(reqRange)
+	if err != nil {
+		t.Fatalf("free range stream: %v", err)
+	}
+	rangeBody, _ := io.ReadAll(rRange.Body)
+	rRange.Body.Close()
+	if rRange.StatusCode != http.StatusPartialContent || string(rangeBody) != "fLaC" {
+		t.Fatalf("free range stream = %d %q, mau 206 'fLaC'", rRange.StatusCode, string(rangeBody))
+	}
+
+	// Free user pada track public_stream milik Alice -> owner_stream_only (prioritas pemilik di atas tier!).
+	resp, body = cFree.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-owner-stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) || !strings.Contains(body, `"download_deny_reason":"owner_stream_only"`) {
+		t.Fatalf("free owner stream_only track = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cFree.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-owner-stream/media?proxy=1&download=1", nil, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"stream_only"`) {
+		t.Fatalf("free owner stream_only download = %d %s", resp.StatusCode, body)
+	}
+
+	// Pro user pada track Global -> boleh download (download_allowed:true, tanpa download_deny_reason).
+	resp, body = cPro.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-global", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":true`) || strings.Contains(body, "download_deny_reason") {
+		t.Fatalf("pro global track = %d %s", resp.StatusCode, body)
+	}
+	// Pro user pada track public_stream milik Alice -> tetap owner_stream_only!
+	resp, body = cPro.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-owner-stream", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_deny_reason":"owner_stream_only"`) {
+		t.Fatalf("pro owner stream_only track = %d %s", resp.StatusCode, body)
 	}
 }

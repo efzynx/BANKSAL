@@ -22,40 +22,41 @@ import (
 // ---- Fase 2: BANKSAL Native Player API (/api/v1/library/*, personal, tokens) ----
 
 type apiPlayerTrack struct {
-	ID              string  `json:"id"`
-	Title           string  `json:"title"`
-	Artist          string  `json:"artist"`
-	Album           string  `json:"album"`
-	AlbumArtist     string  `json:"album_artist,omitempty"`
-	TrackNo         int     `json:"track_no,omitempty"`
-	DiscNo          int     `json:"disc_no,omitempty"`
-	Year            int     `json:"year,omitempty"`
-	DurationMS      int64   `json:"duration_ms"`
-	Duration        int64   `json:"duration"`
-	Codec           string  `json:"codec"`
-	Container       string  `json:"container"`
-	Quality         string  `json:"quality"`
-	SampleRate      int     `json:"sample_rate,omitempty"`
-	BitDepth        int     `json:"bit_depth,omitempty"`
-	Channels        int     `json:"channels,omitempty"`
-	Bitrate         int64   `json:"bitrate,omitempty"`
-	SizeBytes       int64   `json:"size_bytes"`
-	ISRC            string  `json:"isrc,omitempty"`
-	CoverHash       string  `json:"cover_hash,omitempty"`
-	CoverURL        string  `json:"cover_url,omitempty"`
-	Scope           string  `json:"scope"`
-	Visibility      string  `json:"visibility,omitempty"`
-	DownloadAllowed bool    `json:"download_allowed"`
-	OwnerUsername   string  `json:"owner_username,omitempty"`
-	OwnerDisplay    string  `json:"owner_display,omitempty"`
-	StorageID       *string `json:"storage_id,omitempty"`
-	HasLyrics       bool    `json:"has_lyrics"`
-	LyricsSynced    bool    `json:"lyrics_synced"`
-	Favorite        bool    `json:"favorite"`
-	AddedAt         int64   `json:"added_at"`
+	ID                 string  `json:"id"`
+	Title              string  `json:"title"`
+	Artist             string  `json:"artist"`
+	Album              string  `json:"album"`
+	AlbumArtist        string  `json:"album_artist,omitempty"`
+	TrackNo            int     `json:"track_no,omitempty"`
+	DiscNo             int     `json:"disc_no,omitempty"`
+	Year               int     `json:"year,omitempty"`
+	DurationMS         int64   `json:"duration_ms"`
+	Duration           int64   `json:"duration"`
+	Codec              string  `json:"codec"`
+	Container          string  `json:"container"`
+	Quality            string  `json:"quality"`
+	SampleRate         int     `json:"sample_rate,omitempty"`
+	BitDepth           int     `json:"bit_depth,omitempty"`
+	Channels           int     `json:"channels,omitempty"`
+	Bitrate            int64   `json:"bitrate,omitempty"`
+	SizeBytes          int64   `json:"size_bytes"`
+	ISRC               string  `json:"isrc,omitempty"`
+	CoverHash          string  `json:"cover_hash,omitempty"`
+	CoverURL           string  `json:"cover_url,omitempty"`
+	Scope              string  `json:"scope"`
+	Visibility         string  `json:"visibility,omitempty"`
+	DownloadAllowed    bool    `json:"download_allowed"`
+	DownloadDenyReason string  `json:"download_deny_reason,omitempty"`
+	OwnerUsername      string  `json:"owner_username,omitempty"`
+	OwnerDisplay       string  `json:"owner_display,omitempty"`
+	StorageID          *string `json:"storage_id,omitempty"`
+	HasLyrics          bool    `json:"has_lyrics"`
+	LyricsSynced       bool    `json:"lyrics_synced"`
+	Favorite           bool    `json:"favorite"`
+	AddedAt            int64   `json:"added_at"`
 }
 
-func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64) apiPlayerTrack {
+func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64, tierCanDownload bool) apiPlayerTrack {
 	coverURL := ""
 	if t.CoverHash != "" {
 		coverURL = "/api/v1/covers/" + t.CoverHash
@@ -74,39 +75,47 @@ func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64) apiPlayer
 	}
 	isOwner := viewerUserID > 0 && scope == store.TrackScopePersonal && t.OwnerUserID != nil && *t.OwnerUserID == viewerUserID
 	downloadAllowed := true
-	if scope == store.TrackScopePersonal && visibility == store.TrackVisibilityPublicStream && !isOwner {
-		downloadAllowed = false
+	denyReason := ""
+	if !isOwner {
+		if scope == store.TrackScopePersonal && visibility != store.TrackVisibilityPublicDownload {
+			downloadAllowed = false
+			denyReason = downloadDenyOwnerStreamOnly
+		} else if !tierCanDownload {
+			downloadAllowed = false
+			denyReason = downloadDenyTierUpgrade
+		}
 	}
 	return apiPlayerTrack{
-		ID:              t.ID,
-		Title:           t.Title,
-		Artist:          t.Artist,
-		Album:           t.Album,
-		AlbumArtist:     t.AlbumArtist,
-		TrackNo:         t.TrackNo,
-		DiscNo:          t.DiscNo,
-		Year:            t.Year,
-		DurationMS:      t.DurationMS,
-		Duration:        t.DurationSeconds(),
-		Codec:           t.Codec,
-		Container:       apiContainerOf(t.Codec),
-		Quality:         apiQualityOf(t.Codec),
-		SampleRate:      t.SampleRate,
-		BitDepth:        t.BitDepth,
-		Channels:        t.Channels,
-		Bitrate:         t.Bitrate,
-		SizeBytes:       t.SizeBytes,
-		ISRC:            t.ISRC,
-		CoverHash:       t.CoverHash,
-		CoverURL:        coverURL,
-		Scope:           scope,
-		Visibility:      visibility,
-		DownloadAllowed: downloadAllowed,
-		StorageID:       t.StorageID,
-		HasLyrics:       t.LyricsText != "",
-		LyricsSynced:    t.LyricsSynced,
-		Favorite:        fav,
-		AddedAt:         t.AddedAt,
+		ID:                 t.ID,
+		Title:              t.Title,
+		Artist:             t.Artist,
+		Album:              t.Album,
+		AlbumArtist:        t.AlbumArtist,
+		TrackNo:            t.TrackNo,
+		DiscNo:             t.DiscNo,
+		Year:               t.Year,
+		DurationMS:         t.DurationMS,
+		Duration:           t.DurationSeconds(),
+		Codec:              t.Codec,
+		Container:          apiContainerOf(t.Codec),
+		Quality:            apiQualityOf(t.Codec),
+		SampleRate:         t.SampleRate,
+		BitDepth:           t.BitDepth,
+		Channels:           t.Channels,
+		Bitrate:            t.Bitrate,
+		SizeBytes:          t.SizeBytes,
+		ISRC:               t.ISRC,
+		CoverHash:          t.CoverHash,
+		CoverURL:           coverURL,
+		Scope:              scope,
+		Visibility:         visibility,
+		DownloadAllowed:    downloadAllowed,
+		DownloadDenyReason: denyReason,
+		StorageID:          t.StorageID,
+		HasLyrics:          t.LyricsText != "",
+		LyricsSynced:       t.LyricsSynced,
+		Favorite:           fav,
+		AddedAt:            t.AddedAt,
 	}
 }
 
@@ -140,22 +149,41 @@ func (s *server) attachPublicVaultOwner(out *apiPlayerTrack, t store.Track, cach
 	}
 }
 
-func (s *server) toAPIPlayerTrack(viewerUserID int64, t store.Track, fav bool) apiPlayerTrack {
-	out := toAPIPlayerTrackBase(t, fav, viewerUserID)
+func (s *server) userCanDownloadByTier(u *store.User) bool {
+	if u == nil {
+		return false
+	}
+	if u.IsOwner() {
+		return true
+	}
+	return s.settings().DownloadAllowed(u.Tier)
+}
+
+func (s *server) toAPIPlayerTrack(u *store.User, t store.Track, fav bool) apiPlayerTrack {
+	uid := int64(0)
+	if u != nil {
+		uid = u.ID
+	}
+	out := toAPIPlayerTrackBase(t, fav, uid, s.userCanDownloadByTier(u))
 	s.attachPublicVaultOwner(&out, t, make(map[int64]*store.User))
 	return out
 }
 
-func (s *server) toAPIPlayerTracks(userID int64, tracks []store.Track) []apiPlayerTrack {
+func (s *server) toAPIPlayerTracks(u *store.User, tracks []store.Track) []apiPlayerTrack {
+	uid := int64(0)
+	if u != nil {
+		uid = u.ID
+	}
 	ids := make([]string, len(tracks))
 	for i, t := range tracks {
 		ids[i] = t.ID
 	}
-	favs, _ := store.FavoriteIDSet(s.db, userID, ids)
+	favs, _ := store.FavoriteIDSet(s.db, uid, ids)
+	tierCanDL := s.userCanDownloadByTier(u)
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrackBase(t, favs[t.ID], userID)
+		out[i] = toAPIPlayerTrackBase(t, favs[t.ID], uid, tierCanDL)
 		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	return out
@@ -275,7 +303,7 @@ func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+			"tracks": s.toAPIPlayerTracks(u, tracks),
 			"total":  len(tracks),
 			"limit":  limit,
 			"offset": 0,
@@ -298,7 +326,7 @@ func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tracks": s.toAPIPlayerTracks(u.ID, tracks),
+		"tracks": s.toAPIPlayerTracks(u, tracks),
 		"total":  total,
 		"limit":  limit,
 		"offset": offset,
@@ -321,7 +349,7 @@ func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request
 	}
 	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{t.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"track": s.toAPIPlayerTrack(u.ID, *t, favs[t.ID]),
+		"track": s.toAPIPlayerTrack(u, *t, favs[t.ID]),
 	})
 }
 
@@ -397,10 +425,11 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	ttlSec := s.presignTTLSeconds()
 	streamURL := ""
 	direct := false
-	streamOnly := isStreamOnly(t) && !s.isOwnVaultTrack(u, t)
+	streamOnly := s.downloadDenyReason(u, t) != ""
 	if streamOnly {
-		// Stream-only untuk non-pemilik tidak boleh mendapat URL R2 langsung (bisa diunduh penuh).
-		// Paksa proxy /media agar server bisa menolak permintaan non-Range.
+		// Stream-only pemilik lagu atau akun tanpa izin unduh (tier Free) tidak
+		// boleh mendapat URL R2 langsung agar tidak bisa mengunduh penuh langsung dari R2.
+		// Paksa proxy /media agar server menegakkan kebijakan unduhan dan kuota.
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	} else if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
 		slogError(r, perr)
@@ -455,13 +484,14 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
 		return
 	}
-	if r.URL.Query().Get("download") == "1" && !s.downloadAllowedFor(u, t) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_download_disabled", Detail: "Unduhan tidak tersedia untuk akun atau lagu ini."})
+	denyReason := s.downloadDenyReason(u, t)
+	if r.URL.Query().Get("download") == "1" && denyReason != "" {
+		writeDownloadDenied(w, denyReason)
 		return
 	}
-	if isStreamOnly(t) && !s.isOwnVaultTrack(u, t) && strings.TrimSpace(r.Header.Get("Range")) == "" {
-		// Tanpa Range berarti permintaan unduh penuh, bukan pemutaran bertahap.
-		writeJSON(w, http.StatusForbidden, apiError{Error: "stream_only", Detail: "Track ini hanya bisa di-stream (unduhan tidak diizinkan)."})
+	if denyReason != "" && strings.TrimSpace(r.Header.Get("Range")) == "" {
+		// Tanpa Range berarti permintaan unduh penuh, bukan streaming bertahap.
+		writeDownloadDenied(w, denyReason)
 		return
 	}
 
@@ -483,7 +513,9 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable", Detail: err.Error()})
 		return
 	}
-	proxy := r.URL.Query().Get("proxy") == "1"
+	// Jangan pernah mengalihkan ke presigned URL R2 untuk track yang unduhannya diblokir
+	// (baik owner_stream_only maupun tier_upgrade_required).
+	proxy := r.URL.Query().Get("proxy") == "1" || denyReason != ""
 	if !proxy {
 		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
 			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
@@ -684,7 +716,7 @@ func (s *server) handleAPIPlaylistGet(w http.ResponseWriter, r *http.Request, _ 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"playlist": toAPIPlaylist(*pl),
-		"tracks":   s.toAPIPlayerTracks(u.ID, tracks),
+		"tracks":   s.toAPIPlayerTracks(u, tracks),
 	})
 }
 
@@ -788,8 +820,9 @@ func (s *server) handleAPIFavoritesList(w http.ResponseWriter, r *http.Request, 
 	}
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
+	tierCanDL := s.userCanDownloadByTier(u)
 	for i, t := range tracks {
-		out[i] = toAPIPlayerTrackBase(t, true, u.ID)
+		out[i] = toAPIPlayerTrackBase(t, true, u.ID, tierCanDL)
 		s.attachPublicVaultOwner(&out[i], t, ownerCache)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out})
@@ -846,7 +879,7 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 			PlayedAt:         e.PlayedAt,
 			DurationPlayedMS: e.DurationPlayedMS,
 			SourceClient:     e.SourceClient,
-			Track:            s.toAPIPlayerTrack(u.ID, e.Track, favs[e.Track.ID]),
+			Track:            s.toAPIPlayerTrack(u, e.Track, favs[e.Track.ID]),
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": out})
@@ -897,7 +930,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	topSongs := make([]apiTopSong, len(stats.TopSongs))
 	for i, it := range stats.TopSongs {
 		topSongs[i] = apiTopSong{
-			Track: s.toAPIPlayerTrack(u.ID, it.Track, favs[it.Track.ID]),
+			Track: s.toAPIPlayerTrack(u, it.Track, favs[it.Track.ID]),
 			Plays: it.Plays,
 		}
 	}
@@ -1129,25 +1162,54 @@ func isStreamOnly(t *store.Track) bool {
 	return t != nil && t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream
 }
 
+const (
+	downloadDenyOwnerStreamOnly = "owner_stream_only"
+	downloadDenyTierUpgrade     = "tier_upgrade_required"
+)
+
+func writeDownloadDenied(w http.ResponseWriter, reason string) {
+	if reason == downloadDenyOwnerStreamOnly {
+		writeJSON(w, http.StatusForbidden, apiError{
+			Error:  "stream_only",
+			Detail: "Pemilik lagu hanya mengizinkan streaming (unduhan dinonaktifkan).",
+		})
+		return
+	}
+	writeJSON(w, http.StatusForbidden, apiError{
+		Error:  "tier_download_disabled",
+		Detail: "Fitur unduh offline tidak tersedia untuk tier Free. Silakan upgrade langganan ke Pro atau Premium untuk mengunduh lagu.",
+	})
+}
+
+// downloadDenyReason mengembalikan alasan penolakan unduhan yang eksplisit:
+// "" bila diizinkan, "owner_stream_only" bila dibatasi oleh pemilik lagu,
+// atau "tier_upgrade_required" bila dibatasi oleh tier akun (mis. Free).
+func (s *server) downloadDenyReason(u *store.User, t *store.Track) string {
+	if u == nil || t == nil {
+		return downloadDenyOwnerStreamOnly
+	}
+	if s.isOwnVaultTrack(u, t) {
+		return ""
+	}
+	if isStreamOnly(t) {
+		return downloadDenyOwnerStreamOnly
+	}
+	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
+		return downloadDenyOwnerStreamOnly
+	}
+	if u.IsOwner() {
+		return ""
+	}
+	if !s.settings().DownloadAllowed(u.Tier) {
+		return downloadDenyTierUpgrade
+	}
+	return ""
+}
+
 // downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
 // dan kebijakan tier unduhan. Pemilik Vault selalu boleh mengunduh track
 // miliknya sendiri (termasuk saat diset public_stream); pengguna lain—bahkan
 // owner server—dilarang mengunduh track public_stream milik orang lain.
 func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
-	if u == nil || t == nil {
-		return false
-	}
-	if s.isOwnVaultTrack(u, t) {
-		return true
-	}
-	if isStreamOnly(t) {
-		return false
-	}
-	if u.IsOwner() {
-		return true
-	}
-	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
-		return false
-	}
-	return s.settings().DownloadAllowed(u.Tier)
+	return s.downloadDenyReason(u, t) == ""
 }

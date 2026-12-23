@@ -38,6 +38,8 @@ type apiUser struct {
 	Display           string `json:"display"`
 	Bio               string `json:"bio"`
 	Email             string `json:"email"`
+	EmailVerified     bool   `json:"email_verified"`
+	PendingEmail      string `json:"pending_email,omitempty"`
 	AvatarURL         string `json:"avatar_url,omitempty"`
 	Role              string `json:"role"`
 	Tier              string `json:"tier"`
@@ -65,6 +67,8 @@ func (s *server) apiUserFor(u *store.User) *apiUser {
 		Display:           u.DisplayName,
 		Bio:               u.Bio,
 		Email:             u.Email,
+		EmailVerified:     u.EmailVerifiedAt > 0,
+		PendingEmail:      u.PendingEmail,
 		AvatarURL:         avatarURL,
 		Role:              string(u.Role),
 		Tier:              string(u.Tier),
@@ -83,6 +87,7 @@ type apiServer struct {
 	Storage          string `json:"storage"`
 	Dashboard        string `json:"dashboard,omitempty"`
 	RegistrationOpen bool   `json:"registration_open"`
+	EmailConfigured  bool   `json:"email_configured"`
 }
 
 type apiError struct {
@@ -155,7 +160,8 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 			Version:          Version,
 			Library:          config.LibraryLocal,
 			Storage:          storageNameForAPI(s.cfg),
-			RegistrationOpen: s.settings().AllowRegistration != 0,
+			RegistrationOpen: s.registrationOpen(),
+			EmailConfigured:  s.mail != nil,
 		},
 	}
 	if !ok {
@@ -215,7 +221,11 @@ func (s *server) handleAPISessionPost(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAPISessionDelete(w http.ResponseWriter, r *http.Request) {
 	s.sess.Destroy(w, r)
 	writeJSON(w, http.StatusOK, apiSession{Authenticated: false, Server: apiServer{
-		Version: Version, Library: config.LibraryLocal, Storage: storageNameForAPI(s.cfg),
+		Version:          Version,
+		Library:          config.LibraryLocal,
+		Storage:          storageNameForAPI(s.cfg),
+		RegistrationOpen: s.registrationOpen(),
+		EmailConfigured:  s.mail != nil,
 	}})
 }
 
@@ -347,6 +357,21 @@ func decodeAPIJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 			return err
 		}
 		return err
+	}
+	return nil
+}
+
+// decodeStrictAPIJSON membaca satu objek JSON ketat: menolak field tidak dikenal
+// dan menolak token tambahan di belakang objek.
+func decodeStrictAPIJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, apiMaxJSONBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("trailing data")
 	}
 	return nil
 }

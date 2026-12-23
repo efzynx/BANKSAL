@@ -2,9 +2,11 @@
   import Icon from '../components/Icon.svelte';
   import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
-  import { ApiError } from '../lib/api';
+  import { api, ApiError } from '../lib/api';
   import { session, signIn, dashboardPath } from '../lib/session.svelte';
   import { navigate, linkClick } from '../lib/router.svelte';
+
+  let { closedRegistrationNotice = false }: { closedRegistrationNotice?: boolean } = $props();
 
   let username = $state('');
   let password = $state('');
@@ -12,6 +14,94 @@
   let busy = $state(false);
   let errorMsg = $state('');
   let retrySeconds = $state(0);
+
+  // Mode lupa kata sandi (2 langkah via OTP email terverifikasi)
+  let resetMode = $state<'none' | 'request' | 'confirm'>('none');
+  let resetEmail = $state('');
+  let resetCode = $state('');
+  let resetNewPassword = $state('');
+  let resetConfirmPassword = $state('');
+  let resetBusy = $state(false);
+  let resetInfo = $state('');
+  let resetError = $state('');
+
+  function openReset() {
+    resetMode = 'request';
+    resetError = '';
+    resetInfo = '';
+    resetCode = '';
+    resetNewPassword = '';
+    resetConfirmPassword = '';
+  }
+
+  function closeReset() {
+    resetMode = 'none';
+    resetError = '';
+    resetInfo = '';
+  }
+
+  async function handleResetRequest(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetBusy) return;
+    const em = resetEmail.trim();
+    if (!em) {
+      resetError = 'Masukkan alamat email yang terverifikasi.';
+      return;
+    }
+    resetBusy = true;
+    resetError = '';
+    resetInfo = '';
+    try {
+      const res = await api.requestPasswordReset(em);
+      resetInfo = res.message || 'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.';
+      resetMode = 'confirm';
+    } catch (err) {
+      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode reset.';
+    } finally {
+      resetBusy = false;
+    }
+  }
+
+  async function handleResetConfirm(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetBusy) return;
+    if (resetCode.trim().length !== 6) {
+      resetError = 'Masukkan kode reset 6 digit.';
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      resetError = 'Kata sandi baru minimal 8 karakter.';
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      resetError = 'Konfirmasi kata sandi baru tidak cocok.';
+      return;
+    }
+    resetBusy = true;
+    resetError = '';
+    try {
+      await api.confirmPasswordReset({
+        email: resetEmail.trim(),
+        code: resetCode.trim(),
+        new_password: resetNewPassword,
+      });
+      resetMode = 'none';
+      resetInfo = '';
+      errorMsg = '';
+      password = '';
+      resetCode = '';
+      resetNewPassword = '';
+      resetConfirmPassword = '';
+      closedRegistrationNotice = false;
+      infoBanner = 'Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.';
+    } catch (err) {
+      resetError = err instanceof ApiError ? err.detail || err.message : 'Kode reset salah atau kedaluwarsa.';
+    } finally {
+      resetBusy = false;
+    }
+  }
+
+  let infoBanner = $state('');
 
   $effect(() => {
     if (retrySeconds <= 0) return;
@@ -78,9 +168,100 @@
       <span class="brand__mark" style="width:42px;height:42px">
         <BrandLogo size={42} />
       </span>
-      <h1 class="t-headline-md">Masuk</h1>
+      <h1 class="t-headline-md">
+        {resetMode === 'none' ? 'Masuk' : 'Reset kata sandi'}
+      </h1>
     </div>
 
+    {#if resetMode === 'request'}
+      <form class="auth__form" onsubmit={handleResetRequest} novalidate>
+        {#if resetError}
+          <Alert kind="error" text={resetError} />
+        {/if}
+        <p class="t-body-md muted" style="margin:0;">
+          Masukkan email yang sudah terverifikasi pada akun Anda untuk menerima kode reset 6 digit.
+        </p>
+        <div class="field">
+          <label class="field__label" for="reset-email">Email</label>
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="reset-email"
+              type="email"
+              bind:value={resetEmail}
+              autocomplete="email"
+              required
+            />
+          </div>
+        </div>
+        <button type="submit" class="btn btn--primary btn--block" disabled={resetBusy}>
+          <span>{resetBusy ? 'Mengirim...' : 'Kirim kode reset'}</span>
+        </button>
+        <button type="button" class="btn btn--ghost btn--block" onclick={closeReset}>
+          Kembali ke halaman masuk
+        </button>
+      </form>
+    {:else if resetMode === 'confirm'}
+      <form class="auth__form" onsubmit={handleResetConfirm} novalidate>
+        {#if resetError}
+          <Alert kind="error" text={resetError} />
+        {:else if resetInfo}
+          <Alert kind="info" text={resetInfo} />
+        {/if}
+        <div class="field">
+          <label class="field__label" for="reset-code">Kode 6 digit</label>
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="reset-code"
+              type="text"
+              inputmode="numeric"
+              maxlength="6"
+              placeholder="123456"
+              bind:value={resetCode}
+              required
+            />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="reset-new-pw">Kata sandi baru</label>
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="reset-new-pw"
+              type="password"
+              bind:value={resetNewPassword}
+              autocomplete="new-password"
+              required
+            />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="reset-confirm-pw">Ulangi kata sandi baru</label>
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="reset-confirm-pw"
+              type="password"
+              bind:value={resetConfirmPassword}
+              autocomplete="new-password"
+              required
+            />
+          </div>
+        </div>
+        <button type="submit" class="btn btn--primary btn--block" disabled={resetBusy}>
+          <span>{resetBusy ? 'Menyimpan...' : 'Reset kata sandi'}</span>
+        </button>
+        <div style="display:flex;gap:8px;justify-content:space-between;">
+          <button type="button" class="btn btn--ghost btn--sm" onclick={() => (resetMode = 'request')}>
+            Kirim ulang
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" onclick={closeReset}>
+            Kembali masuk
+          </button>
+        </div>
+      </form>
+    {:else}
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
       {#if retrySeconds > 0}
         <Alert
@@ -89,6 +270,10 @@
         />
       {:else if errorMsg}
         <Alert kind="error" text={errorMsg} />
+      {:else if infoBanner}
+        <Alert kind="success" text={infoBanner} />
+      {:else if closedRegistrationNotice}
+        <Alert kind="info" text="Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun." />
       {/if}
 
       <div class="field">
@@ -149,13 +334,25 @@
 
       <div class="auth__meta">
         <span class="t-label-sm muted">Sesi berakhir 12 jam</span>
-        <span class="t-label-sm muted">5 kali salah = kunci sementara</span>
+        {#if session.server.email_configured === true}
+          <button
+            type="button"
+            class="t-label-sm accent-ink"
+            style="background:none;border:0;padding:0;cursor:pointer;"
+            onclick={openReset}
+          >
+            Lupa kata sandi?
+          </button>
+        {:else}
+          <span class="t-label-sm muted">5 kali salah = kunci sementara</span>
+        {/if}
       </div>
     </form>
+    {/if}
 
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
-      {#if session.server.registration_open !== false}
+      {#if session.server.registration_open === true}
         <span>Belum punya akun? <a href="/daftar" onclick={(e) => linkClick(e, '/daftar')}>Daftar sekarang</a></span>
       {:else}
         <span>Pendaftaran publik ditutup. Minta admin membuatkan akun.</span>

@@ -450,6 +450,23 @@ func RevokeAPIToken(db *sql.DB, userID int64, id string) error {
 	return nil
 }
 
+// RevokeAllAPITokens mencabut seluruh token API native aktif milik userID
+// (misalnya setelah reset atau pergantian kata sandi).
+func RevokeAllAPITokens(db *sql.DB, userID int64) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: RevokeAllAPITokens: db nil")
+	}
+	res, err := db.Exec(
+		`UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+		time.Now().Unix(), userID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: cabut semua api token user #%d: %w", userID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func newHexID(nBytes int) (string, error) {
 	b := make([]byte, nBytes)
 	if _, err := rand.Read(b); err != nil {

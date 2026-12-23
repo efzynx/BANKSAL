@@ -7,7 +7,7 @@
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import { api, apiAssetUrl, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
-  import { session, signOut, updateSessionUser } from '../lib/session.svelte';
+  import { session, signOut, updateSessionUser, setSessionCsrf } from '../lib/session.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { rp, gb } from '../lib/format';
   import { showToast } from '../lib/toast.svelte';
@@ -27,13 +27,27 @@
   let profileName = $state('');
   let profileBio = $state('');
   let profileEmail = $state('');
+  let profileEmailPassword = $state('');
+  let emailOtpCode = $state('');
+  let emailBusy = $state(false);
   let savingProfile = $state(false);
   let avatarBusy = $state(false);
   let currentPassword = $state('');
   let newPassword = $state('');
   let confirmPassword = $state('');
+  let pwOtpCode = $state('');
+  let pwCodeBusy = $state(false);
+  let pwCodeSentTo = $state('');
   let savingPassword = $state(false);
   let avatarSrc = $derived(session.user?.avatar_url ? apiAssetUrl(session.user.avatar_url) : '');
+  let emailConfigured = $derived(session.server.email_configured === true);
+  let requiresPwOtp = $derived(Boolean(session.user?.email_verified && emailConfigured));
+  let needsEmailReauth = $derived(
+    Boolean(
+      session.user?.email_verified &&
+        profileEmail.trim().toLowerCase() !== (session.user?.email ?? '').trim().toLowerCase(),
+    ),
+  );
 
   $effect(() => {
     if (!profileInit && session.user) {
@@ -49,17 +63,93 @@
     if (savingProfile) return;
     savingProfile = true;
     try {
+      if (needsEmailReauth && !profileEmailPassword) {
+        showToast('Masukkan kata sandi saat ini untuk mengubah atau menghapus email terverifikasi.', 'warning');
+        return;
+      }
       const res = await api.updateProfile({
         display_name: profileName.trim(),
         bio: profileBio.trim(),
         email: profileEmail.trim(),
+        current_password: needsEmailReauth ? profileEmailPassword : undefined,
       });
+      profileEmailPassword = '';
       updateSessionUser(res.user);
-      showToast('Profil disimpan.', 'success');
+      if (res.verification_sent && res.pending_email) {
+        profileEmail = res.user.email ?? '';
+        emailOtpCode = '';
+        showToast(`Kode verifikasi dikirim ke ${res.pending_email}.`, 'info');
+      } else {
+        showToast('Profil disimpan.', 'success');
+      }
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan profil.', 'error');
     } finally {
       savingProfile = false;
+    }
+  }
+
+  async function sendEmailVerification(target?: string) {
+    if (emailBusy) return;
+    emailBusy = true;
+    try {
+      const res = await api.requestEmailBind(target?.trim() || undefined);
+      updateSessionUser(res.user);
+      showToast(`Kode verifikasi dikirim ke ${res.pending_email}.`, 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode verifikasi.', 'error');
+    } finally {
+      emailBusy = false;
+    }
+  }
+
+  async function confirmPendingEmail() {
+    if (emailBusy) return;
+    const code = emailOtpCode.trim();
+    if (code.length !== 6) {
+      showToast('Masukkan kode verifikasi 6 digit.', 'warning');
+      return;
+    }
+    emailBusy = true;
+    try {
+      const res = await api.confirmEmailBind(code);
+      updateSessionUser(res.user);
+      profileEmail = res.user.email ?? '';
+      emailOtpCode = '';
+      showToast('Email berhasil diverifikasi.', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Kode verifikasi salah atau kedaluwarsa.', 'error');
+    } finally {
+      emailBusy = false;
+    }
+  }
+
+  async function cancelPendingEmail() {
+    if (emailBusy) return;
+    emailBusy = true;
+    try {
+      const res = await api.cancelPendingEmail();
+      updateSessionUser(res.user);
+      emailOtpCode = '';
+      showToast('Permintaan perubahan email dibatalkan.', 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan email tertunda.', 'error');
+    } finally {
+      emailBusy = false;
+    }
+  }
+
+  async function sendPasswordChangeCode() {
+    if (pwCodeBusy) return;
+    pwCodeBusy = true;
+    try {
+      const res = await api.requestPasswordChangeCode();
+      pwCodeSentTo = res.email_masked || session.user?.email || '';
+      showToast(`Kode konfirmasi dikirim ke ${pwCodeSentTo}.`, 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode konfirmasi.', 'error');
+    } finally {
+      pwCodeBusy = false;
     }
   }
 
@@ -112,12 +202,23 @@
       showToast('Konfirmasi kata sandi baru tidak cocok.', 'warning');
       return;
     }
+    if (requiresPwOtp && pwOtpCode.trim().length !== 6) {
+      showToast('Masukkan kode konfirmasi 6 digit dari email Anda.', 'warning');
+      return;
+    }
     savingPassword = true;
     try {
-      await api.changePassword({ current_password: currentPassword, new_password: newPassword });
+      const res = await api.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+        code: requiresPwOtp ? pwOtpCode.trim() : undefined,
+      });
+      if (res.csrf) setSessionCsrf(res.csrf);
       currentPassword = '';
       newPassword = '';
       confirmPassword = '';
+      pwOtpCode = '';
+      pwCodeSentTo = '';
       showToast('Kata sandi berhasil diganti.', 'success');
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengganti kata sandi.', 'error');
@@ -219,11 +320,81 @@
           </div>
         </div>
         <div class="field">
-          <label class="field__label" for="profile-email">Email</label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label class="field__label" for="profile-email">Email</label>
+            {#if session.user?.pending_email}
+              <Badge label="Menunggu verifikasi" tone="warning" />
+            {:else if session.user?.email_verified}
+              <Badge label="Terverifikasi" tone="success" />
+            {:else if session.user?.email}
+              <Badge label="Belum terverifikasi" tone="warning" />
+            {/if}
+          </div>
           <div class="input-wrap">
             <input class="input" id="profile-email" type="email" bind:value={profileEmail} maxlength="160" />
           </div>
+          {#if needsEmailReauth}
+            <div class="field" style="margin-top:8px;">
+              <label class="field__label" for="profile-email-pw">Kata sandi saat ini</label>
+              <div class="input-wrap">
+                <input
+                  class="input"
+                  id="profile-email-pw"
+                  type="password"
+                  bind:value={profileEmailPassword}
+                  autocomplete="current-password"
+                  placeholder="Wajib untuk ubah/hapus email terverifikasi"
+                  required
+                />
+              </div>
+            </div>
+          {/if}
+          {#if !emailConfigured}
+            <p class="t-label-sm muted" style="margin:4px 0 0;">
+              Server email (SMTP) belum dikonfigurasi sehingga penautan email baru belum aktif.
+            </p>
+          {:else if session.user?.email && !session.user?.email_verified && !session.user?.pending_email}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;">
+              <span class="t-label-sm muted">Verifikasi email ini agar reset kata sandi aktif.</span>
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                disabled={emailBusy}
+                onclick={() => sendEmailVerification(session.user?.email)}
+              >
+                {emailBusy ? 'Mengirim...' : 'Kirim kode'}
+              </button>
+            </div>
+          {/if}
         </div>
+        {#if session.user?.pending_email}
+          <div style="padding:12px;border-radius:12px;border:1px solid var(--border);background:var(--surface-low);display:flex;flex-direction:column;gap:8px;">
+            <p class="t-body-md" style="margin:0;">
+              Masukkan kode 6 digit yang dikirim ke <strong>{session.user.pending_email}</strong>:
+            </p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <div class="input-wrap" style="flex:1;min-width:140px;">
+                <input
+                  class="input"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="6"
+                  placeholder="123456"
+                  bind:value={emailOtpCode}
+                />
+              </div>
+              <button type="button" class="btn btn--primary btn--sm" disabled={emailBusy} onclick={confirmPendingEmail}>
+                Konfirmasi
+              </button>
+              <button type="button" class="btn btn--secondary btn--sm" disabled={emailBusy} onclick={() => sendEmailVerification(session.user?.pending_email)}>
+                Kirim ulang
+              </button>
+              <button type="button" class="btn btn--ghost btn--sm" disabled={emailBusy} onclick={cancelPendingEmail}>
+                Batal
+              </button>
+            </div>
+          </div>
+        {/if}
         <div class="field">
           <label class="field__label" for="profile-bio">Bio</label>
           <div class="input-wrap">
@@ -262,6 +433,36 @@
             <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
           </div>
         </div>
+        {#if requiresPwOtp}
+          <div class="field">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <label class="field__label" for="pw-otp">Kode konfirmasi email</label>
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                disabled={pwCodeBusy}
+                onclick={sendPasswordChangeCode}
+              >
+                {pwCodeBusy ? 'Mengirim...' : 'Kirim kode ke email'}
+              </button>
+            </div>
+            <div class="input-wrap">
+              <input
+                class="input"
+                id="pw-otp"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="6 digit kode OTP"
+                bind:value={pwOtpCode}
+                required
+              />
+            </div>
+            {#if pwCodeSentTo}
+              <p class="t-label-sm muted" style="margin:4px 0 0;">Kode terkirim ke {pwCodeSentTo} (berlaku 10 menit).</p>
+            {/if}
+          </div>
+        {/if}
         <button type="submit" class="btn btn--primary btn--sm" disabled={savingPassword}>
           <span>{savingPassword ? 'Memproses...' : 'Ganti kata sandi'}</span>
         </button>
