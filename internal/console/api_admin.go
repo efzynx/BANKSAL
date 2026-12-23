@@ -138,11 +138,13 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
+	freeQuotaBytes := int64(s.settings().TemplateFor(store.TierFree).VaultQuotaGB) * (1 << 30)
 	created, err := store.CreateUser(s.db, store.CreateUserInput{
-		Username:    body.Username,
-		DisplayName: body.Display,
-		Password:    body.Password,
-		Role:        role,
+		Username:          body.Username,
+		DisplayName:       body.Display,
+		Password:          body.Password,
+		Role:              role,
+		StorageQuotaBytes: &freeQuotaBytes,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrUserExists) {
@@ -206,6 +208,9 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 			return
 		}
 		v := int64(*body.StorageQuotaGB * float64(1<<30))
+		patch.StorageQuotaBytes = &v
+	} else if patch.Tier != nil {
+		v := int64(s.settings().TemplateFor(*patch.Tier).VaultQuotaGB) * (1 << 30)
 		patch.StorageQuotaBytes = &v
 	}
 	if body.BYOStorageEnabled != nil {

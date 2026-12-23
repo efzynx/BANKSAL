@@ -104,7 +104,7 @@ var DefaultSettings = Settings{
 	TierPremiumDailyTracks:  0,
 	TierPremiumDailyMB:      0,
 	TierPremiumSlots:        0,
-	TierPremiumUnlimited:    1,
+	TierPremiumUnlimited:    0,
 	TierPremiumVaultQuotaGB: 20,
 }
 

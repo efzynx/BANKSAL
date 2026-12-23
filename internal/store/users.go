@@ -132,12 +132,14 @@ func (u *User) Active() bool { return u != nil && u.DisabledAt == nil }
 func (u *User) IsOwner() bool { return u != nil && u.Role == RoleOwner }
 
 // CreateUserInput adalah input CreateUser. Role kosong berarti member;
-// DisplayName kosong berarti memakai username.
+// DisplayName kosong berarti memakai username; StorageQuotaBytes nil memakai
+// DefaultFreeQuotaBytes.
 type CreateUserInput struct {
-	Username    string
-	DisplayName string
-	Password    string
-	Role        Role
+	Username          string
+	DisplayName       string
+	Password          string
+	Role              Role
+	StorageQuotaBytes *int64
 }
 
 // CreateUser menyimpan akun baru dengan kata sandi yang di-hash argon2id.
@@ -173,6 +175,14 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		return nil, err
 	}
 
+	quotaBytes := DefaultFreeQuotaBytes
+	if in.StorageQuotaBytes != nil {
+		if *in.StorageQuotaBytes < 0 {
+			return nil, fmt.Errorf("%w: storage_quota_bytes tidak boleh negatif", ErrInvalid)
+		}
+		quotaBytes = *in.StorageQuotaBytes
+	}
+
 	now := time.Now().Unix()
 	var id int64
 	var lastErr error
@@ -182,9 +192,9 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 			return nil, fmt.Errorf("store: buat id user acak: %w", gerr)
 		}
 		_, err = db.Exec(
-			`INSERT INTO users (id, username, display_name, password_hash, role, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			cand, username, display, hash, string(role), now,
+			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			cand, username, display, hash, string(role), now, quotaBytes,
 		)
 		if err == nil {
 			id = cand
@@ -212,7 +222,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		PasswordHash:      hash,
 		Role:              role,
 		Tier:              TierFree,
-		StorageQuotaBytes: DefaultFreeQuotaBytes,
+		StorageQuotaBytes: quotaBytes,
 		StorageUsedBytes:  0,
 		BYOStorageEnabled: false,
 		CreatedAt:         now,

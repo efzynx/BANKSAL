@@ -111,7 +111,7 @@
   const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
     free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1 },
     pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10 },
-    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: true, vault_quota_gb: 20 },
+    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20 },
   };
 
   function cloneTemplates(raw?: Partial<ApiTierTemplates>): ApiTierTemplates {
@@ -725,7 +725,7 @@
             <div class="card__text">
               <h2 class="t-title-lg" id="set-tier-tpl-title">Template API Key &amp; Kuota per Tier</h2>
               <p class="t-label-sm muted">
-                Otomatis diterapkan saat member membuat API key baru sesuai tier akunnya. Isi <code>0</code> pada batas track/data/stream untuk mengikuti batas global.
+                Batas numerik otomatis diterapkan saat member membuat API key baru sesuai tier akunnya (isi <code>0</code> untuk mengikuti batas global). Opsi <strong>Unlimited</strong> pada template hanya berlaku saat owner menerbitkan key memakai template tersebut; key mandiri member tetap dihitung ke kuota per IP dan budget global. <strong>Bawaan Vault (GB)</strong> diterapkan saat akun baru dibuat atau saat tier akun diubah tanpa kuota eksplisit.
               </p>
             </div>
             <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="tune" size={17} /></span>

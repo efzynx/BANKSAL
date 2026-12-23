@@ -15,6 +15,7 @@
     type ApiKey,
     type ApiLimits,
     type ApiPatchKeyInput,
+    type ApiTierTemplates,
   } from '../lib/api';
   import { router } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
@@ -42,6 +43,13 @@
   let statusFilter = $state('');
   let sortBy = $state('terbaru');
 
+  const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
+    free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1 },
+    pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10 },
+    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20 },
+  };
+  let tierTemplates = $state<ApiTierTemplates>({ ...DEFAULT_TIER_TEMPLATES });
+
   // Create modal state
   let createOpen = $state(false);
   let createName = $state('');
@@ -50,8 +58,37 @@
   let createGB = $state('');
   let createSlots = $state('');
   let createUnlimited = $state(false);
+  let createUnlimitedOverridden = $state(false);
   let createError = $state('');
   let createBusy = $state(false);
+
+  let selectedTemplate = $derived(createTier ? tierTemplates[createTier] : null);
+  function fmtTemplateGB(mb: number): string {
+    if (mb <= 0) return 'global';
+    const gb = mb / 1024;
+    return Number.isInteger(gb) ? `${gb} GB` : `${gb.toFixed(2).replace(/\.?0+$/, '')} GB`;
+  }
+  function onCreateTierChange(next: '' | 'free' | 'pro' | 'premium') {
+    createTier = next;
+    createTracks = '';
+    createGB = '';
+    createSlots = '';
+    createUnlimited = next ? Boolean(tierTemplates[next].unlimited) : false;
+    createUnlimitedOverridden = false;
+  }
+  async function loadTierTemplates() {
+    try {
+      const res = await api.getSettings();
+      if (res.tier_templates) {
+        tierTemplates = res.tier_templates;
+        if (createTier && !createUnlimitedOverridden) {
+          createUnlimited = Boolean(res.tier_templates[createTier].unlimited);
+        }
+      }
+    } catch {
+      // Gunakan default template bila endpoint settings tidak tersedia.
+    }
+  }
 
   // Edit modal state
   let editTarget = $state<ApiKey | null>(null);
@@ -128,8 +165,10 @@
     createGB = '';
     createSlots = '';
     createUnlimited = false;
+    createUnlimitedOverridden = false;
     createError = '';
     createOpen = true;
+    void loadTierTemplates();
   }
 
   async function handleCreateSubmit(event: SubmitEvent) {
@@ -151,7 +190,7 @@
     };
     if (createTier) {
       payload.tier = createTier;
-      if (createUnlimited) payload.unlimited = true;
+      if (createUnlimitedOverridden) payload.unlimited = createUnlimited;
     } else {
       payload.unlimited = createUnlimited;
     }
@@ -161,7 +200,7 @@
         createError = `Kuota track harus 0..${limits.max_per_key}.`;
         return;
       }
-      if (n > 0) payload.daily_tracks = n;
+      if (createTier || n > 0) payload.daily_tracks = n;
     }
     if (createGB.trim() !== '') {
       const g = Number(createGB.replace(',', '.'));
@@ -169,7 +208,7 @@
         createError = `Batas data harian maksimal ${limits.budget_gb} GB.`;
         return;
       }
-      if (g > 0) payload.daily_gb = g;
+      if (createTier || g > 0) payload.daily_gb = g;
     }
     if (createSlots.trim() !== '') {
       const s = Number(createSlots);
@@ -177,7 +216,7 @@
         createError = 'Stream bersamaan harus 0..64.';
         return;
       }
-      if (s > 0) payload.slots = s;
+      if (createTier || s > 0) payload.slots = s;
     }
 
     createBusy = true;
@@ -561,7 +600,12 @@
       <div class="field">
         <label class="field__label field__label--sm" for="tambah-tier">Template Tier (opsional)</label>
         <div class="select-wrap">
-          <select class="select" id="tambah-tier" bind:value={createTier}>
+          <select
+            class="select"
+            id="tambah-tier"
+            value={createTier}
+            onchange={(e) => onCreateTierChange((e.currentTarget as HTMLSelectElement).value as '' | 'free' | 'pro' | 'premium')}
+          >
             <option value="">Kustom / ikut batas global</option>
             <option value="free">Free</option>
             <option value="pro">Pro</option>
@@ -569,6 +613,11 @@
           </select>
           <Icon name="expand_more" size={15} />
         </div>
+        {#if selectedTemplate}
+          <span class="t-label-sm muted">
+            Bawaan {createTier.toUpperCase()}: {selectedTemplate.key_days} hari · {selectedTemplate.daily_tracks > 0 ? `${selectedTemplate.daily_tracks} track` : 'global'} · {fmtTemplateGB(selectedTemplate.daily_mb)} · {selectedTemplate.slots > 0 ? `${selectedTemplate.slots} slot` : 'global'} · {selectedTemplate.unlimited ? 'Unlimited' : 'Terbatas'}. Kosongkan angka untuk ikut template, isi 0 untuk batas global.
+          </span>
+        {/if}
       </div>
 
       <div class="field__row">
@@ -581,6 +630,7 @@
               min={0}
               max={limits.max_per_key}
               inputmode="numeric"
+              placeholder={selectedTemplate ? (selectedTemplate.daily_tracks > 0 ? String(selectedTemplate.daily_tracks) : 'global') : ''}
               bind:value={createTracks}
             />
             <span class="number-box__unit">track/hari</span>
@@ -596,6 +646,7 @@
               max={limits.budget_gb}
               step="any"
               inputmode="decimal"
+              placeholder={selectedTemplate ? fmtTemplateGB(selectedTemplate.daily_mb) : ''}
               bind:value={createGB}
             />
             <span class="number-box__unit">GB/hari</span>
@@ -612,6 +663,7 @@
             min={0}
             max={64}
             inputmode="numeric"
+            placeholder={selectedTemplate ? (selectedTemplate.slots > 0 ? String(selectedTemplate.slots) : 'global') : ''}
             bind:value={createSlots}
           />
           <span class="number-box__unit">per IP</span>
@@ -622,9 +674,13 @@
         <div class="toggle-row__text">
           <span class="t-title-md">Tanpa batas (unlimited)</span>
           <span class="t-label-sm muted">
-            {createUnlimited
-              ? 'Key ini tidak dihitung ke kuota per IP maupun budget.'
-              : 'Melewati kuota per IP dan budget server.'}
+            {#if selectedTemplate && !createUnlimitedOverridden}
+              Mengikuti template {createTier.toUpperCase()}: {createUnlimited ? 'Unlimited (melewati kuota per IP & budget).' : 'Terbatas (mengikuti kuota & budget).'}
+            {:else if createUnlimited}
+              Key ini tidak dihitung ke kuota per IP maupun budget.
+            {:else}
+              Key ini mengikuti kuota per IP dan budget server.
+            {/if}
           </span>
         </div>
         <button
@@ -633,7 +689,10 @@
           role="switch"
           aria-checked={createUnlimited}
           aria-label="Tanpa batas (unlimited)"
-          onclick={() => (createUnlimited = !createUnlimited)}
+          onclick={() => {
+            createUnlimited = !createUnlimited;
+            createUnlimitedOverridden = true;
+          }}
         ></button>
       </div>
 
