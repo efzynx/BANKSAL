@@ -3,7 +3,14 @@
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
   import Alert from '../components/Alert.svelte';
-  import { api, ApiError, type ApiSettingsValues } from '../lib/api';
+  import {
+    api,
+    ApiError,
+    type ApiSettingsValues,
+    type ApiTierTemplate,
+    type ApiTierTemplates,
+    type UserTier,
+  } from '../lib/api';
   import { setRegistrationOpen } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { gb, pct } from '../lib/format';
@@ -101,7 +108,31 @@
   let savedFeedback = $state('');
   let activeSection = $state<SectionTab>('all');
 
+  const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
+    free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1 },
+    pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10 },
+    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20 },
+  };
+
+  function cloneTemplates(raw?: Partial<ApiTierTemplates>): ApiTierTemplates {
+    const merge = (base: ApiTierTemplate, p?: Partial<ApiTierTemplate>): ApiTierTemplate => ({
+      key_days: Number(p?.key_days ?? base.key_days),
+      daily_tracks: Number(p?.daily_tracks ?? base.daily_tracks),
+      daily_mb: Number(p?.daily_mb ?? base.daily_mb),
+      slots: Number(p?.slots ?? base.slots),
+      unlimited: Boolean(p?.unlimited ?? base.unlimited),
+      vault_quota_gb: Number(p?.vault_quota_gb ?? base.vault_quota_gb),
+    });
+    return {
+      free: merge(DEFAULT_TIER_TEMPLATES.free, raw?.free),
+      pro: merge(DEFAULT_TIER_TEMPLATES.pro, raw?.pro),
+      premium: merge(DEFAULT_TIER_TEMPLATES.premium, raw?.premium),
+    };
+  }
+
   let initial = $state<ApiSettingsValues | null>(null);
+  let initialTemplates = $state<ApiTierTemplates | null>(null);
+  let templates = $state<ApiTierTemplates>(cloneTemplates());
   let form = $state<ApiSettingsValues>({
     durasi_maksimal_key: 30,
     kuota_per_ip: 120,
@@ -125,6 +156,22 @@
     let n = 0;
     for (const key of Object.keys(BOUNDS) as Array<keyof ApiSettingsValues>) {
       if (Number(form[key]) !== Number(initial[key])) n += 1;
+    }
+    if (initialTemplates) {
+      for (const tier of ['free', 'pro', 'premium'] as UserTier[]) {
+        const a = templates[tier];
+        const b = initialTemplates[tier];
+        if (
+          Number(a.key_days) !== Number(b.key_days) ||
+          Number(a.daily_tracks) !== Number(b.daily_tracks) ||
+          Number(a.daily_mb) !== Number(b.daily_mb) ||
+          Number(a.slots) !== Number(b.slots) ||
+          Boolean(a.unlimited) !== Boolean(b.unlimited) ||
+          Number(a.vault_quota_gb) !== Number(b.vault_quota_gb)
+        ) {
+          n += 1;
+        }
+      }
     }
     return n;
   });
@@ -162,8 +209,11 @@
     try {
       const res = await api.getSettings();
       const norm = normalize(res.settings);
+      const tpls = cloneTemplates(res.tier_templates);
       initial = { ...norm };
       form = { ...norm };
+      initialTemplates = cloneTemplates(tpls);
+      templates = cloneTemplates(tpls);
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -181,6 +231,9 @@
   function resetChanges() {
     if (!initial) return;
     form = { ...initial };
+    if (initialTemplates) {
+      templates = cloneTemplates(initialTemplates);
+    }
     invalidField = null;
     errorMsg = '';
     savedFeedback = '';
@@ -222,6 +275,24 @@
         };
       }
     }
+    for (const tier of ['free', 'pro', 'premium'] as UserTier[]) {
+      const tpl = templates[tier];
+      const checks: Array<[string, number, number, number]> = [
+        ['key_days', Number(tpl.key_days), 1, 30],
+        ['daily_tracks', Number(tpl.daily_tracks), 0, 1000],
+        ['daily_mb', Number(tpl.daily_mb), 0, 1024000],
+        ['slots', Number(tpl.slots), 0, 64],
+        ['vault_quota_gb', Number(tpl.vault_quota_gb), 0, 10000],
+      ];
+      for (const [k, v, lo, hi] of checks) {
+        if (!Number.isInteger(v) || v < lo || v > hi) {
+          return {
+            field: 'durasi_maksimal_key',
+            message: `Template ${tier.toUpperCase()} (${k}) harus antara ${lo} sampai ${hi}.`,
+          };
+        }
+      }
+    }
     return null;
   }
 
@@ -242,10 +313,16 @@
 
     saving = true;
     try {
-      const res = await api.putSettings(normalize(form));
+      const res = await api.putSettings({
+        ...normalize(form),
+        tier_templates: cloneTemplates(templates),
+      });
       const norm = normalize(res.settings);
+      const tpls = cloneTemplates(res.tier_templates ?? templates);
       initial = { ...norm };
       form = { ...norm };
+      initialTemplates = cloneTemplates(tpls);
+      templates = cloneTemplates(tpls);
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
@@ -640,6 +717,66 @@
               <span class="set-switch__thumb"></span>
               <span class="set-switch__txt">{regOpen ? 'Dibuka' : 'Ditutup'}</span>
             </button>
+          </div>
+        </section>
+
+        <section class="setting-card" aria-labelledby="set-tier-tpl-title">
+          <div class="setting-card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg" id="set-tier-tpl-title">Template API Key &amp; Kuota per Tier</h2>
+              <p class="t-label-sm muted">
+                Batas numerik otomatis diterapkan saat member membuat API key baru sesuai tier akunnya (isi <code>0</code> untuk mengikuti batas global). Opsi <strong>Unlimited</strong> pada template hanya berlaku saat owner menerbitkan key memakai template tersebut; key mandiri member tetap dihitung ke kuota per IP dan budget global. <strong>Bawaan Vault (GB)</strong> diterapkan saat akun baru dibuat atau saat tier akun diubah tanpa kuota eksplisit.
+              </p>
+            </div>
+            <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="tune" size={17} /></span>
+          </div>
+
+          <div class="set-tier-tpl-grid">
+            {#each (['free', 'pro', 'premium'] as UserTier[]) as tierKey (tierKey)}
+              {@const tpl = templates[tierKey]}
+              <div class="set-tier-tpl-card">
+                <div class="set-tier-tpl-card__head">
+                  <strong>{tierKey.toUpperCase()}</strong>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={tpl.unlimited}
+                    aria-label={`Unlimited — ${tierKey}`}
+                    class="set-switch"
+                    class:is-on={tpl.unlimited}
+                    onclick={() => {
+                      templates[tierKey].unlimited = !templates[tierKey].unlimited;
+                      savedFeedback = '';
+                    }}
+                  >
+                    <span class="set-switch__thumb"></span>
+                    <span class="set-switch__txt">{tpl.unlimited ? 'Unlimited' : 'Terbatas'}</span>
+                  </button>
+                </div>
+                <div class="set-tier-tpl-fields">
+                  <label class="field">
+                    <span class="field__label field__label--sm">Umur key (hari)</span>
+                    <input class="input" type="number" min={1} max={30} bind:value={templates[tierKey].key_days} />
+                  </label>
+                  <label class="field">
+                    <span class="field__label field__label--sm">Track / hari (0 = global)</span>
+                    <input class="input" type="number" min={0} max={1000} bind:value={templates[tierKey].daily_tracks} />
+                  </label>
+                  <label class="field">
+                    <span class="field__label field__label--sm">Data MB / hari (0 = global)</span>
+                    <input class="input" type="number" min={0} max={1024000} bind:value={templates[tierKey].daily_mb} />
+                  </label>
+                  <label class="field">
+                    <span class="field__label field__label--sm">Stream bersamaan (0 = global)</span>
+                    <input class="input" type="number" min={0} max={64} bind:value={templates[tierKey].slots} />
+                  </label>
+                  <label class="field">
+                    <span class="field__label field__label--sm">Bawaan Vault (GB)</span>
+                    <input class="input" type="number" min={0} max={10000} bind:value={templates[tierKey].vault_quota_gb} />
+                  </label>
+                </div>
+              </div>
+            {/each}
           </div>
         </section>
       {/if}

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -640,6 +641,233 @@ func TestAPISettingsValidation(t *testing.T) {
 	resp, body = owner.do(http.MethodPut, "/api/v1/settings", valid(), owner.csrfHeader())
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"durasi_maksimal_key":21`) || !strings.Contains(body, `"kuota_per_ip":90`) {
 		t.Fatalf("PUT settings sah = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	memberPw := strings.Join([]string{"tier", "member", "pw"}, "-")
+	mUser := h.newMember("tiertest", memberPw)
+	member := newAPIClient(t, h)
+	member.login("tiertest", memberPw)
+
+	// Set avatar untuk member dan pastikan GET /api/v1/users memuat avatar_url.
+	png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	if err := store.SetUserAvatar(h.db, mUser.ID, "image/png", png); err != nil {
+		t.Fatalf("set avatar: %v", err)
+	}
+	resp, body := owner.do(http.MethodGet, "/api/v1/users", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "/api/v1/users/"+strconv.FormatInt(mUser.ID, 10)+"/avatar?v=") {
+		t.Fatalf("GET /api/v1/users harus memuat avatar_url member: %d %s", resp.StatusCode, body)
+	}
+
+	// GET /api/v1/settings menyertakan tier_templates default.
+	resp, body = owner.do(http.MethodGet, "/api/v1/settings", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"tier_templates"`) || !strings.Contains(body, `"vault_quota_gb":10`) {
+		t.Fatalf("GET settings tier_templates = %d %s", resp.StatusCode, body)
+	}
+
+	// Validasi batas template tier → 400.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"tier_templates": map[string]any{
+			"free": map[string]any{"key_days": 99},
+		},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"tier_templates.free.key_days"`) {
+		t.Fatalf("bad tier template = %d %s, mau 400", resp.StatusCode, body)
+	}
+
+	// Simpan template kustom untuk free dan pro.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"tier_templates": map[string]any{
+			"free": map[string]any{
+				"key_days":       5,
+				"daily_tracks":   12,
+				"daily_mb":       512,
+				"slots":          1,
+				"unlimited":      false,
+				"vault_quota_gb": 2,
+			},
+			"pro": map[string]any{
+				"key_days":       14,
+				"daily_tracks":   40,
+				"daily_mb":       4096,
+				"slots":          2,
+				"unlimited":      false,
+				"vault_quota_gb": 15,
+			},
+			"premium": map[string]any{
+				"key_days":       30,
+				"daily_tracks":   0,
+				"daily_mb":       0,
+				"slots":          0,
+				"unlimited":      true,
+				"vault_quota_gb": 50,
+			},
+		},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT tier templates = %d %s", resp.StatusCode, body)
+	}
+
+	// Member (free) membuat key → otomatis ikut template free.
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Free Auto"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member free create key = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"days_total":5`) || !strings.Contains(body, `"daily_tracks":12`) || !strings.Contains(body, `"daily_mb":512`) || !strings.Contains(body, `"slots":1`) {
+		t.Fatalf("key free tidak mengikuti template: %s", body)
+	}
+
+	// Naikkan tier member ke pro → key baru otomatis ikut template pro.
+	pro := store.TierPro
+	if err := store.UpdateUserQuota(h.db, mUser.ID, store.UserQuotaPatch{Tier: &pro}); err != nil {
+		t.Fatalf("update tier pro: %v", err)
+	}
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Pro Auto"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member pro create key = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"days_total":14`) || !strings.Contains(body, `"daily_tracks":40`) || !strings.Contains(body, `"daily_mb":4096`) || !strings.Contains(body, `"slots":2`) {
+		t.Fatalf("key pro tidak mengikuti template: %s", body)
+	}
+
+	// Owner membuat key dengan tier="premium" → otomatis unlimited=true.
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Prem Tpl", "tier": "premium"}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"unlimited":true`) {
+		t.Fatalf("owner create key with tier=premium = %d %s", resp.StatusCode, body)
+	}
+
+	// Owner mematikan unlimited secara eksplisit saat memakai tier="premium" → unlimited=false.
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Prem Limited", "tier": "premium", "unlimited": false}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"unlimited":false`) {
+		t.Fatalf("owner create key with tier=premium unlimited=false = %d %s", resp.StatusCode, body)
+	}
+
+	// Owner mengirim 0 secara eksplisit pada tier="pro" → menghapus override template agar ikut batas global.
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Pro Global",
+		"tier":         "pro",
+		"daily_tracks": 0,
+		"daily_mb":     0,
+		"slots":        0,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("owner create key with pro zero overrides = %d %s", resp.StatusCode, body)
+	}
+	var zeroKeyResp struct {
+		Key struct {
+			DailyTracks *int `json:"daily_tracks"`
+			DailyMB     *int `json:"daily_mb"`
+			Slots       *int `json:"slots"`
+		} `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &zeroKeyResp); err != nil {
+		t.Fatalf("decode pro zero key: %v", err)
+	}
+	if zeroKeyResp.Key.DailyTracks != nil || zeroKeyResp.Key.DailyMB != nil || zeroKeyResp.Key.Slots != nil {
+		t.Fatalf("override 0 tidak menghapus batas template pro: %+v", zeroKeyResp.Key)
+	}
+
+	// Member premium tetap tidak boleh mendapat unlimited=true walau template premium bernilai unlimited=true.
+	premium := store.TierPremium
+	if err := store.UpdateUserQuota(h.db, mUser.ID, store.UserQuotaPatch{Tier: &premium}); err != nil {
+		t.Fatalf("update tier premium: %v", err)
+	}
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Prem Member"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"unlimited":false`) {
+		t.Fatalf("member premium tidak boleh unlimited: %d %s", resp.StatusCode, body)
+	}
+
+	// Akun baru lewat admin API otomatis memakai vault_quota_gb template free (2 GiB).
+	resp, body = owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "tpluser",
+		"display":  "Tpl User",
+		"role":     "member",
+		"password": "password1234",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create tpluser = %d %s", resp.StatusCode, body)
+	}
+	var createdUserResp struct {
+		User struct {
+			ID                int64 `json:"id"`
+			StorageQuotaBytes int64 `json:"storage_quota_bytes"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(body), &createdUserResp); err != nil {
+		t.Fatalf("decode tpluser: %v", err)
+	}
+	if want := int64(2) << 30; createdUserResp.User.StorageQuotaBytes != want {
+		t.Fatalf("kuota user baru = %d, mau %d (2 GiB)", createdUserResp.User.StorageQuotaBytes, want)
+	}
+
+	// Ubah tier tanpa kuota eksplisit → otomatis memakai vault_quota_gb template pro (15 GiB).
+	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(createdUserResp.User.ID, 10)+"/quota", map[string]any{
+		"tier": "pro",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch tier pro = %d %s", resp.StatusCode, body)
+	}
+	var patchedQuotaResp struct {
+		User struct {
+			StorageQuotaBytes int64 `json:"storage_quota_bytes"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(body), &patchedQuotaResp); err != nil {
+		t.Fatalf("decode patched quota: %v", err)
+	}
+	if want := int64(15) << 30; patchedQuotaResp.User.StorageQuotaBytes != want {
+		t.Fatalf("kuota setelah naik pro = %d, mau %d (15 GiB)", patchedQuotaResp.User.StorageQuotaBytes, want)
+	}
+
+	// Ubah tier dengan kuota eksplisit → pertahankan kuota eksplisit (3 GiB).
+	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(createdUserResp.User.ID, 10)+"/quota", map[string]any{
+		"tier":             "premium",
+		"storage_quota_gb": 3,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("patch tier premium explicit quota = %d %s", resp.StatusCode, body)
+	}
+	if err := json.Unmarshal([]byte(body), &patchedQuotaResp); err != nil {
+		t.Fatalf("decode explicit quota: %v", err)
+	}
+	if want := int64(3) << 30; patchedQuotaResp.User.StorageQuotaBytes != want {
+		t.Fatalf("kuota eksplisit berubah = %d, mau %d (3 GiB)", patchedQuotaResp.User.StorageQuotaBytes, want)
+	}
+
+	// Pendaftaran publik juga mengikuti vault_quota_gb template free (2 GiB).
+	anon := newAPIClient(t, h)
+	resp, body = anon.do(http.MethodPost, "/api/v1/register", map[string]any{
+		"username":     "tplreg",
+		"display_name": "Tpl Reg",
+		"email":        "tplreg@example.test",
+		"password":     "password1234",
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("public register = %d %s", resp.StatusCode, body)
+	}
+	regUser, err := store.UserByName(h.db, "tplreg")
+	if err != nil {
+		t.Fatalf("lookup tplreg: %v", err)
+	}
+	if want := int64(2) << 30; regUser.StorageQuotaBytes != want {
+		t.Fatalf("kuota user registrasi publik = %d, mau %d (2 GiB)", regUser.StorageQuotaBytes, want)
 	}
 }
 

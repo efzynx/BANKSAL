@@ -23,6 +23,7 @@ type apiUserDetail struct {
 	Role              string `json:"role"`
 	RoleText          string `json:"role_text"`
 	Initial           string `json:"initial"`
+	AvatarURL         string `json:"avatar_url,omitempty"`
 	Tier              string `json:"tier"`
 	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
@@ -51,6 +52,10 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 			}
 		}
 	}
+	avatarURL := ""
+	if u.AvatarUpdatedAt > 0 {
+		avatarURL = "/api/v1/users/" + strconv.FormatInt(u.ID, 10) + "/avatar?v=" + strconv.FormatInt(u.AvatarUpdatedAt, 10)
+	}
 	return apiUserDetail{
 		ID:                row.ID,
 		Username:          row.Username,
@@ -58,6 +63,7 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 		Role:              row.Role,
 		RoleText:          row.RoleText,
 		Initial:           row.Initial,
+		AvatarURL:         avatarURL,
 		Tier:              string(u.Tier),
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
@@ -132,11 +138,13 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
+	freeQuotaBytes := int64(s.settings().TemplateFor(store.TierFree).VaultQuotaGB) * (1 << 30)
 	created, err := store.CreateUser(s.db, store.CreateUserInput{
-		Username:    body.Username,
-		DisplayName: body.Display,
-		Password:    body.Password,
-		Role:        role,
+		Username:          body.Username,
+		DisplayName:       body.Display,
+		Password:          body.Password,
+		Role:              role,
+		StorageQuotaBytes: &freeQuotaBytes,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrUserExists) {
@@ -200,6 +208,9 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 			return
 		}
 		v := int64(*body.StorageQuotaGB * float64(1<<30))
+		patch.StorageQuotaBytes = &v
+	} else if patch.Tier != nil {
+		v := int64(s.settings().TemplateFor(*patch.Tier).VaultQuotaGB) * (1 << 30)
 		patch.StorageQuotaBytes = &v
 	}
 	if body.BYOStorageEnabled != nil {
@@ -464,6 +475,32 @@ type apiSettingsValues struct {
 	AllowRegistration int `json:"allow_registration"`
 }
 
+type apiTierTemplate struct {
+	KeyDays      int  `json:"key_days"`
+	DailyTracks  int  `json:"daily_tracks"`
+	DailyMB      int  `json:"daily_mb"`
+	Slots        int  `json:"slots"`
+	Unlimited    bool `json:"unlimited"`
+	VaultQuotaGB int  `json:"vault_quota_gb"`
+}
+
+type apiTierTemplates struct {
+	Free    apiTierTemplate `json:"free"`
+	Pro     apiTierTemplate `json:"pro"`
+	Premium apiTierTemplate `json:"premium"`
+}
+
+func toAPITierTemplate(tpl store.TierTemplate) apiTierTemplate {
+	return apiTierTemplate{
+		KeyDays:      tpl.KeyDays,
+		DailyTracks:  tpl.DailyTracks,
+		DailyMB:      tpl.DailyMB,
+		Slots:        tpl.Slots,
+		Unlimited:    tpl.Unlimited,
+		VaultQuotaGB: tpl.VaultQuotaGB,
+	}
+}
+
 func (s *server) settingsPayload() map[string]any {
 	st := s.settings()
 	lim := limitsOf(st)
@@ -485,19 +522,32 @@ func (s *server) settingsPayload() map[string]any {
 			DownloadPremium:   st.DownloadPremium,
 			AllowRegistration: st.AllowRegistration,
 		},
+		"tier_templates": apiTierTemplates{
+			Free:    toAPITierTemplate(st.TemplateFor(store.TierFree)),
+			Pro:     toAPITierTemplate(st.TemplateFor(store.TierPro)),
+			Premium: toAPITierTemplate(st.TemplateFor(store.TierPremium)),
+		},
 		"budget_used":  used,
 		"budget_total": lim.BudgetBytes,
 	}
 }
 
-// handleAPISettingsGet mengembalikan enam setelan runtime + pemakaian budget hari ini.
+// handleAPISettingsGet mengembalikan setelan runtime, template tier, + pemakaian budget hari ini.
 func (s *server) handleAPISettingsGet(w http.ResponseWriter, _ *http.Request, _ auth.Session, _ *store.User) {
 	writeJSON(w, http.StatusOK, s.settingsPayload())
 }
 
-// handleAPISettingsPut memvalidasi dan menyimpan enam setelan secara atomik,
-// menggunakan aturan validasi yang sama persis dengan form SSR.
+// handleAPISettingsPut memvalidasi dan menyimpan setelan runtime & template tier
+// secara atomik, menggunakan aturan validasi yang sama persis dengan form SSR.
 func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	type tierTemplatePatch struct {
+		KeyDays      *int  `json:"key_days"`
+		DailyTracks  *int  `json:"daily_tracks"`
+		DailyMB      *int  `json:"daily_mb"`
+		Slots        *int  `json:"slots"`
+		Unlimited    *bool `json:"unlimited"`
+		VaultQuotaGB *int  `json:"vault_quota_gb"`
+	}
 	var body struct {
 		DurasiMaksimalKey *int `json:"durasi_maksimal_key"`
 		KuotaPerIP        *int `json:"kuota_per_ip"`
@@ -512,6 +562,11 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		DownloadPro       *int `json:"download_pro"`
 		DownloadPremium   *int `json:"download_premium"`
 		AllowRegistration *int `json:"allow_registration"`
+		TierTemplates     *struct {
+			Free    *tierTemplatePatch `json:"free"`
+			Pro     *tierTemplatePatch `json:"pro"`
+			Premium *tierTemplatePatch `json:"premium"`
+		} `json:"tier_templates"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -577,6 +632,49 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 			return
 		}
 		values[in.key] = strconv.Itoa(*in.val)
+	}
+
+	if body.TierTemplates != nil {
+		addTpl := func(prefix string, p *tierTemplatePatch) bool {
+			if p == nil {
+				return true
+			}
+			checkRange := func(suffix string, v *int, minV, maxV int) bool {
+				if v == nil {
+					return true
+				}
+				if *v < minV || *v > maxV {
+					writeJSON(w, http.StatusBadRequest, apiError{
+						Error:  "invalid setting",
+						Field:  "tier_templates." + prefix + "." + suffix,
+						Detail: fmt.Sprintf("Nilai harus antara %d dan %d.", minV, maxV),
+					})
+					return false
+				}
+				values["tier_"+prefix+"_"+suffix] = strconv.Itoa(*v)
+				return true
+			}
+			if !checkRange("key_days", p.KeyDays, 1, 30) ||
+				!checkRange("daily_tracks", p.DailyTracks, 0, 1000) ||
+				!checkRange("daily_mb", p.DailyMB, 0, 1024000) ||
+				!checkRange("slots", p.Slots, 0, 64) ||
+				!checkRange("vault_quota_gb", p.VaultQuotaGB, 0, 10000) {
+				return false
+			}
+			if p.Unlimited != nil {
+				if *p.Unlimited {
+					values["tier_"+prefix+"_unlimited"] = "1"
+				} else {
+					values["tier_"+prefix+"_unlimited"] = "0"
+				}
+			}
+			return true
+		}
+		if !addTpl("free", body.TierTemplates.Free) ||
+			!addTpl("pro", body.TierTemplates.Pro) ||
+			!addTpl("premium", body.TierTemplates.Premium) {
+			return
+		}
 	}
 
 	if err := store.SetSettings(s.db, values); err != nil {
