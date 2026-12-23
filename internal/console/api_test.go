@@ -825,7 +825,7 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 		t.Fatalf("user free baru seharusnya BYO terkunci: %+v", createdUserResp.User)
 	}
 
-	// Buat satu key untuk tpluser di tier free (batas free: 12 track, 512 MB, 1 slot).
+	// Buat satu key aktif + satu key kedaluwarsa untuk tpluser di tier free.
 	tplClient := newAPIClient(t, h)
 	tplClient.login("tpluser", "password1234")
 	resp, body = tplClient.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Sync Key"}, tplClient.csrfHeader())
@@ -840,9 +840,28 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &tplKeyResp); err != nil {
 		t.Fatalf("decode tpluser key: %v", err)
 	}
+	resp, body = tplClient.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Expired Key"}, tplClient.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("tpluser create expired key = %d %s", resp.StatusCode, body)
+	}
+	var expiredKeyResp struct {
+		Key struct {
+			ID int64 `json:"id"`
+		} `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &expiredKeyResp); err != nil {
+		t.Fatalf("decode expired key: %v", err)
+	}
+	if _, err := h.db.Exec(`UPDATE keys SET expires_at = ? WHERE id = ?`, time.Now().Unix()-60, expiredKeyResp.Key.ID); err != nil {
+		t.Fatalf("expire key: %v", err)
+	}
+	// Simulasikan unlock BYO sementara yang sudah kedaluwarsa sebelum naik tier.
+	if _, err := h.db.Exec(`UPDATE users SET byo_expires_at = ? WHERE id = ?`, time.Now().Unix()-60, createdUserResp.User.ID); err != nil {
+		t.Fatalf("set expired byo_expires_at: %v", err)
+	}
 
-	// Ubah tier tanpa kuota/BYO eksplisit → otomatis memakai template pro (15 GiB, BYO aktif)
-	// sekaligus menyinkronkan batas key aktif milik member.
+	// Ubah tier tanpa kuota/BYO eksplisit → otomatis memakai template pro (15 GiB, BYO aktif & expiry dibersihkan)
+	// sekaligus menyinkronkan batas key aktif milik member (tanpa menyentuh key kedaluwarsa).
 	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(createdUserResp.User.ID, 10)+"/quota", map[string]any{
 		"tier": "pro",
 	}, owner.csrfHeader())
@@ -851,9 +870,10 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	}
 	var patchedQuotaResp struct {
 		User struct {
-			StorageQuotaBytes int64 `json:"storage_quota_bytes"`
-			BYOStorageEnabled bool  `json:"byo_storage_enabled"`
-			BYOActive         bool  `json:"byo_active"`
+			StorageQuotaBytes int64  `json:"storage_quota_bytes"`
+			BYOStorageEnabled bool   `json:"byo_storage_enabled"`
+			BYOActive         bool   `json:"byo_active"`
+			BYOExpiresAt      *int64 `json:"byo_expires_at"`
 		} `json:"user"`
 	}
 	if err := json.Unmarshal([]byte(body), &patchedQuotaResp); err != nil {
@@ -862,8 +882,8 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	if want := int64(15) << 30; patchedQuotaResp.User.StorageQuotaBytes != want {
 		t.Fatalf("kuota setelah naik pro = %d, mau %d (15 GiB)", patchedQuotaResp.User.StorageQuotaBytes, want)
 	}
-	if !patchedQuotaResp.User.BYOStorageEnabled || !patchedQuotaResp.User.BYOActive {
-		t.Fatalf("user pro seharusnya BYO aktif dari template: %+v", patchedQuotaResp.User)
+	if !patchedQuotaResp.User.BYOStorageEnabled || !patchedQuotaResp.User.BYOActive || patchedQuotaResp.User.BYOExpiresAt != nil {
+		t.Fatalf("user pro seharusnya BYO aktif tanpa expiry lama: %+v", patchedQuotaResp.User)
 	}
 	syncedKey, err := store.FindByID(h.db, tplKeyResp.Key.ID)
 	if err != nil {
@@ -874,6 +894,13 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 		syncedKey.Slots == nil || *syncedKey.Slots != 2 ||
 		syncedKey.Unlimited {
 		t.Fatalf("key aktif member tidak ikut tersinkron ke template pro: %+v", syncedKey)
+	}
+	expiredKey, err := store.FindByID(h.db, expiredKeyResp.Key.ID)
+	if err != nil {
+		t.Fatalf("lookup expired key: %v", err)
+	}
+	if expiredKey.DailyTracks == nil || *expiredKey.DailyTracks != 12 {
+		t.Fatalf("key kedaluwarsa tidak boleh ikut diubah saat sinkron tier: %+v", expiredKey)
 	}
 
 	// Owner selalu bypass batas kuota Vault dan selalu memiliki BYO R2 aktif.

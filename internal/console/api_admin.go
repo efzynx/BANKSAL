@@ -234,6 +234,10 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 	} else if patch.Tier != nil && !targetUser.IsOwner() {
 		v := st.TemplateFor(*patch.Tier).BYOEnabled
 		patch.BYOStorageEnabled = &v
+		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
+			var nilPtr *int64
+			patch.BYOExpiresAt = &nilPtr
+		}
 	}
 	if body.ClearBYOExpiry {
 		var nilPtr *int64
@@ -242,6 +246,25 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		v := *body.BYOExpiresAt
 		p := &v
 		patch.BYOExpiresAt = &p
+	}
+
+	if patch.Tier != nil && !targetUser.IsOwner() {
+		tpl := st.TemplateFor(*patch.Tier)
+		sync := &store.UserKeySyncLimits{NowUnix: s.now().Unix()}
+		if tpl.DailyTracks > 0 {
+			v := min(tpl.DailyTracks, st.KuotaMaksPerKey)
+			sync.DailyTracks = &v
+		}
+		if tpl.DailyMB > 0 {
+			if v := min(tpl.DailyMB, st.BudgetHarian*1024); v > 0 {
+				sync.DailyMB = &v
+			}
+		}
+		if tpl.Slots > 0 {
+			v := tpl.Slots
+			sync.Slots = &v
+		}
+		patch.SyncActiveKeys = sync
 	}
 
 	if err := store.UpdateUserQuota(s.db, id, patch); err != nil {
@@ -256,39 +279,6 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update quota"})
 		return
-	}
-
-	// Sinkronkan batas numerik seluruh key aktif milik member ke template tier baru.
-	if patch.Tier != nil && !targetUser.IsOwner() {
-		if keys, kerr := store.KeysByUser(s.db, id); kerr == nil {
-			tpl := st.TemplateFor(*patch.Tier)
-			tracks := 0
-			if tpl.DailyTracks > 0 {
-				tracks = min(tpl.DailyTracks, st.KuotaMaksPerKey)
-			}
-			mb := 0
-			if tpl.DailyMB > 0 {
-				mb = min(tpl.DailyMB, st.BudgetHarian*1024)
-			}
-			slots := 0
-			if tpl.Slots > 0 {
-				slots = tpl.Slots
-			}
-			unlimitedFalse := false
-			for _, k := range keys {
-				if k.RevokedAt != nil {
-					continue
-				}
-				if uerr := store.UpdateKey(s.db, k.ID, store.KeyPatch{
-					Unlimited:   &unlimitedFalse,
-					DailyTracks: &tracks,
-					DailyMB:     &mb,
-					Slots:       &slots,
-				}); uerr != nil {
-					slogError(r, fmt.Errorf("console: sinkron key #%d ke tier %s: %w", k.ID, *patch.Tier, uerr))
-				}
-			}
-		}
 	}
 	updated, err := store.UserByID(s.db, id)
 	if err != nil {

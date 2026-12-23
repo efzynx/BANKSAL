@@ -36,6 +36,8 @@
     premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20, byo_enabled: true },
   };
   let tierTemplates = $state<ApiTierTemplates>({ ...DEFAULT_TIER_TEMPLATES });
+  let templatesLoaded = $state(false);
+  let templatesError = $state('');
 
   // Modal tier pengguna (otomatis mengikuti template di Pengaturan)
   let quotaUser = $state<ApiUserDetail | null>(null);
@@ -89,6 +91,11 @@
       summary = res.summary;
       if (settingsRes?.tier_templates) {
         tierTemplates = settingsRes.tier_templates;
+        templatesLoaded = true;
+        templatesError = '';
+      } else {
+        templatesLoaded = false;
+        templatesError = 'Gagal memuat template tier dari server. Muat ulang sebelum mengubah tier.';
       }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar pengguna.';
@@ -103,7 +110,7 @@
 
   async function handleQuotaSave(event: SubmitEvent) {
     event.preventDefault();
-    if (!quotaUser || quotaSaving) return;
+    if (!quotaUser || quotaSaving || !templatesLoaded) return;
     quotaSaving = true;
     quotaError = '';
     try {
@@ -592,20 +599,30 @@
           </span>
         </div>
 
-        <div class="card" style="padding:12px 14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;">
-          <div class="t-label-sm muted">Kuota Vault: <strong style="color:var(--ink);">{selectedTpl.vault_quota_gb} GB</strong></div>
-          <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTpl.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></div>
-          <div class="t-label-sm muted">Umur key baru: <strong style="color:var(--ink);">{selectedTpl.key_days} hari</strong></div>
-          <div class="t-label-sm muted">Track / hari: <strong style="color:var(--ink);">{selectedTpl.daily_tracks > 0 ? selectedTpl.daily_tracks : 'Ikut global'}</strong></div>
-          <div class="t-label-sm muted">Data / hari: <strong style="color:var(--ink);">{selectedTpl.daily_mb > 0 ? `${selectedTpl.daily_mb} MB` : 'Ikut global'}</strong></div>
-          <div class="t-label-sm muted">Stream bersamaan: <strong style="color:var(--ink);">{selectedTpl.slots > 0 ? selectedTpl.slots : 'Ikut global'}</strong></div>
-        </div>
+        {#if !templatesLoaded}
+          <Alert kind="error" text={templatesError || 'Template tier belum berhasil dimuat dari server.'} />
+        {:else}
+          <div class="card" style="padding:12px 14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;">
+            <div class="t-label-sm muted">Kuota Vault: <strong style="color:var(--ink);">{selectedTpl.vault_quota_gb} GB</strong></div>
+            <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTpl.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></div>
+            <div class="t-label-sm muted">Umur key baru: <strong style="color:var(--ink);">{selectedTpl.key_days} hari</strong></div>
+            <div class="t-label-sm muted">Track / hari: <strong style="color:var(--ink);">{selectedTpl.daily_tracks > 0 ? selectedTpl.daily_tracks : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">Data / hari: <strong style="color:var(--ink);">{selectedTpl.daily_mb > 0 ? `${selectedTpl.daily_mb} MB` : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">Stream bersamaan: <strong style="color:var(--ink);">{selectedTpl.slots > 0 ? selectedTpl.slots : 'Ikut global'}</strong></div>
+          </div>
+        {/if}
 
         <div class="modal__footer">
+          {#if !templatesLoaded}
+            <button type="button" class="btn btn--secondary" disabled={loading} onclick={() => void load()}>
+              <Icon name="refresh" size={15} />
+              <span>Muat ulang</span>
+            </button>
+          {/if}
           <button type="button" class="btn btn--secondary" disabled={quotaSaving} onclick={() => (quotaUser = null)}>
             Batal
           </button>
-          <button type="submit" class="btn btn--primary" disabled={quotaSaving}>
+          <button type="submit" class="btn btn--primary" disabled={quotaSaving || !templatesLoaded}>
             <Icon name="check" size={15} />
             <span>{quotaSaving ? 'Menyimpan...' : 'Simpan Tier'}</span>
           </button>
