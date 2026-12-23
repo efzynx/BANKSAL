@@ -205,7 +205,7 @@ paths:
 
   /api/v1/library/tracks/{id}:
     get:
-      summary: Detail satu track (404 bila milik Vault user lain)
+      summary: Detail satu track termasuk owner_user_id/owner_username untuk Vault publik (404 bila milik Vault user lain)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -590,6 +590,28 @@ paths:
         "400": { description: Format email tidak valid }
         "429": { description: Terlalu banyak permintaan }
         "503": { description: SMTP relay belum dikonfigurasi }
+
+  /api/v1/me/username/check:
+    get:
+      summary: Cek validitas & ketersediaan username baru untuk akun aktif
+      parameters:
+        - name: username
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Status ketersediaan username (username, valid, available, unchanged, reason) }
+        "429": { description: Terlalu banyak pengecekan }
+
+  /api/v1/me/username:
+    patch:
+      summary: Ubah username akun aktif (user_id acak tetap permanen) dengan verifikasi kata sandi saat ini
+      responses:
+        "200": { description: Username berhasil diperbarui }
+        "400": { description: Format username tidak valid }
+        "403": { description: Kata sandi saat ini salah }
+        "409": { description: Username sudah dipakai }
+        "429": { description: Terlalu banyak percobaan kata sandi salah }
 
   /api/v1/password-reset/confirm:
     post:

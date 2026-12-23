@@ -19,7 +19,7 @@ func TestMigrateV6ToV7PreservesTracksAndFTS(t *testing.T) {
 
 	// Terapkan migrasi 1..6 saja (kondisi sebelum v7).
 	for v := 0; v < 6; v++ {
-		if err := apply(db, v+1, migrations[v]); err != nil {
+		if err := apply(db, v+1, migrations[v].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", v+1, err)
 		}
 	}

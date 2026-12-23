@@ -10,6 +10,7 @@ import (
 
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/limits"
+	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
@@ -48,6 +49,11 @@ func New(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
+	}
+	if db != nil && strings.TrimSpace(cfg.EncryptionKey) != "" {
+		if encKey, err := secretbox.ParseKey(cfg.EncryptionKey); err == nil {
+			resealLegacySubsonicSecrets(db, encKey)
+		}
 	}
 	return &Server{
 		db:           db,

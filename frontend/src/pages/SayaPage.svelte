@@ -24,6 +24,13 @@
 
   // Profil akun
   let profileInit = false;
+  let profileUsername = $state('');
+  let profileUsernamePassword = $state('');
+  let usernameCheckState = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid' | 'unchanged' | 'error'>('idle');
+  let usernameCheckReason = $state('');
+  let usernameCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let usernameCheckGen = 0;
+  let savingUsername = $state(false);
   let profileName = $state('');
   let profileBio = $state('');
   let profileEmail = $state('');
@@ -39,9 +46,30 @@
   let pwCodeBusy = $state(false);
   let pwCodeSentTo = $state('');
   let savingPassword = $state(false);
+  // Reset kata sandi inline di halaman profil
+  let resetMode = $state<'closed' | 'request' | 'confirm'>('closed');
+  let resetEmail = $state('');
+  let resetCode = $state('');
+  let resetNewPassword = $state('');
+  let resetConfirmPassword = $state('');
+  let resetInfo = $state('');
+  let resetError = $state('');
+  let resetBusy = $state(false);
+  let resetGen = 0;
   let avatarSrc = $derived(session.user?.avatar_url ? apiAssetUrl(session.user.avatar_url) : '');
   let emailConfigured = $derived(session.server.email_configured === true);
   let requiresPwOtp = $derived(Boolean(session.user?.email_verified && emailConfigured));
+  let usernameChanged = $derived(
+    Boolean(session.user && profileUsername.trim() !== session.user.username),
+  );
+  let canSaveUsername = $derived(
+    Boolean(
+      usernameChanged &&
+        (usernameCheckState === 'available' || usernameCheckState === 'unchanged') &&
+        profileUsernamePassword.length > 0 &&
+        !savingUsername,
+    ),
+  );
   let needsEmailReauth = $derived(
     Boolean(
       session.user?.email_verified &&
@@ -51,12 +79,175 @@
 
   $effect(() => {
     if (!profileInit && session.user) {
+      profileUsername = session.user.username ?? '';
       profileName = session.user.display ?? '';
       profileBio = session.user.bio ?? '';
       profileEmail = session.user.email ?? '';
+      resetEmail = session.user.email ?? '';
       profileInit = true;
     }
   });
+
+  $effect(() => {
+    return () => {
+      if (usernameCheckTimer) {
+        clearTimeout(usernameCheckTimer);
+        usernameCheckTimer = null;
+      }
+    };
+  });
+
+  function onUsernameInput() {
+    const val = profileUsername.trim();
+    if (usernameCheckTimer) {
+      clearTimeout(usernameCheckTimer);
+      usernameCheckTimer = null;
+    }
+    usernameCheckGen += 1;
+    const gen = usernameCheckGen;
+    usernameCheckReason = '';
+    if (!val) {
+      usernameCheckState = 'invalid';
+      usernameCheckReason = 'Username wajib diisi.';
+      return;
+    }
+    if (session.user && val === session.user.username) {
+      usernameCheckState = 'unchanged';
+      return;
+    }
+    usernameCheckState = 'checking';
+    usernameCheckTimer = setTimeout(async () => {
+      try {
+        const res = await api.checkUsernameAvailability(val);
+        if (gen !== usernameCheckGen) return;
+        if (!res.valid) {
+          usernameCheckState = 'invalid';
+          usernameCheckReason = res.reason || 'Format username tidak valid.';
+        } else if (res.unchanged) {
+          usernameCheckState = 'unchanged';
+        } else if (res.available) {
+          usernameCheckState = 'available';
+        } else {
+          usernameCheckState = 'taken';
+          usernameCheckReason = res.reason || 'Username sudah dipakai.';
+        }
+      } catch (err) {
+        if (gen !== usernameCheckGen) return;
+        usernameCheckState = 'error';
+        usernameCheckReason =
+          err instanceof ApiError ? err.detail || err.message : 'Gagal memeriksa ketersediaan username.';
+      }
+    }, 350);
+  }
+
+  async function saveUsername(event: SubmitEvent) {
+    event.preventDefault();
+    if (!canSaveUsername) return;
+    if (usernameCheckTimer) {
+      clearTimeout(usernameCheckTimer);
+      usernameCheckTimer = null;
+    }
+    savingUsername = true;
+    try {
+      const res = await api.changeUsername({
+        username: profileUsername.trim(),
+        current_password: profileUsernamePassword,
+      });
+      updateSessionUser(res.user);
+      profileUsername = res.user.username;
+      profileUsernamePassword = '';
+      usernameCheckState = 'unchanged';
+      usernameCheckReason = '';
+      showToast(`Username berhasil diubah menjadi ${res.user.username}.`, 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengubah username.', 'error');
+    } finally {
+      savingUsername = false;
+    }
+  }
+
+  function openInlineReset() {
+    resetGen += 1;
+    resetMode = 'request';
+    resetEmail = session.user?.email ?? '';
+    resetCode = '';
+    resetNewPassword = '';
+    resetConfirmPassword = '';
+    resetInfo = '';
+    resetError = '';
+  }
+
+  function closeInlineReset() {
+    resetGen += 1;
+    resetBusy = false;
+    resetMode = 'closed';
+    resetCode = '';
+    resetNewPassword = '';
+    resetConfirmPassword = '';
+    resetInfo = '';
+    resetError = '';
+  }
+
+  async function submitInlineResetRequest(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetBusy) return;
+    const target = resetEmail.trim();
+    if (!target || !target.includes('@')) {
+      resetError = 'Masukkan alamat email yang valid.';
+      return;
+    }
+    const gen = ++resetGen;
+    resetBusy = true;
+    resetError = '';
+    resetInfo = '';
+    try {
+      const res = await api.requestPasswordReset(target);
+      if (gen !== resetGen) return;
+      resetInfo = res.message || 'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.';
+      resetMode = 'confirm';
+    } catch (err) {
+      if (gen !== resetGen) return;
+      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode reset.';
+    } finally {
+      if (gen === resetGen) resetBusy = false;
+    }
+  }
+
+  async function submitInlineResetConfirm(event: SubmitEvent) {
+    event.preventDefault();
+    if (resetBusy) return;
+    if (resetCode.trim().length !== 6) {
+      resetError = 'Masukkan kode reset 6 digit.';
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      resetError = 'Kata sandi baru minimal 8 karakter.';
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      resetError = 'Konfirmasi kata sandi tidak cocok.';
+      return;
+    }
+    const gen = ++resetGen;
+    resetBusy = true;
+    resetError = '';
+    try {
+      await api.confirmPasswordReset({
+        email: resetEmail.trim(),
+        code: resetCode.trim(),
+        new_password: resetNewPassword,
+      });
+      if (gen !== resetGen) return;
+      await signOut();
+      showToast('Kata sandi berhasil direset. Silakan masuk kembali dengan kata sandi baru.', 'success');
+      navigate('/masuk', { replace: true });
+    } catch (err) {
+      if (gen !== resetGen) return;
+      resetError = err instanceof ApiError ? err.detail || err.message : 'Kode reset tidak valid atau kedaluwarsa.';
+    } finally {
+      if (gen === resetGen) resetBusy = false;
+    }
+  }
 
   async function saveProfile(event: SubmitEvent) {
     event.preventDefault();
@@ -262,7 +453,10 @@
       <h1 class="t-display-lg">Halo, {session.user?.display || session.user?.username} <TierBadge tier={session.user?.tier} /></h1>
       <p class="t-body-lg muted">
         Key dan pemakaian hari ini untuk akun
-        <span class="cell-key">{session.user?.username}</span>.
+        <span class="cell-key">{session.user?.username}</span>
+        {#if session.user?.id}
+          · <span class="cell-key" title="User ID permanen">ID {session.user.id}</span>
+        {/if}.
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -312,6 +506,64 @@
           {/if}
         </div>
       </div>
+      <form class="auth__form" onsubmit={saveUsername} novalidate style="margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--border);">
+        <div class="field">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <label class="field__label" for="profile-username">Username</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              {#if session.user?.id}
+                <span class="t-label-sm muted" style="font-family:var(--font-mono, monospace);">ID: {session.user.id}</span>
+              {/if}
+              {#if usernameCheckState === 'checking'}
+                <Badge label="Mengecek..." tone="neutral" />
+              {:else if usernameCheckState === 'available'}
+                <Badge label="Tersedia" tone="success" />
+              {:else if usernameCheckState === 'taken'}
+                <Badge label="Sudah dipakai" tone="error" />
+              {:else if usernameCheckState === 'invalid'}
+                <Badge label="Tidak valid" tone="error" />
+              {:else if usernameCheckState === 'unchanged' && usernameChanged}
+                <Badge label="Siap diubah" tone="success" />
+              {/if}
+            </div>
+          </div>
+          <div class="input-wrap">
+            <input
+              class="input"
+              id="profile-username"
+              type="text"
+              maxlength="32"
+              bind:value={profileUsername}
+              oninput={onUsernameInput}
+              autocomplete="username"
+            />
+          </div>
+          {#if usernameCheckReason}
+            <p class="t-label-sm" style="margin:4px 0 0;color:var(--error);">{usernameCheckReason}</p>
+          {:else}
+            <p class="t-label-sm muted" style="margin:4px 0 0;">User ID acak di atas bersifat permanen sehingga username dapat diubah kapan saja.</p>
+          {/if}
+        </div>
+        {#if usernameChanged}
+          <div class="field">
+            <label class="field__label" for="profile-username-pw">Kata sandi saat ini</label>
+            <div class="input-wrap">
+              <input
+                class="input"
+                id="profile-username-pw"
+                type="password"
+                bind:value={profileUsernamePassword}
+                autocomplete="current-password"
+                placeholder="Konfirmasi kata sandi untuk mengganti username"
+                required
+              />
+            </div>
+          </div>
+          <button type="submit" class="btn btn--secondary btn--sm" disabled={!canSaveUsername}>
+            <span>{savingUsername ? 'Menyimpan...' : 'Simpan username'}</span>
+          </button>
+        {/if}
+      </form>
       <form class="auth__form" onsubmit={saveProfile} novalidate>
         <div class="field">
           <label class="field__label" for="profile-display">Nama tampilan</label>
@@ -396,9 +648,19 @@
           </div>
         {/if}
         <div class="field">
-          <label class="field__label" for="profile-bio">Bio</label>
-          <div class="input-wrap">
-            <input class="input" id="profile-bio" type="text" bind:value={profileBio} maxlength="240" />
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label class="field__label" for="profile-bio">Bio</label>
+            <span class="t-label-sm muted">{profileBio.length} / 300</span>
+          </div>
+          <div class="input-wrap" style="align-items:flex-start;padding-top:10px;padding-bottom:10px;">
+            <textarea
+              class="input"
+              id="profile-bio"
+              rows="4"
+              bind:value={profileBio}
+              maxlength="300"
+              style="resize:vertical;min-height:84px;line-height:1.45;"
+            ></textarea>
           </div>
         </div>
         <button type="submit" class="btn btn--primary btn--sm" disabled={savingProfile}>
@@ -410,63 +672,134 @@
     <section class="card" aria-labelledby="password-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="password-title">Ganti kata sandi</h2>
-          <p class="t-body-md muted">Wajib memasukkan kata sandi saat ini.</p>
+          <h2 class="t-title-lg" id="password-title">
+            {resetMode === 'closed' ? 'Ganti kata sandi' : 'Reset kata sandi'}
+          </h2>
+          <p class="t-body-md muted">
+            {#if resetMode === 'request'}
+              Masukkan email terverifikasi untuk menerima kode reset 6 digit.
+            {:else if resetMode === 'confirm'}
+              Masukkan kode 6 digit dari email dan buat kata sandi baru.
+            {:else}
+              Wajib memasukkan kata sandi saat ini.
+            {/if}
+          </p>
         </div>
       </div>
-      <form class="auth__form" onsubmit={changePassword} novalidate>
-        <div class="field">
-          <label class="field__label" for="pw-current">Kata sandi saat ini</label>
-          <div class="input-wrap">
-            <input class="input" id="pw-current" type="password" bind:value={currentPassword} autocomplete="current-password" required />
-          </div>
-        </div>
-        <div class="field">
-          <label class="field__label" for="pw-new">Kata sandi baru</label>
-          <div class="input-wrap">
-            <input class="input" id="pw-new" type="password" bind:value={newPassword} autocomplete="new-password" required />
-          </div>
-        </div>
-        <div class="field">
-          <label class="field__label" for="pw-confirm">Ulangi kata sandi baru</label>
-          <div class="input-wrap">
-            <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
-          </div>
-        </div>
-        {#if requiresPwOtp}
+      {#if resetMode === 'request'}
+        <form class="auth__form" onsubmit={submitInlineResetRequest} novalidate>
+          {#if resetError}<Alert kind="error" text={resetError} />{/if}
           <div class="field">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <label class="field__label" for="pw-otp">Kode konfirmasi email</label>
-              <button
-                type="button"
-                class="btn btn--secondary btn--sm"
-                disabled={pwCodeBusy}
-                onclick={sendPasswordChangeCode}
-              >
-                {pwCodeBusy ? 'Mengirim...' : 'Kirim kode ke email'}
-              </button>
-            </div>
+            <label class="field__label" for="prof-reset-email">Email terverifikasi</label>
             <div class="input-wrap">
-              <input
-                class="input"
-                id="pw-otp"
-                type="text"
-                inputmode="numeric"
-                maxlength="6"
-                placeholder="6 digit kode OTP"
-                bind:value={pwOtpCode}
-                required
-              />
+              <input class="input" id="prof-reset-email" type="email" bind:value={resetEmail} maxlength="160" required />
             </div>
-            {#if pwCodeSentTo}
-              <p class="t-label-sm muted" style="margin:4px 0 0;">Kode terkirim ke {pwCodeSentTo} (berlaku 10 menit).</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="submit" class="btn btn--primary btn--sm" disabled={resetBusy}>
+              <span>{resetBusy ? 'Mengirim...' : 'Kirim kode reset'}</span>
+            </button>
+            <button type="button" class="btn btn--ghost btn--sm" onclick={closeInlineReset}>
+              Batal
+            </button>
+          </div>
+        </form>
+      {:else if resetMode === 'confirm'}
+        <form class="auth__form" onsubmit={submitInlineResetConfirm} novalidate>
+          {#if resetInfo}<Alert kind="success" text={resetInfo} />{/if}
+          {#if resetError}<Alert kind="error" text={resetError} />{/if}
+          <div class="field">
+            <label class="field__label" for="prof-reset-code">Kode reset 6 digit</label>
+            <div class="input-wrap">
+              <input class="input" id="prof-reset-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" bind:value={resetCode} required />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="prof-reset-new">Kata sandi baru</label>
+            <div class="input-wrap">
+              <input class="input" id="prof-reset-new" type="password" autocomplete="new-password" bind:value={resetNewPassword} required />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="prof-reset-cfm">Ulangi kata sandi baru</label>
+            <div class="input-wrap">
+              <input class="input" id="prof-reset-cfm" type="password" autocomplete="new-password" bind:value={resetConfirmPassword} required />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="submit" class="btn btn--primary btn--sm" disabled={resetBusy}>
+              <span>{resetBusy ? 'Memproses...' : 'Reset kata sandi'}</span>
+            </button>
+            <button type="button" class="btn btn--secondary btn--sm" disabled={resetBusy} onclick={openInlineReset}>
+              Kirim ulang
+            </button>
+            <button type="button" class="btn btn--ghost btn--sm" onclick={closeInlineReset}>
+              Batal
+            </button>
+          </div>
+        </form>
+      {:else}
+        <form class="auth__form" onsubmit={changePassword} novalidate>
+          <div class="field">
+            <label class="field__label" for="pw-current">Kata sandi saat ini</label>
+            <div class="input-wrap">
+              <input class="input" id="pw-current" type="password" bind:value={currentPassword} autocomplete="current-password" required />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="pw-new">Kata sandi baru</label>
+            <div class="input-wrap">
+              <input class="input" id="pw-new" type="password" bind:value={newPassword} autocomplete="new-password" required />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="pw-confirm">Ulangi kata sandi baru</label>
+            <div class="input-wrap">
+              <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
+            </div>
+          </div>
+          {#if requiresPwOtp}
+            <div class="field">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <label class="field__label" for="pw-otp">Kode konfirmasi email</label>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--sm"
+                  disabled={pwCodeBusy}
+                  onclick={sendPasswordChangeCode}
+                >
+                  {pwCodeBusy ? 'Mengirim...' : 'Kirim kode ke email'}
+                </button>
+              </div>
+              <div class="input-wrap">
+                <input
+                  class="input"
+                  id="pw-otp"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="6"
+                  placeholder="6 digit kode OTP"
+                  bind:value={pwOtpCode}
+                  required
+                />
+              </div>
+              {#if pwCodeSentTo}
+                <p class="t-label-sm muted" style="margin:4px 0 0;">Kode terkirim ke {pwCodeSentTo} (berlaku 10 menit).</p>
+              {/if}
+            </div>
+          {/if}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <button type="submit" class="btn btn--primary btn--sm" disabled={savingPassword}>
+              <span>{savingPassword ? 'Memproses...' : 'Ganti kata sandi'}</span>
+            </button>
+            {#if emailConfigured}
+              <button type="button" class="btn btn--ghost btn--sm" onclick={openInlineReset}>
+                Lupa kata sandi?
+              </button>
             {/if}
           </div>
-        {/if}
-        <button type="submit" class="btn btn--primary btn--sm" disabled={savingPassword}>
-          <span>{savingPassword ? 'Memproses...' : 'Ganti kata sandi'}</span>
-        </button>
-      </form>
+        </form>
+      {/if}
     </section>
   </div>
 

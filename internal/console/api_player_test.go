@@ -238,6 +238,7 @@ func TestAPIPlayerHybridAndPersonalCollections(t *testing.T) {
 	if resp.StatusCode != http.StatusOK ||
 		!strings.Contains(body, `"id":"tr-a-pub-stream"`) ||
 		!strings.Contains(body, `"id":"tr-a-pub-download"`) ||
+		!strings.Contains(body, `"owner_user_id":`+strconv.FormatInt(alice.ID, 10)) ||
 		!strings.Contains(body, `"owner_username":"alice"`) ||
 		!strings.Contains(body, `"owner_display":"Alice"`) {
 		t.Fatalf("kredit vault publik bob = %d %s", resp.StatusCode, body)

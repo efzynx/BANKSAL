@@ -3,6 +3,7 @@ package subsonic
 import (
 	"crypto/md5"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -66,8 +67,7 @@ func (s *Server) authenticate(params paramBag) (*store.User, int, string) {
 	if err != nil {
 		return nil, ErrGeneric, "Server encryption key is not configured"
 	}
-	aad := []byte(fmt.Sprintf("user:%d:subsonic_secret", subTok.UserID))
-	secretBytes, err := secretbox.Open(encKey, subTok.SecretEnc, aad)
+	secretBytes, err := openAndResealSubsonicSecret(s.db, encKey, subTok.UserID, subTok.SecretEnc)
 	if err != nil {
 		return nil, ErrWrongCredentials, "Wrong username or password"
 	}
@@ -114,6 +114,47 @@ func (s *Server) encryptionKey() ([]byte, error) {
 		return nil, errors.New("subsonic: encryption key kosong")
 	}
 	return secretbox.ParseKey(s.cfg.EncryptionKey)
+}
+
+func subsonicSecretAAD(userID int64) []byte {
+	return []byte(fmt.Sprintf("user:%d:subsonic_secret", userID))
+}
+
+// openAndResealSubsonicSecret membuka App Password OpenSubsonic dengan AAD ID aktif;
+// bila gagal dan akun berasal dari migrasi v10, mencoba AAD ID lama lalu me-reseal.
+func openAndResealSubsonicSecret(db *sql.DB, encKey []byte, userID int64, ct []byte) ([]byte, error) {
+	if plain, err := secretbox.Open(encKey, ct, subsonicSecretAAD(userID)); err == nil {
+		return plain, nil
+	} else if db == nil {
+		return nil, err
+	} else {
+		oldID, ok, lerr := store.LegacyUserID(db, userID)
+		if lerr != nil || !ok {
+			return nil, err
+		}
+		plain, oerr := secretbox.Open(encKey, ct, subsonicSecretAAD(oldID))
+		if oerr != nil {
+			return nil, err
+		}
+		if resealed, serr := secretbox.Seal(encKey, plain, subsonicSecretAAD(userID)); serr == nil {
+			_ = store.UpdateSubsonicTokenSecret(db, userID, resealed)
+		}
+		return plain, nil
+	}
+}
+
+func resealLegacySubsonicSecrets(db *sql.DB, encKey []byte) {
+	remaps, err := store.ListUserIDRemaps(db)
+	if err != nil || len(remaps) == 0 {
+		return
+	}
+	for _, rm := range remaps {
+		tok, err := store.GetSubsonicTokenByUser(db, rm.NewID)
+		if err != nil {
+			continue
+		}
+		_, _ = openAndResealSubsonicSecret(db, encKey, tok.UserID, tok.SecretEnc)
+	}
 }
 
 // ---- Endpoint Sistem & Auth -----------------------------------------------

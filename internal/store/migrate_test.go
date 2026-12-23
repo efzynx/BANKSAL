@@ -39,7 +39,7 @@ func TestMigrateV1ToV2UsageDay(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// Terapkan hanya migrasi versi 1, seperti DB yang dibuat sebelum audit.
-	if err := apply(db, 1, migrations[0]); err != nil {
+	if err := apply(db, 1, migrations[0].ddl); err != nil {
 		t.Fatalf("apply v1: %v", err)
 	}
 	if got := userVersion(t, db); got != 1 {
@@ -132,10 +132,10 @@ func TestMigrateV2ToV3IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// Terapkan v1 + v2 seperti instance yang berjalan sebelum rename.
-	if err := apply(db, 1, migrations[0]); err != nil {
+	if err := apply(db, 1, migrations[0].ddl); err != nil {
 		t.Fatalf("apply v1: %v", err)
 	}
-	if err := apply(db, 2, migrations[1]); err != nil {
+	if err := apply(db, 2, migrations[1].ddl); err != nil {
 		t.Fatalf("apply v2: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO keys (hash, hint, note, created_at, expires_at)
@@ -217,7 +217,7 @@ func TestMigrateV3ToV4IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 3; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -345,7 +345,7 @@ func TestMigrateV4ToV5IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 4; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -383,8 +383,12 @@ func TestMigrateV4ToV5IsAdditive(t *testing.T) {
 		t.Fatalf("event lama = %+v, mau satu baris tanpa user_id", events)
 	}
 
-	// Event baru dengan pelaku tercatat.
-	uid := int64(1)
+	// Event baru dengan pelaku tercatat (memakai ID acak owner setelah migrasi v10).
+	owner, err := UserByName(db, "owner")
+	if err != nil {
+		t.Fatalf("UserByName owner: %v", err)
+	}
+	uid := owner.ID
 	LogEventUser(db, "revoke", &uid, nil, nil, "mandiri")
 	events, err = RecentEvents(db, 10)
 	if err != nil {
@@ -403,7 +407,7 @@ func TestMigrateV5ToV6CoversAndISRC(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 5; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -495,5 +499,150 @@ func TestMigrateV5ToV6CoversAndISRC(t *testing.T) {
 	}
 	if _, err := GetCover(db, coverHash); err != ErrCoverNotFound {
 		t.Fatalf("GetCover setelah prune = %v, mau ErrCoverNotFound", err)
+	}
+}
+
+// TestMigrateV9ToV10RandomUserIDs membuktikan users.id berurutan (1, 2) diubah
+// ke ID acak unik 9 digit beserta seluruh 10 tabel FK terkait tanpa merusak integritas.
+func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "v9.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for i := 0; i < 9; i++ {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+	}
+	if got := userVersion(t, db); got != 9 {
+		t.Fatalf("user_version awal = %d, mau 9", got)
+	}
+
+	// Seed 2 akun berurutan + 1 baris di tiap tabel FK yang merujuk users(id).
+	for _, seed := range []struct {
+		id   int64
+		name string
+	}{
+		{1, "owner_legacy"},
+		{2, "member_legacy"},
+	} {
+		if _, err := db.Exec(`INSERT INTO users (id, username, display_name, password_hash, role, created_at)
+			VALUES (?, ?, ?, 'phc-placeholder', 'member', 100)`, seed.id, seed.name, seed.name); err != nil {
+			t.Fatalf("seed user %d: %v", seed.id, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO keys (id, hash, hint, note, created_at, expires_at, user_id)
+		VALUES (10, 'kh1', 'h1', 'k1', 100, 9999999999, 1)`); err != nil {
+		t.Fatalf("seed keys: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO events (at, kind, user_id, detail) VALUES (100, 'create', 1, 'e1')`); err != nil {
+		t.Fatalf("seed events: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_storages (id, user_id, label, endpoint, bucket, access_key_enc, secret_key_enc, created_at, updated_at)
+		VALUES ('st1', 2, 'r2', 'https://r2.example', 'bkt', X'01', X'02', 100, 100)`); err != nil {
+		t.Fatalf("seed user_storages: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO tracks (id, path, title, artist, codec, size_bytes, scope, owner_user_id, added_at, updated_at)
+		VALUES ('trk1', 'p/1.flac', 'T', 'A', 'flac', 123, 'personal', 2, 100, 100)`); err != nil {
+		t.Fatalf("seed tracks: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO playlists (id, user_id, name, created_at, updated_at)
+		VALUES ('pl1', 2, 'PL', 100, 100)`); err != nil {
+		t.Fatalf("seed playlists: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO favorites (user_id, track_id, created_at) VALUES (2, 'trk1', 100)`); err != nil {
+		t.Fatalf("seed favorites: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO play_history (user_id, track_id, played_at) VALUES (2, 'trk1', 100)`); err != nil {
+		t.Fatalf("seed play_history: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO subsonic_tokens (user_id, username, secret_enc, created_at)
+		VALUES (2, 'member_legacy', X'01', 100)`); err != nil {
+		t.Fatalf("seed subsonic_tokens: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO api_tokens (id, user_id, name, token_hash, created_at)
+		VALUES ('tok1', 1, 'laptop', 'th1', 100)`); err != nil {
+		t.Fatalf("seed api_tokens: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO email_verifications (user_id, purpose, target_email, code_hash, created_at, expires_at)
+		VALUES (2, 'verify_email', 'm@example.test', 'ch1', 100, 999999)`); err != nil {
+		t.Fatalf("seed email_verifications: %v", err)
+	}
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate v9→v10: %v", err)
+	}
+	if got := userVersion(t, db); got != 10 {
+		t.Fatalf("user_version = %d, mau 10", got)
+	}
+
+	u1, err := UserByName(db, "owner_legacy")
+	if err != nil {
+		t.Fatalf("UserByName owner_legacy: %v", err)
+	}
+	u2, err := UserByName(db, "member_legacy")
+	if err != nil {
+		t.Fatalf("UserByName member_legacy: %v", err)
+	}
+	for _, id := range []int64{u1.ID, u2.ID} {
+		if id < minRandomUserID || id > maxRandomUserID {
+			t.Fatalf("user ID hasil migrasi = %d di luar rentang [%d, %d]", id, minRandomUserID, maxRandomUserID)
+		}
+	}
+	if u1.ID == u2.ID {
+		t.Fatalf("user ID hasil migrasi bentrok: %d", u1.ID)
+	}
+
+	checks := []struct {
+		q    string
+		want int64
+	}{
+		{`SELECT user_id FROM keys WHERE id = 10`, u1.ID},
+		{`SELECT user_id FROM events WHERE detail = 'e1'`, u1.ID},
+		{`SELECT user_id FROM api_tokens WHERE id = 'tok1'`, u1.ID},
+		{`SELECT user_id FROM user_storages WHERE id = 'st1'`, u2.ID},
+		{`SELECT owner_user_id FROM tracks WHERE id = 'trk1'`, u2.ID},
+		{`SELECT user_id FROM playlists WHERE id = 'pl1'`, u2.ID},
+		{`SELECT user_id FROM favorites WHERE track_id = 'trk1'`, u2.ID},
+		{`SELECT user_id FROM play_history WHERE track_id = 'trk1'`, u2.ID},
+		{`SELECT user_id FROM subsonic_tokens WHERE username = 'member_legacy'`, u2.ID},
+		{`SELECT user_id FROM email_verifications WHERE target_email = 'm@example.test'`, u2.ID},
+	}
+	for _, c := range checks {
+		var got int64
+		if err := db.QueryRow(c.q).Scan(&got); err != nil {
+			t.Fatalf("cek %s: %v", c.q, err)
+		}
+		if got != c.want {
+			t.Fatalf("cek %s = %d, mau %d", c.q, got, c.want)
+		}
+	}
+	rows, err := db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatalf("foreign_key_check: %v", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("ditemukan pelanggaran FK setelah migrasi v10")
+	}
+
+	// Pastikan pemetaan old_id -> new_id disimpan untuk re-seal secret AAD.
+	old1, ok1, err := LegacyUserID(db, u1.ID)
+	if err != nil || !ok1 || old1 != 1 {
+		t.Fatalf("LegacyUserID(u1) = (%d, %v, %v), mau (1, true, nil)", old1, ok1, err)
+	}
+	old2, ok2, err := LegacyUserID(db, u2.ID)
+	if err != nil || !ok2 || old2 != 2 {
+		t.Fatalf("LegacyUserID(u2) = (%d, %v, %v), mau (2, true, nil)", old2, ok2, err)
+	}
+}
+
+// TestSchemaVersionMatchesMigrations menjaga konsistensi konstanta SchemaVersion
+// dengan slice migrations agar langkah berikutnya tidak terlewati atau panik.
+func TestSchemaVersionMatchesMigrations(t *testing.T) {
+	if SchemaVersion != len(migrations) {
+		t.Fatalf("SchemaVersion = %d, len(migrations) = %d", SchemaVersion, len(migrations))
 	}
 }

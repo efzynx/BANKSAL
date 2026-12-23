@@ -220,41 +220,48 @@ func BuildMIME(from, fromName, to, subject, textBody, htmlBody string) ([]byte, 
 }
 
 // BuildOTPEmail menghasilkan subjek, isi teks polos, dan HTML bertema BANKSAL untuk kode OTP 6 digit.
+// Format disusun agar mudah dipindai parser OTP otomatis (seperti kartu "Copy code" di Gmail):
+// subjek langsung diawali kode tanpa tanda kurung, satu node teks kode utuh tanpa spasi,
+// dan kalimat standar verifikasi yang jelas.
 func BuildOTPEmail(purpose, recipientName, code string, ttlMinutes int) (subject, textBody, htmlBody string) {
 	if ttlMinutes <= 0 {
 		ttlMinutes = 10
 	}
 	name := strings.TrimSpace(recipientName)
 	if name == "" {
-		name = "Pengguna BANKSAL"
+		name = "there"
 	}
 
-	var heading, intro, warning string
+	var heading, intro, warning, preheader string
 	switch purpose {
 	case "verify_email":
-		subject = fmt.Sprintf("[%s] Kode Verifikasi Email BANKSAL", code)
-		heading = "Verifikasi alamat email Anda"
-		intro = "Masukkan kode berikut untuk menautkan dan memverifikasi alamat email pada akun BANKSAL Anda:"
-		warning = "Jika Anda tidak menambahkan email ini, abaikan pesan ini."
+		subject = fmt.Sprintf("%s is your BANKSAL verification code", code)
+		heading = "Verify your email address"
+		intro = "Enter the verification code below to link and verify this email address on your BANKSAL account:"
+		warning = "If you didn't request this email, you can safely ignore it."
+		preheader = fmt.Sprintf("Your BANKSAL verification code is %s. Expires in %d minutes.", code, ttlMinutes)
 	case "reset_password":
-		subject = fmt.Sprintf("[%s] Kode Reset Kata Sandi BANKSAL", code)
-		heading = "Reset kata sandi akun Anda"
-		intro = "Kami menerima permintaan reset kata sandi untuk akun BANKSAL Anda. Gunakan kode berikut:"
-		warning = "Jika Anda tidak meminta reset kata sandi, segera abaikan pesan ini. Kata sandi Anda tetap aman."
+		subject = fmt.Sprintf("%s is your BANKSAL password reset code", code)
+		heading = "Reset your password"
+		intro = "We received a request to reset the password for your BANKSAL account. Use the verification code below:"
+		warning = "If you didn't request a password reset, you can safely ignore this email. Your password will remain unchanged."
+		preheader = fmt.Sprintf("Your BANKSAL password reset code is %s. Expires in %d minutes.", code, ttlMinutes)
 	case "change_password":
-		subject = fmt.Sprintf("[%s] Kode Konfirmasi Ganti Kata Sandi BANKSAL", code)
-		heading = "Konfirmasi perubahan kata sandi"
-		intro = "Gunakan kode verifikasi berikut untuk menyelesaikan perubahan kata sandi akun BANKSAL Anda:"
-		warning = "Jika Anda tidak mencoba mengganti kata sandi, segera ubah kata sandi Anda dan hubungi admin."
+		subject = fmt.Sprintf("%s is your BANKSAL confirmation code", code)
+		heading = "Confirm your password change"
+		intro = "Use the verification code below to confirm the password change on your BANKSAL account:"
+		warning = "If you didn't try to change your password, please update it right away and contact your administrator."
+		preheader = fmt.Sprintf("Your BANKSAL confirmation code is %s. Expires in %d minutes.", code, ttlMinutes)
 	default:
-		subject = fmt.Sprintf("[%s] Kode Verifikasi BANKSAL", code)
-		heading = "Kode verifikasi BANKSAL"
-		intro = "Gunakan kode berikut untuk melanjutkan proses verifikasi akun Anda:"
-		warning = "Jika Anda tidak meminta kode ini, abaikan pesan ini."
+		subject = fmt.Sprintf("%s is your BANKSAL verification code", code)
+		heading = "Your BANKSAL verification code"
+		intro = "Use the verification code below to continue:"
+		warning = "If you didn't request this code, you can safely ignore this email."
+		preheader = fmt.Sprintf("Your BANKSAL verification code is %s. Expires in %d minutes.", code, ttlMinutes)
 	}
 
 	textBody = fmt.Sprintf(
-		"Halo %s,\n\n%s\n\n    %s\n\nKode berlaku selama %d menit dan hanya bisa dipakai satu kali.\nJangan bagikan kode ini kepada siapa pun.\n\n%s\n\n— BANKSAL",
+		"Hi %s,\n\n%s\n\nYour verification code is: %s\n\nThis one-time code expires in %d minutes. Do not share it with anyone.\n\n%s\n\n— BANKSAL",
 		name, intro, code, ttlMinutes, warning,
 	)
 
@@ -263,23 +270,28 @@ func BuildOTPEmail(purpose, recipientName, code string, ttlMinutes int) (subject
 	safeIntro := html.EscapeString(intro)
 	safeCode := html.EscapeString(code)
 	safeWarn := html.EscapeString(warning)
+	safePreheader := html.EscapeString(preheader)
 
 	htmlBody = fmt.Sprintf(`<!doctype html>
-<html lang="id">
+<html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:24px;background:#0e0e11;color:#f3efe9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">%s</div>
   <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" style="max-width:480px;margin:0 auto;background:#16161b;border:1px solid #2b2926;border-radius:18px;overflow:hidden;">
     <tr>
       <td style="padding:28px 28px 16px;">
-        <div style="font-size:13px;font-weight:700;letter-spacing:0.14em;color:#e0ad63;text-transform:uppercase;">BANKSAL</div>
+        <div style="font-size:12px;font-weight:700;letter-spacing:0.14em;color:#e0ad63;text-transform:uppercase;">BANKSAL</div>
         <h1 style="margin:10px 0 8px;font-size:21px;font-weight:600;color:#f7f3ee;">%s</h1>
-        <p style="margin:0;font-size:14px;line-height:1.6;color:#b8b2a8;">Halo %s, %s</p>
+        <p style="margin:0;font-size:14px;line-height:1.6;color:#b8b2a8;">Hi %s, %s</p>
       </td>
     </tr>
     <tr>
       <td style="padding:8px 28px 20px;">
-        <div style="background:#0c0c0f;border:1px solid #443723;border-radius:14px;padding:18px;text-align:center;font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace;font-size:32px;font-weight:700;letter-spacing:0.28em;color:#f2be72;">%s</div>
-        <p style="margin:14px 0 0;font-size:12.5px;line-height:1.5;color:#999288;">Kode berlaku selama <strong>%d menit</strong> dan hanya dapat digunakan satu kali. Jangan bagikan kode ini kepada siapa pun.</p>
+        <div style="background:#0c0c0f;border:1px solid #443723;border-radius:14px;padding:18px;text-align:center;">
+          <div style="font-size:11px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#999288;margin-bottom:8px;">Verification code</div>
+          <code style="display:inline-block;font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace;font-size:32px;font-weight:700;letter-spacing:0.26em;color:#f2be72;user-select:all;-webkit-user-select:all;">%s</code>
+        </div>
+        <p style="margin:14px 0 0;font-size:12.5px;line-height:1.5;color:#999288;">This one-time verification code expires in <strong>%d minutes</strong>. Do not share this code with anyone.</p>
       </td>
     </tr>
     <tr>
@@ -287,7 +299,7 @@ func BuildOTPEmail(purpose, recipientName, code string, ttlMinutes int) (subject
     </tr>
   </table>
 </body>
-</html>`, safeHeading, safeName, safeIntro, safeCode, ttlMinutes, safeWarn)
+</html>`, safePreheader, safeHeading, safeName, safeIntro, safeCode, ttlMinutes, safeWarn)
 
 	return subject, textBody, htmlBody
 }

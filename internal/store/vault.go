@@ -467,6 +467,88 @@ func RevokeAllAPITokens(db *sql.DB, userID int64) (int64, error) {
 	return n, nil
 }
 
+// UserIDRemap menyimpan pemetaan ID lama sebelum migrasi v10 ke ID acak baru
+// agar blob AES-GCM yang terikat AAD ID lama bisa didekripsi dan di-reseal.
+type UserIDRemap struct {
+	NewID int64
+	OldID int64
+}
+
+// LegacyUserID mengembalikan ID lama (pra-v10) bila userID berasal dari migrasi v10.
+func LegacyUserID(db *sql.DB, newID int64) (int64, bool, error) {
+	if db == nil {
+		return 0, false, errors.New("store: LegacyUserID: db nil")
+	}
+	var oldID int64
+	err := db.QueryRow(`SELECT old_id FROM user_id_remap WHERE new_id = ?`, newID).Scan(&oldID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: baca legacy user id #%d: %w", newID, err)
+	}
+	return oldID, true, nil
+}
+
+// ListUserIDRemaps mengembalikan semua entri remap ID lama→baru yang belum dibersihkan.
+func ListUserIDRemaps(db *sql.DB) ([]UserIDRemap, error) {
+	if db == nil {
+		return nil, errors.New("store: ListUserIDRemaps: db nil")
+	}
+	rows, err := db.Query(`SELECT new_id, old_id FROM user_id_remap`)
+	if err != nil {
+		return nil, fmt.Errorf("store: daftar user_id_remap: %w", err)
+	}
+	defer rows.Close()
+	var out []UserIDRemap
+	for rows.Next() {
+		var r UserIDRemap
+		if err := rows.Scan(&r.NewID, &r.OldID); err != nil {
+			return nil, fmt.Errorf("store: scan user_id_remap: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteUserIDRemap menghapus catatan remap setelah seluruh secret user berhasil di-reseal.
+func DeleteUserIDRemap(db *sql.DB, newID int64) error {
+	if db == nil {
+		return errors.New("store: DeleteUserIDRemap: db nil")
+	}
+	_, err := db.Exec(`DELETE FROM user_id_remap WHERE new_id = ?`, newID)
+	return err
+}
+
+// UpdateSubsonicTokenSecret memperbarui ciphertext App Password OpenSubsonic
+// milik userID (dipakai saat re-seal AAD dari ID lama pra-v10 ke ID baru).
+func UpdateSubsonicTokenSecret(db *sql.DB, userID int64, secretEnc []byte) error {
+	if db == nil {
+		return errors.New("store: UpdateSubsonicTokenSecret: db nil")
+	}
+	if len(secretEnc) == 0 {
+		return fmt.Errorf("%w: secret_enc kosong", ErrInvalid)
+	}
+	_, err := db.Exec(`UPDATE subsonic_tokens SET secret_enc = ? WHERE user_id = ?`, secretEnc, userID)
+	return err
+}
+
+// UpdateUserStorageSecrets memperbarui ciphertext access_key & secret_key BYO R2
+// (dipakai saat re-seal AAD dari ID lama pra-v10 ke ID baru).
+func UpdateUserStorageSecrets(db *sql.DB, userID int64, storageID string, accessKeyEnc, secretKeyEnc []byte) error {
+	if db == nil {
+		return errors.New("store: UpdateUserStorageSecrets: db nil")
+	}
+	if len(accessKeyEnc) == 0 || len(secretKeyEnc) == 0 {
+		return fmt.Errorf("%w: kredensial BYO kosong", ErrInvalid)
+	}
+	_, err := db.Exec(
+		`UPDATE user_storages SET access_key_enc = ?, secret_key_enc = ? WHERE user_id = ? AND id = ?`,
+		accessKeyEnc, secretKeyEnc, userID, storageID,
+	)
+	return err
+}
+
 func newHexID(nBytes int) (string, error) {
 	b := make([]byte, nBytes)
 	if _, err := rand.Read(b); err != nil {

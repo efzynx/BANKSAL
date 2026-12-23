@@ -5,6 +5,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -33,10 +34,19 @@ var pragmas = []struct {
 	{"foreign_keys", "ON"},
 }
 
+// migrationStep adalah satu langkah migrasi forward-only dari versi v ke v+1.
+// Gunakan ddl untuk skema SQL murni atau fn untuk migrasi berbasis Go.
+type migrationStep struct {
+	ddl string
+	fn  func(*sql.DB) error
+}
+
 // migrations[i] membawa skema dari versi i ke versi i+1.
-var migrations = []string{
+// Saat menambah migrasi baru, tambahkan satu entri di akhir slice dan naikkan
+// SchemaVersion agar selalu sama dengan len(migrations).
+var migrations = []migrationStep{
 	// → versi 1 (docs/ARCHITECTURE.md §5).
-	`
+	{ddl: `
 CREATE TABLE keys (
   id            INTEGER PRIMARY KEY,
   hash          TEXT NOT NULL UNIQUE,
@@ -82,12 +92,14 @@ CREATE TABLE events (
 CREATE INDEX events_at    ON events(at DESC);
 CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
 `,
+	},
 	// → versi 2: indeks `usage(day)` untuk grafik 7 hari dan rekap per key.
 	// `usage` ber-PK (key_id, day) sehingga query yang hanya memfilter day
 	// tidak bisa memakai PK; indeks ini menutupnya (audit §5.8).
-	`
+	{ddl: `
 CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
 `,
+	},
 	// → versi 3: katalog pustaka sendiri (docs/ARCHITECTURE.md §5, §16).
 	//
 	// FTS5 memakai external content: indeks tidak menyimpan salinan teks, tapi
@@ -95,7 +107,7 @@ CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
 	// tetap ada sebagai kolom internal SQLite — itu yang dipakai FTS.
 	// Trigger menjaga indeks tetap sinkron untuk INSERT/UPDATE/DELETE; tanpa
 	// trigger, pencarian diam-diam basi setelah impor ulang.
-	`
+	{ddl: `
 CREATE TABLE tracks (
   id            TEXT PRIMARY KEY,
   path          TEXT NOT NULL UNIQUE,
@@ -144,6 +156,7 @@ CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
   VALUES (new.rowid, new.title, new.artist, COALESCE(new.album,''), COALESCE(new.album_artist,''));
 END;
 `,
+	},
 	// → versi 4: akun operator (docs/ARCHITECTURE.md §5, §6).
 	//
 	// Aditif: tabel baru + satu kolom nullable di `keys` untuk baris lama.
@@ -152,7 +165,7 @@ END;
 	// pendaftaran duplikat yang hanya beda kapitalisasi.
 	// `user_id` NULL berarti key lama tanpa pemilik: tetap berfungsi (deploy
 	// lama tidak mati) tapi tidak tampil di panel member.
-	`
+	{ddl: `
 CREATE TABLE users (
   id            INTEGER PRIMARY KEY,
   username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -167,16 +180,18 @@ CREATE TABLE users (
 ALTER TABLE keys ADD COLUMN user_id INTEGER REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS keys_user ON keys(user_id);
 `,
+	},
 	// v5: events mencatat akun yang menyebabkan perubahan, bila diketahui.
 	// Aditif: event lama tetap punya user_id NULL, dan pembaca lama tidak
 	// terpengaruh kolom baru di ujung.
-	`
+	{ddl: `
 ALTER TABLE events ADD COLUMN user_id INTEGER REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS events_user ON events(user_id, at DESC);
 `,
+	},
 	// v6: sampul album terdeduplikasi berdasarkan sha256 + ISRC per track.
 	// Aditif: baris lama tetap punya cover_hash/isrc NULL hingga diindeks ulang.
-	`
+	{ddl: `
 CREATE TABLE covers (
   hash       TEXT PRIMARY KEY,
   mime       TEXT NOT NULL,
@@ -188,10 +203,11 @@ ALTER TABLE tracks ADD COLUMN cover_hash TEXT REFERENCES covers(hash);
 ALTER TABLE tracks ADD COLUMN isrc       TEXT;
 CREATE INDEX IF NOT EXISTS tracks_cover ON tracks(cover_hash);
 `,
+	},
 	// v7: fondasi BANKSAL v2 — pustaka hybrid (Global + Vault Pribadi terisolasi),
 	// tier & kuota storage per user, BYO R2 terenkripsi, lirik tertanam/LRC,
 	// playlist, favorit, riwayat putar, token OpenSubsonic, dan token API native.
-	`
+	{ddl: `
 ALTER TABLE users ADD COLUMN tier                TEXT    NOT NULL DEFAULT 'free';
 ALTER TABLE users ADD COLUMN storage_quota_bytes INTEGER NOT NULL DEFAULT 1073741824;
 ALTER TABLE users ADD COLUMN storage_used_bytes  INTEGER NOT NULL DEFAULT 0;
@@ -350,8 +366,9 @@ CREATE TABLE api_tokens (
 );
 CREATE INDEX api_tokens_user ON api_tokens(user_id);
 `,
+	},
 	// → versi 8: tier premium (migrasi vvip), profil bio/email/avatar, visibilitas Vault.
-	`
+	{ddl: `
 UPDATE users SET tier = 'premium' WHERE tier = 'vvip';
 ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '';
@@ -361,8 +378,9 @@ ALTER TABLE users ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tracks ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
 CREATE INDEX tracks_visibility ON tracks(scope, visibility);
 `,
+	},
 	// → versi 9: verifikasi email (pending_email, email_verified_at) & OTP reset/ganti sandi.
-	`
+	{ddl: `
 ALTER TABLE users ADD COLUMN email_verified_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN pending_email TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX users_verified_email_unique
@@ -384,6 +402,10 @@ CREATE TABLE email_verifications (
 CREATE INDEX email_verifications_lookup
   ON email_verifications(user_id, purpose, consumed_at, created_at DESC);
 `,
+	},
+	// → versi 10: ID akun acak unik 9 digit + tabel user_id_remap untuk
+	// dekripsi/re-seal aman kredensial Subsonic & BYO R2 yang terikat AAD ID lama.
+	{fn: migrateV10RandomUserIDs},
 }
 
 // Open membuka database di path, membuat direktorinya bila perlu, memasang
@@ -442,9 +464,151 @@ func Migrate(db *sql.DB) error {
 	}
 
 	for v := version; v < len(migrations); v++ {
-		if err := apply(db, v+1, migrations[v]); err != nil {
+		step := migrations[v]
+		if step.fn != nil {
+			if err := step.fn(db); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := apply(db, v+1, step.ddl); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// migrateV10RandomUserIDs mengonversi users.id berurutan (< 100_000_000) menjadi
+// ID acak unik 9 digit (100_000_000..999_999_999) beserta seluruh FK terkait
+// pada satu koneksi SQLite dengan PRAGMA foreign_keys = OFF di luar transaksi.
+func migrateV10RandomUserIDs(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: ambil koneksi migrasi 10: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("store: matikan foreign_keys migrasi 10: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: mulai transaksi migrasi 10: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM users ORDER BY id ASC`)
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: baca users.id migrasi 10: %w", err)
+	}
+	used := make(map[int64]bool)
+	var oldIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			tx.Rollback()
+			return fmt.Errorf("store: scan users.id migrasi 10: %w", err)
+		}
+		used[id] = true
+		if id > 0 && id < minRandomUserID {
+			oldIDs = append(oldIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		tx.Rollback()
+		return fmt.Errorf("store: iterasi users.id migrasi 10: %w", err)
+	}
+	rows.Close()
+
+	type idPair struct{ oldID, newID int64 }
+	pairs := make([]idPair, 0, len(oldIDs))
+	for _, oldID := range oldIDs {
+		var nextID int64
+		for attempt := 0; attempt < 64; attempt++ {
+			cand, gerr := generateRandomUserID()
+			if gerr != nil {
+				tx.Rollback()
+				return fmt.Errorf("store: buat user id acak migrasi 10: %w", gerr)
+			}
+			if !used[cand] {
+				nextID = cand
+				used[cand] = true
+				break
+			}
+		}
+		if nextID == 0 {
+			tx.Rollback()
+			return errors.New("store: gagal memilih user id acak unik pada migrasi 10")
+		}
+		pairs = append(pairs, idPair{oldID: oldID, newID: nextID})
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS user_id_remap (
+  new_id INTEGER PRIMARY KEY,
+  old_id INTEGER NOT NULL UNIQUE
+)`); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: buat tabel user_id_remap migrasi 10: %w", err)
+	}
+
+	fkUpdates := []string{
+		`UPDATE users SET id = ? WHERE id = ?`,
+		`UPDATE keys SET user_id = ? WHERE user_id = ?`,
+		`UPDATE events SET user_id = ? WHERE user_id = ?`,
+		`UPDATE user_storages SET user_id = ? WHERE user_id = ?`,
+		`UPDATE tracks SET owner_user_id = ? WHERE owner_user_id = ?`,
+		`UPDATE playlists SET user_id = ? WHERE user_id = ?`,
+		`UPDATE favorites SET user_id = ? WHERE user_id = ?`,
+		`UPDATE play_history SET user_id = ? WHERE user_id = ?`,
+		`UPDATE subsonic_tokens SET user_id = ? WHERE user_id = ?`,
+		`UPDATE api_tokens SET user_id = ? WHERE user_id = ?`,
+		`UPDATE email_verifications SET user_id = ? WHERE user_id = ?`,
+	}
+	for _, pair := range pairs {
+		for _, q := range fkUpdates {
+			if _, err := tx.ExecContext(ctx, q, pair.newID, pair.oldID); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("store: remap user id %d→%d (%s): %w", pair.oldID, pair.newID, q, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR REPLACE INTO user_id_remap (new_id, old_id) VALUES (?, ?)`,
+			pair.newID, pair.oldID,
+		); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("store: catat remap user id %d→%d: %w", pair.oldID, pair.newID, err)
+		}
+	}
+
+	chkRows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: foreign_key_check migrasi 10: %w", err)
+	}
+	if chkRows.Next() {
+		var tbl, parent string
+		var rowid, fkid int64
+		_ = chkRows.Scan(&tbl, &rowid, &parent, &fkid)
+		chkRows.Close()
+		tx.Rollback()
+		return fmt.Errorf("store: integritas FK gagal pada migrasi 10 (table=%s rowid=%d parent=%s)", tbl, rowid, parent)
+	}
+	chkRows.Close()
+
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=10"); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("store: set user_version=10: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit migrasi 10: %w", err)
 	}
 	return nil
 }
