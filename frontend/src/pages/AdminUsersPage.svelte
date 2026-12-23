@@ -423,7 +423,10 @@
     subtitle="Username dipakai untuk masuk dan dapat diubah nanti oleh pemilik akun."
     icon="add"
     size="md"
-    onClose={() => (createOpen = false)}
+    lightDismiss={!creating}
+    onClose={() => {
+      if (!creating) createOpen = false;
+    }}
   >
     <form class="modal__body" onsubmit={handleCreate} novalidate>
       {#if createError}
@@ -506,7 +509,10 @@
     subtitle={quotaUser ? `${quotaUser.display} (@${quotaUser.username})` : ''}
     icon="tune"
     size="md"
-    onClose={() => (quotaUser = null)}
+    lightDismiss={!quotaSaving}
+    onClose={() => {
+      if (!quotaSaving) quotaUser = null;
+    }}
   >
     <form class="modal__body" onsubmit={handleQuotaSave} novalidate>
       {#if quotaError}
@@ -564,7 +570,10 @@
     icon="key"
     iconTone="error"
     size="sm"
-    onClose={() => (resetUser = null)}
+    lightDismiss={!resetBusy}
+    onClose={() => {
+      if (!resetBusy) resetUser = null;
+    }}
   >
     <form class="modal__body" onsubmit={handleResetSubmit} novalidate>
       {#if resetError}
@@ -610,7 +619,9 @@
     confirmLabel="Ya, nonaktifkan"
     busy={disableBusy}
     onConfirm={confirmDisable}
-    onCancel={() => (disableTarget = null)}
+    onCancel={() => {
+      if (!disableBusy) disableTarget = null;
+    }}
   />
 
   <ConfirmDialog
@@ -626,6 +637,8 @@
     confirmLabel="Ya, hapus permanen"
     busy={deleteBusy}
     onConfirm={confirmDelete}
-    onCancel={() => (deleteTarget = null)}
+    onCancel={() => {
+      if (!deleteBusy) deleteTarget = null;
+    }}
   />
 </AppShell>

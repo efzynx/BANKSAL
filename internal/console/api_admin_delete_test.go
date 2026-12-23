@@ -102,11 +102,16 @@ func TestAPIUsersPermanentDelete(t *testing.T) {
 	if r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("token user terhapus = %d, mau 401", r.StatusCode)
 	}
-	// Key lama tetap tercatat untuk statistik tapi sudah dicabut dan dilepas user_id-nya.
-	var activeKeys int
-	_ = h.db.QueryRow(`SELECT COUNT(*) FROM keys WHERE revoked_at IS NULL`).Scan(&activeKeys)
-	if activeKeys != 0 {
-		t.Fatalf("masih ada %d key aktif milik user terhapus", activeKeys)
+	// Key lama ikut terhapus agar tidak dapat dipulihkan lewat RestoreByID.
+	var userKeys int
+	_ = h.db.QueryRow(`SELECT COUNT(*) FROM keys WHERE revoked_at IS NULL`).Scan(&userKeys)
+	if userKeys != 0 {
+		t.Fatalf("masih ada %d key aktif milik user terhapus", userKeys)
+	}
+	var totalKeys int
+	_ = h.db.QueryRow(`SELECT COUNT(*) FROM keys`).Scan(&totalKeys)
+	if totalKeys != 0 {
+		t.Fatalf("masih ada %d key tersisa setelah user dihapus permanen", totalKeys)
 	}
 	// Hapus ulang mengembalikan 404.
 	resp, _ = owner.do(http.MethodDelete, fmt.Sprintf("/api/v1/users/%d", uid), nil, owner.csrfHeader())

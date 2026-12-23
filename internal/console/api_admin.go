@@ -1,11 +1,13 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/storage"
@@ -345,23 +347,53 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 	}
 
 	s.sess.DestroyUser(id)
+	if s.vaultJobs != nil {
+		s.vaultJobs.cancelAllForUser(id)
+	}
+	if s.jobs != nil {
+		s.jobs.cancelAllForUser(id)
+	}
+	if s.vaultUploads != nil {
+		removed := s.vaultUploads.purgeUser(id)
+		if len(removed) > 0 {
+			s.vaultUploadMetaMu.Lock()
+			for _, upID := range removed {
+				delete(s.vaultUploadMeta, upID)
+			}
+			s.vaultUploadMetaMu.Unlock()
+		}
+	}
+	if s.uploads != nil {
+		_ = s.uploads.purgeUser(id)
+	}
 	if s.byoClients != nil {
 		for _, sid := range cleanup.StorageIDs {
 			s.byoClients.invalidate(sid)
 		}
 	}
+	var failedPaths []string
 	if s.blob != nil && len(cleanup.PrimaryVaultPaths) > 0 {
 		if del, ok := s.blob.(storage.Deleter); ok {
+			delCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+			defer cancel()
 			for _, objPath := range cleanup.PrimaryVaultPaths {
-				_ = del.Delete(r.Context(), objPath)
+				if derr := del.Delete(delCtx, objPath); derr != nil {
+					slogError(r, fmt.Errorf("console: hapus blob vault %s: %w", objPath, derr))
+					failedPaths = append(failedPaths, objPath)
+				}
 			}
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"deleted":  true,
 		"username": cleanup.Username,
-	})
+	}
+	if len(failedPaths) > 0 {
+		resp["cleanup_incomplete"] = true
+		resp["failed_blob_paths"] = failedPaths
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *server) writeAPIUserUpdateErr(w http.ResponseWriter, r *http.Request, err error) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -67,6 +68,34 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
 			t.Fatalf("player token GET %s = %d %s, mau 403 insufficient scope", ep, resp.StatusCode, body)
 		}
+	}
+
+	// Token player milik owner tidak boleh memakai privilege owner pada endpoint keys.
+	resp, body = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/keys", map[string]any{
+		"note":      "override attempt",
+		"unlimited": true,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("player token owner override kuota key = %d %s, mau 403", resp.StatusCode, body)
+	}
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"note": "key member"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat key member = %d %s", resp.StatusCode, body)
+	}
+	var memberKey struct {
+		Key struct {
+			ID int64 `json:"id"`
+		} `json:"key"`
+	}
+	_ = json.Unmarshal([]byte(body), &memberKey)
+	resp, _ = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/keys/"+strconv.FormatInt(memberKey.Key.ID, 10)+"/revoke", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("player token owner cabut key member = %d, mau 404", resp.StatusCode)
+	}
+	// Owner player token juga hanya melihat key miliknya sendiri (bukan key member).
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/keys", nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, "key member") {
+		t.Fatalf("player token owner list keys membocorkan key member: %d %s", resp.StatusCode, body)
 	}
 
 	// Scope tidak dikenal ditolak 400.

@@ -511,6 +511,21 @@ func (m *indexJobManager) cancelJobForUser(id string, userID int64) (apiIndexJob
 	return m.cancelJob(id)
 }
 
+// cancelAllForUser membatalkan seluruh job indeks milik userID yang sedang berjalan.
+func (m *indexJobManager) cancelAllForUser(userID int64) {
+	m.mu.Lock()
+	var ids []string
+	for id, j := range m.jobs {
+		if j.userID == userID {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.cancelJob(id)
+	}
+}
+
 // currentForSession mengembalikan job yang sedang berjalan untuk sesi ini,
 // atau job terakhir yang baru selesai dalam jendela retensi.
 func (m *indexJobManager) currentForSession(sessionToken string) (apiIndexJob, bool) {

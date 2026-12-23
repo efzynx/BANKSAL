@@ -170,6 +170,22 @@ func (m *uploadManager) detach(id, sessToken string) (*uploadSession, error) {
 	return u, nil
 }
 
+// purgeUser menghapus seluruh sesi unggahan non-busy milik userID beserta file
+// sementaranya, mengembalikan ID sesi yang berhasil dihapus.
+func (m *uploadManager) purgeUser(userID int64) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []string
+	for id, u := range m.sessions {
+		if u.userID == userID && !u.busy {
+			_ = os.Remove(u.tmpPath)
+			delete(m.sessions, id)
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // handleAPIStorageUploadInit memulai sesi unggahan berkas audio ber-chunk.
 func (s *server) handleAPIStorageUploadInit(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
 	if s.blob == nil || !s.cfg.R2Configured() {

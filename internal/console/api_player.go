@@ -1102,12 +1102,7 @@ func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
 			return
 		}
-		if body.Password == "" || !auth.VerifyPassword(u.PasswordHash, body.Password) {
-			writeJSON(w, http.StatusForbidden, apiError{
-				Error:  "invalid current password",
-				Field:  "password",
-				Detail: "Masukkan kata sandi akun owner untuk membuat token admin.",
-			})
+		if !s.verifyCurrentPasswordWithLimit(w, u, body.Password) {
 			return
 		}
 	}

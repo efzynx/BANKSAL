@@ -418,12 +418,15 @@ func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
 	}
 	sRows.Close()
 
-	now := time.Now().Unix()
+	// Hapus usage & keys milik user agar kredensial lama tidak bisa dipulihkan
+	// kembali melalui RestoreByID.
 	if _, err := tx.Exec(
-		`UPDATE keys SET revoked_at = COALESCE(revoked_at, ?), user_id = NULL WHERE user_id = ?`,
-		now, id,
+		`DELETE FROM usage WHERE key_id IN (SELECT id FROM keys WHERE user_id = ?)`, id,
 	); err != nil {
-		return out, fmt.Errorf("store: cabut & lepas key user #%d: %w", id, err)
+		return out, fmt.Errorf("store: hapus usage key user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM keys WHERE user_id = ?`, id); err != nil {
+		return out, fmt.Errorf("store: hapus key user #%d: %w", id, err)
 	}
 	if _, err := tx.Exec(`UPDATE events SET user_id = NULL WHERE user_id = ?`, id); err != nil {
 		return out, fmt.Errorf("store: lepas event user #%d: %w", id, err)
@@ -442,6 +445,8 @@ func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
 		return out, fmt.Errorf("store: commit hapus user #%d: %w", id, err)
 	}
 
+	bumpKeysVersion()
+	bumpTracksVersion()
 	_, _ = PruneOrphanCovers(db)
 	LogEventUser(db, "user_delete", nil, nil, nil, out.Username)
 	return out, nil

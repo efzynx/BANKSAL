@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -222,7 +223,15 @@ func (s *server) handleAPISessionDelete(w http.ResponseWriter, r *http.Request) 
 	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
 		plain := strings.TrimSpace(rawAuth[7:])
 		if tok, err := store.FindAPIToken(s.db, plain); err == nil {
-			_ = store.RevokeAPIToken(s.db, tok.UserID, tok.ID)
+			if rerr := store.RevokeAPIToken(s.db, tok.UserID, tok.ID); rerr != nil && !errors.Is(rerr, store.ErrTokenNotFound) {
+				slogError(r, rerr)
+				writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to revoke token"})
+				return
+			}
+		} else if !errors.Is(err, store.ErrTokenNotFound) {
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to revoke token"})
+			return
 		}
 	}
 	s.sess.Destroy(w, r)
@@ -250,12 +259,34 @@ const apiMaxJSONBytes int64 = 64 << 10
 
 type apiAuthHandler func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User)
 
+type apiTokenCtxKey struct{}
+
+func apiTokenFromContext(ctx context.Context) *store.APIToken {
+	tok, _ := ctx.Value(apiTokenCtxKey{}).(*store.APIToken)
+	return tok
+}
+
+// hasAdminAccess melaporkan apakah pemanggil berperan owner dan — jika memakai
+// Bearer token — token tersebut memiliki scope "admin".
+func hasAdminAccess(r *http.Request, u *store.User) bool {
+	if !u.IsOwner() {
+		return false
+	}
+	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") {
+		return false
+	}
+	return true
+}
+
 // apiUserGET mewajibkan sesi aktif (owner maupun member) tanpa pemeriksaan CSRF.
 func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess, u, _, ok := s.apiAuthenticate(w, r)
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
 		if !ok {
 			return
+		}
+		if tok != nil {
+			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
 		}
 		h(w, r, sess, u)
 	})
