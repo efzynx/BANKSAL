@@ -109,9 +109,9 @@
   let activeSection = $state<SectionTab>('all');
 
   const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
-    free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1 },
-    pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10 },
-    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20 },
+    free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1, byo_enabled: false },
+    pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10, byo_enabled: true },
+    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20, byo_enabled: true },
   };
 
   function cloneTemplates(raw?: Partial<ApiTierTemplates>): ApiTierTemplates {
@@ -122,6 +122,7 @@
       slots: Number(p?.slots ?? base.slots),
       unlimited: Boolean(p?.unlimited ?? base.unlimited),
       vault_quota_gb: Number(p?.vault_quota_gb ?? base.vault_quota_gb),
+      byo_enabled: Boolean(p?.byo_enabled ?? base.byo_enabled),
     });
     return {
       free: merge(DEFAULT_TIER_TEMPLATES.free, raw?.free),
@@ -167,7 +168,8 @@
           Number(a.daily_mb) !== Number(b.daily_mb) ||
           Number(a.slots) !== Number(b.slots) ||
           Boolean(a.unlimited) !== Boolean(b.unlimited) ||
-          Number(a.vault_quota_gb) !== Number(b.vault_quota_gb)
+          Number(a.vault_quota_gb) !== Number(b.vault_quota_gb) ||
+          Boolean(a.byo_enabled) !== Boolean(b.byo_enabled)
         ) {
           n += 1;
         }
@@ -725,7 +727,7 @@
             <div class="card__text">
               <h2 class="t-title-lg" id="set-tier-tpl-title">Template API Key &amp; Kuota per Tier</h2>
               <p class="t-label-sm muted">
-                Batas numerik otomatis diterapkan saat member membuat API key baru sesuai tier akunnya (isi <code>0</code> untuk mengikuti batas global). Opsi <strong>Unlimited</strong> pada template hanya berlaku saat owner menerbitkan key memakai template tersebut; key mandiri member tetap dihitung ke kuota per IP dan budget global. <strong>Bawaan Vault (GB)</strong> diterapkan saat akun baru dibuat atau saat tier akun diubah tanpa kuota eksplisit.
+                Otomatis diterapkan ke akun member saat akun dibuat, saat tier diubah di menu Pengguna (termasuk kuota Vault, BYO R2, dan key aktif member), serta saat member membuat API key baru. Isi <code>0</code> pada track/data/stream untuk mengikuti batas global. Akun dengan role <strong>Owner</strong> otomatis bebas batas dan selalu memiliki BYO R2 aktif.
               </p>
             </div>
             <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="tune" size={17} /></span>
@@ -754,6 +756,24 @@
                   </button>
                 </div>
                 <div class="set-tier-tpl-fields">
+                  <div class="field" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;">
+                    <span class="field__label field__label--sm">BYO R2</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={tpl.byo_enabled}
+                      aria-label={`BYO R2 — ${tierKey}`}
+                      class="set-switch"
+                      class:is-on={tpl.byo_enabled}
+                      onclick={() => {
+                        templates[tierKey].byo_enabled = !templates[tierKey].byo_enabled;
+                        savedFeedback = '';
+                      }}
+                    >
+                      <span class="set-switch__thumb"></span>
+                      <span class="set-switch__txt">{tpl.byo_enabled ? 'Aktif' : 'Terkunci'}</span>
+                    </button>
+                  </div>
                   <label class="field">
                     <span class="field__label field__label--sm">Umur key (hari)</span>
                     <input class="input" type="number" min={1} max={30} bind:value={templates[tierKey].key_days} />

@@ -107,8 +107,15 @@ type User struct {
 }
 
 // BYOActive melaporkan apakah akun berhak memakai BYO R2 pada waktu nowUnix.
+// Akun owner selalu bebas menggunakan BYO R2 tanpa dibatasi template tier.
 func (u *User) BYOActive(nowUnix int64) bool {
-	if u == nil || !u.BYOStorageEnabled {
+	if u == nil {
+		return false
+	}
+	if u.IsOwner() {
+		return true
+	}
+	if !u.BYOStorageEnabled {
 		return false
 	}
 	if u.BYOExpiresAt != nil && *u.BYOExpiresAt <= nowUnix {
@@ -133,13 +140,14 @@ func (u *User) IsOwner() bool { return u != nil && u.Role == RoleOwner }
 
 // CreateUserInput adalah input CreateUser. Role kosong berarti member;
 // DisplayName kosong berarti memakai username; StorageQuotaBytes nil memakai
-// DefaultFreeQuotaBytes.
+// DefaultFreeQuotaBytes; BYOStorageEnabled nil memakai false.
 type CreateUserInput struct {
 	Username          string
 	DisplayName       string
 	Password          string
 	Role              Role
 	StorageQuotaBytes *int64
+	BYOStorageEnabled *bool
 }
 
 // CreateUser menyimpan akun baru dengan kata sandi yang di-hash argon2id.
@@ -183,6 +191,11 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		quotaBytes = *in.StorageQuotaBytes
 	}
 
+	byoEnabled := false
+	if in.BYOStorageEnabled != nil {
+		byoEnabled = *in.BYOStorageEnabled
+	}
+
 	now := time.Now().Unix()
 	var id int64
 	var lastErr error
@@ -192,9 +205,9 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 			return nil, fmt.Errorf("store: buat id user acak: %w", gerr)
 		}
 		_, err = db.Exec(
-			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			cand, username, display, hash, string(role), now, quotaBytes,
+			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes, byo_storage_enabled)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			cand, username, display, hash, string(role), now, quotaBytes, boolInt(byoEnabled),
 		)
 		if err == nil {
 			id = cand
@@ -224,7 +237,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		Tier:              TierFree,
 		StorageQuotaBytes: quotaBytes,
 		StorageUsedBytes:  0,
-		BYOStorageEnabled: false,
+		BYOStorageEnabled: byoEnabled,
 		CreatedAt:         now,
 	}, nil
 }

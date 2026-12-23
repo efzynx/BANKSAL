@@ -166,7 +166,7 @@
   let tokenBusy = $state(false);
 
   let usedPct = $derived(
-    quota ? pct(quota.used_bytes, Math.max(1, quota.quota_bytes)) : 0,
+    quota ? (quota.quota_unlimited ? 0 : pct(quota.used_bytes, Math.max(1, quota.quota_bytes))) : 0,
   );
   let subsonicServerUrl = $derived(
     apiBase() || (typeof window !== 'undefined' ? window.location.origin : ''),
@@ -589,7 +589,7 @@
           Kuota penyimpanan · Tier {(quota?.tier ?? 'free').toUpperCase()}
         </h2>
         <span class="track-spec-text track-spec-text--vault">
-          {formatBytes(quota?.used_bytes ?? 0)} / {formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
+          {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? 'Tanpa batas' : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
         </span>
       </div>
 

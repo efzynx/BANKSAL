@@ -702,6 +702,7 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 				"slots":          1,
 				"unlimited":      false,
 				"vault_quota_gb": 2,
+				"byo_enabled":    false,
 			},
 			"pro": map[string]any{
 				"key_days":       14,
@@ -710,6 +711,7 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 				"slots":          2,
 				"unlimited":      false,
 				"vault_quota_gb": 15,
+				"byo_enabled":    true,
 			},
 			"premium": map[string]any{
 				"key_days":       30,
@@ -718,6 +720,7 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 				"slots":          0,
 				"unlimited":      true,
 				"vault_quota_gb": 50,
+				"byo_enabled":    true,
 			},
 		},
 	}, owner.csrfHeader())
@@ -808,6 +811,8 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 		User struct {
 			ID                int64 `json:"id"`
 			StorageQuotaBytes int64 `json:"storage_quota_bytes"`
+			BYOStorageEnabled bool  `json:"byo_storage_enabled"`
+			BYOActive         bool  `json:"byo_active"`
 		} `json:"user"`
 	}
 	if err := json.Unmarshal([]byte(body), &createdUserResp); err != nil {
@@ -816,8 +821,28 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	if want := int64(2) << 30; createdUserResp.User.StorageQuotaBytes != want {
 		t.Fatalf("kuota user baru = %d, mau %d (2 GiB)", createdUserResp.User.StorageQuotaBytes, want)
 	}
+	if createdUserResp.User.BYOStorageEnabled || createdUserResp.User.BYOActive {
+		t.Fatalf("user free baru seharusnya BYO terkunci: %+v", createdUserResp.User)
+	}
 
-	// Ubah tier tanpa kuota eksplisit → otomatis memakai vault_quota_gb template pro (15 GiB).
+	// Buat satu key untuk tpluser di tier free (batas free: 12 track, 512 MB, 1 slot).
+	tplClient := newAPIClient(t, h)
+	tplClient.login("tpluser", "password1234")
+	resp, body = tplClient.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Sync Key"}, tplClient.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("tpluser create key = %d %s", resp.StatusCode, body)
+	}
+	var tplKeyResp struct {
+		Key struct {
+			ID int64 `json:"id"`
+		} `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &tplKeyResp); err != nil {
+		t.Fatalf("decode tpluser key: %v", err)
+	}
+
+	// Ubah tier tanpa kuota/BYO eksplisit → otomatis memakai template pro (15 GiB, BYO aktif)
+	// sekaligus menyinkronkan batas key aktif milik member.
 	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(createdUserResp.User.ID, 10)+"/quota", map[string]any{
 		"tier": "pro",
 	}, owner.csrfHeader())
@@ -827,6 +852,8 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	var patchedQuotaResp struct {
 		User struct {
 			StorageQuotaBytes int64 `json:"storage_quota_bytes"`
+			BYOStorageEnabled bool  `json:"byo_storage_enabled"`
+			BYOActive         bool  `json:"byo_active"`
 		} `json:"user"`
 	}
 	if err := json.Unmarshal([]byte(body), &patchedQuotaResp); err != nil {
@@ -834,6 +861,25 @@ func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
 	}
 	if want := int64(15) << 30; patchedQuotaResp.User.StorageQuotaBytes != want {
 		t.Fatalf("kuota setelah naik pro = %d, mau %d (15 GiB)", patchedQuotaResp.User.StorageQuotaBytes, want)
+	}
+	if !patchedQuotaResp.User.BYOStorageEnabled || !patchedQuotaResp.User.BYOActive {
+		t.Fatalf("user pro seharusnya BYO aktif dari template: %+v", patchedQuotaResp.User)
+	}
+	syncedKey, err := store.FindByID(h.db, tplKeyResp.Key.ID)
+	if err != nil {
+		t.Fatalf("lookup synced key: %v", err)
+	}
+	if syncedKey.DailyTracks == nil || *syncedKey.DailyTracks != 40 ||
+		syncedKey.DailyMB == nil || *syncedKey.DailyMB != 4096 ||
+		syncedKey.Slots == nil || *syncedKey.Slots != 2 ||
+		syncedKey.Unlimited {
+		t.Fatalf("key aktif member tidak ikut tersinkron ke template pro: %+v", syncedKey)
+	}
+
+	// Owner selalu bypass batas kuota Vault dan selalu memiliki BYO R2 aktif.
+	resp, body = owner.do(http.MethodGet, "/api/v1/me/vault/quota", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"quota_unlimited":true`) || !strings.Contains(body, `"byo_active":true`) {
+		t.Fatalf("owner vault quota bypass tidak aktif: %d %s", resp.StatusCode, body)
 	}
 
 	// Ubah tier dengan kuota eksplisit → pertahankan kuota eksplisit (3 GiB).

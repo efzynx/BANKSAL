@@ -83,7 +83,7 @@ func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 		CanDownload:       isAdmin || st.DownloadAllowed(u.Tier),
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
-		BYOStorageEnabled: u.BYOStorageEnabled,
+		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),
 		BYOActive:         u.BYOActive(s.now().Unix()),
 	}
 }
