@@ -107,8 +107,15 @@ type User struct {
 }
 
 // BYOActive melaporkan apakah akun berhak memakai BYO R2 pada waktu nowUnix.
+// Akun owner selalu bebas menggunakan BYO R2 tanpa dibatasi template tier.
 func (u *User) BYOActive(nowUnix int64) bool {
-	if u == nil || !u.BYOStorageEnabled {
+	if u == nil {
+		return false
+	}
+	if u.IsOwner() {
+		return true
+	}
+	if !u.BYOStorageEnabled {
 		return false
 	}
 	if u.BYOExpiresAt != nil && *u.BYOExpiresAt <= nowUnix {
@@ -117,12 +124,23 @@ func (u *User) BYOActive(nowUnix int64) bool {
 	return true
 }
 
+// UserKeySyncLimits adalah batas numerik template tier yang disinkronkan secara
+// atomik ke seluruh API key aktif (belum dicabut & belum kedaluwarsa) milik member.
+// Nilai nil berarti mengikuti batas global server (SQL NULL).
+type UserKeySyncLimits struct {
+	DailyTracks *int
+	DailyMB     *int
+	Slots       *int
+	NowUnix     int64
+}
+
 // UserQuotaPatch adalah perubahan parsial kuota, tier, dan hak BYO oleh admin.
 type UserQuotaPatch struct {
 	Tier              *Tier
 	StorageQuotaBytes *int64
 	BYOStorageEnabled *bool
 	BYOExpiresAt      **int64 // nil = tidak diubah, pointer ke nil = hapus kedaluwarsa
+	SyncActiveKeys    *UserKeySyncLimits
 }
 
 // Active melaporkan apakah akun boleh login (belum dinonaktifkan).
@@ -133,13 +151,14 @@ func (u *User) IsOwner() bool { return u != nil && u.Role == RoleOwner }
 
 // CreateUserInput adalah input CreateUser. Role kosong berarti member;
 // DisplayName kosong berarti memakai username; StorageQuotaBytes nil memakai
-// DefaultFreeQuotaBytes.
+// DefaultFreeQuotaBytes; BYOStorageEnabled nil memakai false.
 type CreateUserInput struct {
 	Username          string
 	DisplayName       string
 	Password          string
 	Role              Role
 	StorageQuotaBytes *int64
+	BYOStorageEnabled *bool
 }
 
 // CreateUser menyimpan akun baru dengan kata sandi yang di-hash argon2id.
@@ -183,6 +202,11 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		quotaBytes = *in.StorageQuotaBytes
 	}
 
+	byoEnabled := false
+	if in.BYOStorageEnabled != nil {
+		byoEnabled = *in.BYOStorageEnabled
+	}
+
 	now := time.Now().Unix()
 	var id int64
 	var lastErr error
@@ -192,9 +216,9 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 			return nil, fmt.Errorf("store: buat id user acak: %w", gerr)
 		}
 		_, err = db.Exec(
-			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			cand, username, display, hash, string(role), now, quotaBytes,
+			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes, byo_storage_enabled)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			cand, username, display, hash, string(role), now, quotaBytes, boolInt(byoEnabled),
 		)
 		if err == nil {
 			id = cand
@@ -224,7 +248,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		Tier:              TierFree,
 		StorageQuotaBytes: quotaBytes,
 		StorageUsedBytes:  0,
-		BYOStorageEnabled: false,
+		BYOStorageEnabled: byoEnabled,
 		CreatedAt:         now,
 	}, nil
 }
@@ -622,7 +646,8 @@ func KeysByUser(db *sql.DB, userID int64) ([]*Key, error) {
 }
 
 // UpdateUserQuota memperbarui tier, batas kuota penyimpanan Vault Pribadi,
-// serta status unlock BYO R2 untuk satu akun (khusus aksi admin).
+// status unlock BYO R2, serta (opsional) menyinkronkan seluruh API key aktif
+// milik member dalam satu transaksi atomik.
 func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 	if db == nil {
 		return errors.New("store: UpdateUserQuota: db nil")
@@ -657,18 +682,83 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 			args = append(args, **patch.BYOExpiresAt)
 		}
 	}
-	if len(sets) == 0 {
+	if len(sets) == 0 && patch.SyncActiveKeys == nil {
 		return nil
 	}
-	args = append(args, id)
-	res, err := db.Exec(`UPDATE users SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+
+	tx, err := db.Begin()
 	if err != nil {
-		return fmt.Errorf("store: ubah kuota user #%d: %w", id, err)
+		return fmt.Errorf("store: mulai transaksi ubah kuota user #%d: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrUserNotFound
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		username string
+		roleStr  string
+	)
+	if err := tx.QueryRow(`SELECT username, role FROM users WHERE id = ?`, id).Scan(&username, &roleStr); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		return fmt.Errorf("store: baca user #%d: %w", id, err)
 	}
-	LogEventUser(db, "user_quota", &id, nil, nil, usernameOf(db, id))
+
+	if len(sets) > 0 {
+		uArgs := append(append([]any{}, args...), id)
+		res, err := tx.Exec(`UPDATE users SET `+strings.Join(sets, ", ")+` WHERE id = ?`, uArgs...)
+		if err != nil {
+			return fmt.Errorf("store: ubah kuota user #%d: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrUserNotFound
+		}
+	}
+
+	var syncedKeys int64
+	if patch.SyncActiveKeys != nil && Role(roleStr) != RoleOwner {
+		sync := patch.SyncActiveKeys
+		now := sync.NowUnix
+		if now <= 0 {
+			now = time.Now().Unix()
+		}
+		var tracks, mb, slots any
+		if sync.DailyTracks != nil && *sync.DailyTracks > 0 {
+			tracks = *sync.DailyTracks
+		}
+		if sync.DailyMB != nil && *sync.DailyMB > 0 {
+			mb = *sync.DailyMB
+		}
+		if sync.Slots != nil && *sync.Slots > 0 {
+			slots = *sync.Slots
+		}
+		res, err := tx.Exec(
+			`UPDATE keys
+			 SET unlimited = 0,
+			     daily_tracks = ?,
+			     daily_mb = ?,
+			     slots = ?
+			 WHERE user_id = ?
+			   AND revoked_at IS NULL
+			   AND expires_at > ?`,
+			tracks, mb, slots, id, now,
+		)
+		if err != nil {
+			return fmt.Errorf("store: sinkron key aktif user #%d: %w", id, err)
+		}
+		syncedKeys, _ = res.RowsAffected()
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit ubah kuota user #%d: %w", id, err)
+	}
+	if syncedKeys > 0 {
+		bumpKeysVersion()
+	}
+	detail := username
+	if syncedKeys > 0 {
+		detail = fmt.Sprintf("%s (%d key disinkronkan)", username, syncedKeys)
+	}
+	LogEventUser(db, "user_quota", &id, nil, nil, detail)
 	return nil
 }
 

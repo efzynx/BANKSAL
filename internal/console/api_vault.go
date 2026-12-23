@@ -216,12 +216,14 @@ func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ a
 	if rem < 0 {
 		rem = 0
 	}
+	isOwner := u.IsOwner()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tier":            string(u.Tier),
 		"quota_bytes":     u.StorageQuotaBytes,
+		"quota_unlimited": isOwner,
 		"used_bytes":      used,
 		"remaining_bytes": rem,
-		"byo_enabled":     u.BYOStorageEnabled,
+		"byo_enabled":     u.BYOStorageEnabled || isOwner,
 		"byo_active":      u.BYOActive(s.now().Unix()),
 		"byo_expires_at":  u.BYOExpiresAt,
 	})
@@ -300,7 +302,7 @@ func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			used = u.StorageUsedBytes
 		}
-		if used+body.SizeBytes > u.StorageQuotaBytes {
+		if !u.IsOwner() && used+body.SizeBytes > u.StorageQuotaBytes {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "quota exceeded",
 				Detail: "Kuota penyimpanan Vault Pribadi Anda tidak mencukupi. Upgrade tier atau gunakan BYO R2.",
@@ -439,7 +441,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 	)
 	if meta.storageID == "" {
 		used, _ := store.RecalcUserStorageUsed(s.db, u.ID)
-		if used+up.totalSize > u.StorageQuotaBytes {
+		if !u.IsOwner() && used+up.totalSize > u.StorageQuotaBytes {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "quota exceeded"})
 			return
 		}

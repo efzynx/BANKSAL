@@ -43,18 +43,21 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 		TierFreeSlots:           DefaultSettings.TierFreeSlots,
 		TierFreeUnlimited:       DefaultSettings.TierFreeUnlimited,
 		TierFreeVaultQuotaGB:    DefaultSettings.TierFreeVaultQuotaGB,
+		TierFreeBYOEnabled:      DefaultSettings.TierFreeBYOEnabled,
 		TierProKeyDays:          DefaultSettings.TierProKeyDays,
 		TierProDailyTracks:      DefaultSettings.TierProDailyTracks,
 		TierProDailyMB:          DefaultSettings.TierProDailyMB,
 		TierProSlots:            DefaultSettings.TierProSlots,
 		TierProUnlimited:        DefaultSettings.TierProUnlimited,
 		TierProVaultQuotaGB:     DefaultSettings.TierProVaultQuotaGB,
+		TierProBYOEnabled:       DefaultSettings.TierProBYOEnabled,
 		TierPremiumKeyDays:      DefaultSettings.TierPremiumKeyDays,
 		TierPremiumDailyTracks:  DefaultSettings.TierPremiumDailyTracks,
 		TierPremiumDailyMB:      DefaultSettings.TierPremiumDailyMB,
 		TierPremiumSlots:        DefaultSettings.TierPremiumSlots,
 		TierPremiumUnlimited:    DefaultSettings.TierPremiumUnlimited,
 		TierPremiumVaultQuotaGB: DefaultSettings.TierPremiumVaultQuotaGB,
+		TierPremiumBYOEnabled:   DefaultSettings.TierPremiumBYOEnabled,
 	}
 	if s != want {
 		t.Fatalf("Settings = %+v, mau %+v", s, want)
@@ -64,8 +67,8 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatalf("hitung settings: %v", err)
 	}
-	if n != 31 {
-		t.Fatalf("baris settings = %d, mau 31", n)
+	if n != 34 {
+		t.Fatalf("baris settings = %d, mau 34", n)
 	}
 
 	if _, err := LoadSettings(nil, cfg); err == nil {

@@ -67,7 +67,7 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 		Tier:              string(u.Tier),
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
-		BYOStorageEnabled: u.BYOStorageEnabled,
+		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),
 		BYOActive:         u.BYOActive(nowUnix),
 		BYOExpiresAt:      u.BYOExpiresAt,
 		Disabled:          row.Disabled,
@@ -138,13 +138,16 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
-	freeQuotaBytes := int64(s.settings().TemplateFor(store.TierFree).VaultQuotaGB) * (1 << 30)
+	freeTpl := s.settings().TemplateFor(store.TierFree)
+	freeQuotaBytes := int64(freeTpl.VaultQuotaGB) * (1 << 30)
+	freeBYO := freeTpl.BYOEnabled || role == store.RoleOwner
 	created, err := store.CreateUser(s.db, store.CreateUserInput{
 		Username:          body.Username,
 		DisplayName:       body.Display,
 		Password:          body.Password,
 		Role:              role,
 		StorageQuotaBytes: &freeQuotaBytes,
+		BYOStorageEnabled: &freeBYO,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrUserExists) {
@@ -190,6 +193,18 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	targetUser, err := store.UserByID(s.db, id)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load user"})
+		return
+	}
+
+	st := s.settings()
 	var patch store.UserQuotaPatch
 	if body.Tier != nil {
 		t := store.Tier(strings.ToLower(strings.TrimSpace(*body.Tier)))
@@ -209,13 +224,20 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		}
 		v := int64(*body.StorageQuotaGB * float64(1<<30))
 		patch.StorageQuotaBytes = &v
-	} else if patch.Tier != nil {
-		v := int64(s.settings().TemplateFor(*patch.Tier).VaultQuotaGB) * (1 << 30)
+	} else if patch.Tier != nil && !targetUser.IsOwner() {
+		v := int64(st.TemplateFor(*patch.Tier).VaultQuotaGB) * (1 << 30)
 		patch.StorageQuotaBytes = &v
 	}
 	if body.BYOStorageEnabled != nil {
 		v := *body.BYOStorageEnabled
 		patch.BYOStorageEnabled = &v
+	} else if patch.Tier != nil && !targetUser.IsOwner() {
+		v := st.TemplateFor(*patch.Tier).BYOEnabled
+		patch.BYOStorageEnabled = &v
+		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
+			var nilPtr *int64
+			patch.BYOExpiresAt = &nilPtr
+		}
 	}
 	if body.ClearBYOExpiry {
 		var nilPtr *int64
@@ -224,6 +246,25 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		v := *body.BYOExpiresAt
 		p := &v
 		patch.BYOExpiresAt = &p
+	}
+
+	if patch.Tier != nil && !targetUser.IsOwner() {
+		tpl := st.TemplateFor(*patch.Tier)
+		sync := &store.UserKeySyncLimits{NowUnix: s.now().Unix()}
+		if tpl.DailyTracks > 0 {
+			v := min(tpl.DailyTracks, st.KuotaMaksPerKey)
+			sync.DailyTracks = &v
+		}
+		if tpl.DailyMB > 0 {
+			if v := min(tpl.DailyMB, st.BudgetHarian*1024); v > 0 {
+				sync.DailyMB = &v
+			}
+		}
+		if tpl.Slots > 0 {
+			v := tpl.Slots
+			sync.Slots = &v
+		}
+		patch.SyncActiveKeys = sync
 	}
 
 	if err := store.UpdateUserQuota(s.db, id, patch); err != nil {
@@ -482,6 +523,7 @@ type apiTierTemplate struct {
 	Slots        int  `json:"slots"`
 	Unlimited    bool `json:"unlimited"`
 	VaultQuotaGB int  `json:"vault_quota_gb"`
+	BYOEnabled   bool `json:"byo_enabled"`
 }
 
 type apiTierTemplates struct {
@@ -498,6 +540,7 @@ func toAPITierTemplate(tpl store.TierTemplate) apiTierTemplate {
 		Slots:        tpl.Slots,
 		Unlimited:    tpl.Unlimited,
 		VaultQuotaGB: tpl.VaultQuotaGB,
+		BYOEnabled:   tpl.BYOEnabled,
 	}
 }
 
@@ -547,6 +590,7 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 		Slots        *int  `json:"slots"`
 		Unlimited    *bool `json:"unlimited"`
 		VaultQuotaGB *int  `json:"vault_quota_gb"`
+		BYOEnabled   *bool `json:"byo_enabled"`
 	}
 	var body struct {
 		DurasiMaksimalKey *int `json:"durasi_maksimal_key"`
@@ -666,6 +710,13 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 					values["tier_"+prefix+"_unlimited"] = "1"
 				} else {
 					values["tier_"+prefix+"_unlimited"] = "0"
+				}
+			}
+			if p.BYOEnabled != nil {
+				if *p.BYOEnabled {
+					values["tier_"+prefix+"_byo_enabled"] = "1"
+				} else {
+					values["tier_"+prefix+"_byo_enabled"] = "0"
 				}
 			}
 			return true

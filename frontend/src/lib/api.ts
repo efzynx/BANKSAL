@@ -182,6 +182,7 @@ export interface ApiTierTemplate {
   slots: number;
   unlimited: boolean;
   vault_quota_gb: number;
+  byo_enabled: boolean;
 }
 
 export interface ApiTierTemplates {
@@ -502,6 +503,7 @@ export interface ApiPersonalToken {
 export interface ApiVaultQuota {
   tier: UserTier;
   quota_bytes: number;
+  quota_unlimited?: boolean;
   used_bytes: number;
   remaining_bytes: number;
   byo_enabled: boolean;
