@@ -374,8 +374,9 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	var body struct {
 		Name        string   `json:"name"`
 		Note        string   `json:"note"`
+		Tier        string   `json:"tier"`
 		Days        *int     `json:"days"`
-		Unlimited   bool     `json:"unlimited"`
+		Unlimited   *bool    `json:"unlimited"`
 		DailyTracks *int     `json:"daily_tracks"`
 		DailyGB     *float64 `json:"daily_gb"`
 		DailyMB     *int     `json:"daily_mb"`
@@ -405,6 +406,33 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 
 	settings := s.settings()
 	userID := u.ID
+	applyTemplate := func(opts *store.CreateOpts, tier store.Tier) {
+		tpl := settings.TemplateFor(tier)
+		days := tpl.KeyDays
+		if days < 1 {
+			days = settings.DurasiMaksimalKey
+		}
+		if days > settings.DurasiMaksimalKey {
+			days = settings.DurasiMaksimalKey
+		}
+		opts.Days = days
+		opts.Unlimited = tpl.Unlimited
+		if tpl.DailyTracks > 0 {
+			v := min(tpl.DailyTracks, settings.KuotaMaksPerKey)
+			opts.DailyTracks = &v
+		}
+		if tpl.DailyMB > 0 {
+			maxMB := settings.BudgetHarian * 1024
+			if v := min(tpl.DailyMB, maxMB); v > 0 {
+				opts.DailyMB = &v
+			}
+		}
+		if tpl.Slots > 0 {
+			v := tpl.Slots
+			opts.Slots = &v
+		}
+	}
+
 	opts := store.CreateOpts{
 		Note:   note,
 		Days:   settings.DurasiMaksimalKey,
@@ -412,7 +440,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	}
 
 	if !hasAdminAccess(r, u) {
-		if body.Unlimited || body.Days != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
+		if body.Tier != "" || body.Unlimited != nil || body.Days != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden", Detail: "Override kuota hanya untuk owner."})
 			return
 		}
@@ -429,8 +457,20 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			})
 			return
 		}
+		// Otomatis terapkan template sesuai tier akun member.
+		applyTemplate(&opts, u.Tier)
 	} else {
-		opts.Unlimited = body.Unlimited
+		if rawTier := strings.ToLower(strings.TrimSpace(body.Tier)); rawTier != "" {
+			t := store.Tier(rawTier)
+			if !t.Valid() {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau premium."})
+				return
+			}
+			applyTemplate(&opts, t)
+		}
+		if body.Unlimited != nil {
+			opts.Unlimited = *body.Unlimited
+		}
 		if body.Days != nil {
 			opts.Days = *body.Days
 		}
@@ -442,6 +482,8 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			if *body.DailyTracks > 0 {
 				v := *body.DailyTracks
 				opts.DailyTracks = &v
+			} else {
+				opts.DailyTracks = nil
 			}
 		}
 		mb, err := parseAPIDailyMB(body.DailyGB, body.DailyMB, settings.BudgetHarian)
@@ -449,8 +491,12 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid daily_gb", Field: "daily_gb", Detail: err.Error()})
 			return
 		}
-		if mb != nil && *mb > 0 {
-			opts.DailyMB = mb
+		if mb != nil {
+			if *mb > 0 {
+				opts.DailyMB = mb
+			} else {
+				opts.DailyMB = nil
+			}
 		}
 		if body.Slots != nil {
 			if *body.Slots < 0 {
@@ -460,6 +506,8 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			if *body.Slots > 0 {
 				v := *body.Slots
 				opts.Slots = &v
+			} else {
+				opts.Slots = nil
 			}
 		}
 	}

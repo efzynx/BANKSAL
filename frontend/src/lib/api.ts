@@ -94,6 +94,7 @@ export interface ApiKeysListResponse {
 
 export interface ApiCreateKeyInput {
   name: string;
+  tier?: UserTier;
   days?: number;
   unlimited?: boolean;
   daily_tracks?: number;
@@ -130,6 +131,7 @@ export interface ApiUserDetail {
   role: 'owner' | 'member';
   role_text: string;
   initial: string;
+  avatar_url?: string;
   tier?: UserTier;
   storage_quota_bytes?: number;
   storage_used_bytes?: number;
@@ -173,8 +175,24 @@ export interface ApiSettingsValues {
   allow_registration: number;
 }
 
+export interface ApiTierTemplate {
+  key_days: number;
+  daily_tracks: number;
+  daily_mb: number;
+  slots: number;
+  unlimited: boolean;
+  vault_quota_gb: number;
+}
+
+export interface ApiTierTemplates {
+  free: ApiTierTemplate;
+  pro: ApiTierTemplate;
+  premium: ApiTierTemplate;
+}
+
 export interface ApiSettingsResponse {
   settings: ApiSettingsValues;
+  tier_templates?: ApiTierTemplates;
   budget_used: number;
   budget_total: number;
 }
@@ -712,7 +730,7 @@ export const api = {
 
   getSettings: () => request<ApiSettingsResponse>('GET', '/api/v1/settings'),
 
-  putSettings: (values: ApiSettingsValues) =>
+  putSettings: (values: ApiSettingsValues & { tier_templates?: ApiTierTemplates }) =>
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
 
   getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),

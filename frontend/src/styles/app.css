@@ -1951,6 +1951,37 @@ html:not(.has-js) .js-only {
   flex-direction: column;
   gap: 2px;
 }
+.set-tier-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.set-tier-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-low);
+  border: 1px solid var(--border);
+}
+.set-tier-tpl-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.set-tier-tpl-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .set-tier-tpl-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .set-switch {
   position: relative;
   display: inline-flex;

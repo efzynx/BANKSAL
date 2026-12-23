@@ -45,6 +45,7 @@
   // Create modal state
   let createOpen = $state(false);
   let createName = $state('');
+  let createTier = $state<'' | 'free' | 'pro' | 'premium'>('');
   let createTracks = $state('');
   let createGB = $state('');
   let createSlots = $state('');
@@ -122,6 +123,7 @@
 
   function openCreate() {
     createName = '';
+    createTier = '';
     createTracks = '';
     createGB = '';
     createSlots = '';
@@ -146,8 +148,13 @@
 
     const payload: ApiCreateKeyInput = {
       name: note,
-      unlimited: createUnlimited,
     };
+    if (createTier) {
+      payload.tier = createTier;
+      if (createUnlimited) payload.unlimited = true;
+    } else {
+      payload.unlimited = createUnlimited;
+    }
     if (createTracks.trim() !== '') {
       const n = Number(createTracks);
       if (!Number.isInteger(n) || n < 0 || n > limits.max_per_key) {
@@ -549,6 +556,19 @@
           required
           autofocus
         />
+      </div>
+
+      <div class="field">
+        <label class="field__label field__label--sm" for="tambah-tier">Template Tier (opsional)</label>
+        <div class="select-wrap">
+          <select class="select" id="tambah-tier" bind:value={createTier}>
+            <option value="">Kustom / ikut batas global</option>
+            <option value="free">Free</option>
+            <option value="pro">Pro</option>
+            <option value="premium">Premium</option>
+          </select>
+          <Icon name="expand_more" size={15} />
+        </div>
       </div>
 
       <div class="field__row">

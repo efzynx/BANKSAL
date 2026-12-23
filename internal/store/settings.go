@@ -33,7 +33,40 @@ const (
 	SettingDownloadPro       = "download_pro"
 	SettingDownloadPremium   = "download_premium"
 	SettingAllowRegistration = "allow_registration"
+
+	// Template key & kuota Vault bawaan per tier (dipakai otomatis saat buat key).
+	SettingTierFreeKeyDays      = "tier_free_key_days"
+	SettingTierFreeDailyTracks  = "tier_free_daily_tracks"
+	SettingTierFreeDailyMB      = "tier_free_daily_mb"
+	SettingTierFreeSlots        = "tier_free_slots"
+	SettingTierFreeUnlimited    = "tier_free_unlimited"
+	SettingTierFreeVaultQuotaGB = "tier_free_vault_quota_gb"
+
+	SettingTierProKeyDays      = "tier_pro_key_days"
+	SettingTierProDailyTracks  = "tier_pro_daily_tracks"
+	SettingTierProDailyMB      = "tier_pro_daily_mb"
+	SettingTierProSlots        = "tier_pro_slots"
+	SettingTierProUnlimited    = "tier_pro_unlimited"
+	SettingTierProVaultQuotaGB = "tier_pro_vault_quota_gb"
+
+	SettingTierPremiumKeyDays      = "tier_premium_key_days"
+	SettingTierPremiumDailyTracks  = "tier_premium_daily_tracks"
+	SettingTierPremiumDailyMB      = "tier_premium_daily_mb"
+	SettingTierPremiumSlots        = "tier_premium_slots"
+	SettingTierPremiumUnlimited    = "tier_premium_unlimited"
+	SettingTierPremiumVaultQuotaGB = "tier_premium_vault_quota_gb"
 )
+
+// TierTemplate adalah aturan key dan kuota Vault bawaan untuk satu tier.
+// Nilai 0 pada DailyTracks/DailyMB/Slots berarti mengikuti batas global server.
+type TierTemplate struct {
+	KeyDays      int
+	DailyTracks  int
+	DailyMB      int
+	Slots        int
+	Unlimited    bool
+	VaultQuotaGB int
+}
 
 // DefaultSettings dipakai sebagai cadangan bila baris settings belum di-seed
 // (mis. pemanggil memakai DB yang belum lewat LoadSettings). Nilainya sama
@@ -52,9 +85,30 @@ var DefaultSettings = Settings{
 	DownloadPro:       1,
 	DownloadPremium:   1,
 	AllowRegistration: 1,
+
+	TierFreeKeyDays:      7,
+	TierFreeDailyTracks:  20,
+	TierFreeDailyMB:      1024,
+	TierFreeSlots:        1,
+	TierFreeUnlimited:    0,
+	TierFreeVaultQuotaGB: 1,
+
+	TierProKeyDays:      30,
+	TierProDailyTracks:  60,
+	TierProDailyMB:      5120,
+	TierProSlots:        2,
+	TierProUnlimited:    0,
+	TierProVaultQuotaGB: 10,
+
+	TierPremiumKeyDays:      30,
+	TierPremiumDailyTracks:  0,
+	TierPremiumDailyMB:      0,
+	TierPremiumSlots:        0,
+	TierPremiumUnlimited:    1,
+	TierPremiumVaultQuotaGB: 20,
 }
 
-// Settings adalah enam angka runtime yang boleh diubah admin. Sumber kebenaran
+// Settings adalah angka runtime yang boleh diubah admin. Sumber kebenaran
 // adalah tabel settings, bukan env; env hanya nilai seed saat boot.
 type Settings struct {
 	DurasiMaksimalKey int // hari, 1..30 — default dan maksimum masa berlaku key
@@ -70,6 +124,60 @@ type Settings struct {
 	DownloadPro       int // izin unduh/offline untuk tier pro (0/1)
 	DownloadPremium   int // izin unduh/offline untuk tier premium (0/1)
 	AllowRegistration int // izin pendaftaran akun publik (0/1)
+
+	TierFreeKeyDays      int
+	TierFreeDailyTracks  int
+	TierFreeDailyMB      int
+	TierFreeSlots        int
+	TierFreeUnlimited    int
+	TierFreeVaultQuotaGB int
+
+	TierProKeyDays      int
+	TierProDailyTracks  int
+	TierProDailyMB      int
+	TierProSlots        int
+	TierProUnlimited    int
+	TierProVaultQuotaGB int
+
+	TierPremiumKeyDays      int
+	TierPremiumDailyTracks  int
+	TierPremiumDailyMB      int
+	TierPremiumSlots        int
+	TierPremiumUnlimited    int
+	TierPremiumVaultQuotaGB int
+}
+
+// TemplateFor mengembalikan template key & kuota Vault untuk tier tertentu.
+func (s Settings) TemplateFor(t Tier) TierTemplate {
+	switch t {
+	case TierPro:
+		return TierTemplate{
+			KeyDays:      s.TierProKeyDays,
+			DailyTracks:  s.TierProDailyTracks,
+			DailyMB:      s.TierProDailyMB,
+			Slots:        s.TierProSlots,
+			Unlimited:    s.TierProUnlimited != 0,
+			VaultQuotaGB: s.TierProVaultQuotaGB,
+		}
+	case TierPremium:
+		return TierTemplate{
+			KeyDays:      s.TierPremiumKeyDays,
+			DailyTracks:  s.TierPremiumDailyTracks,
+			DailyMB:      s.TierPremiumDailyMB,
+			Slots:        s.TierPremiumSlots,
+			Unlimited:    s.TierPremiumUnlimited != 0,
+			VaultQuotaGB: s.TierPremiumVaultQuotaGB,
+		}
+	default:
+		return TierTemplate{
+			KeyDays:      s.TierFreeKeyDays,
+			DailyTracks:  s.TierFreeDailyTracks,
+			DailyMB:      s.TierFreeDailyMB,
+			Slots:        s.TierFreeSlots,
+			Unlimited:    s.TierFreeUnlimited != 0,
+			VaultQuotaGB: s.TierFreeVaultQuotaGB,
+		}
+	}
 }
 
 // StreamAllowed melaporkan apakah tier boleh streaming katalog global.
@@ -113,13 +221,36 @@ var settingBounds = map[string]bound{
 	SettingDownloadPro:       {0, 1},
 	SettingDownloadPremium:   {0, 1},
 	SettingAllowRegistration: {0, 1},
+
+	SettingTierFreeKeyDays:      {1, 30},
+	SettingTierFreeDailyTracks:  {0, 1000},
+	SettingTierFreeDailyMB:      {0, 1024000},
+	SettingTierFreeSlots:        {0, 64},
+	SettingTierFreeUnlimited:    {0, 1},
+	SettingTierFreeVaultQuotaGB: {0, 10000},
+
+	SettingTierProKeyDays:      {1, 30},
+	SettingTierProDailyTracks:  {0, 1000},
+	SettingTierProDailyMB:      {0, 1024000},
+	SettingTierProSlots:        {0, 64},
+	SettingTierProUnlimited:    {0, 1},
+	SettingTierProVaultQuotaGB: {0, 10000},
+
+	SettingTierPremiumKeyDays:      {1, 30},
+	SettingTierPremiumDailyTracks:  {0, 1000},
+	SettingTierPremiumDailyMB:      {0, 1024000},
+	SettingTierPremiumSlots:        {0, 64},
+	SettingTierPremiumUnlimited:    {0, 1},
+	SettingTierPremiumVaultQuotaGB: {0, 10000},
 }
 
 // IsBooleanSetting melaporkan apakah setelan adalah flag 0/1.
 func IsBooleanSetting(name string) bool {
 	switch name {
 	case SettingStreamFree, SettingStreamPro, SettingStreamPremium,
-		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium, SettingAllowRegistration:
+		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium,
+		SettingAllowRegistration,
+		SettingTierFreeUnlimited, SettingTierProUnlimited, SettingTierPremiumUnlimited:
 		return true
 	}
 	return false
@@ -150,6 +281,27 @@ var settingSeedFn = map[string]func(*config.Config) int{
 	SettingDownloadPro:       func(*config.Config) int { return 1 },
 	SettingDownloadPremium:   func(*config.Config) int { return 1 },
 	SettingAllowRegistration: func(*config.Config) int { return 1 },
+
+	SettingTierFreeKeyDays:      func(*config.Config) int { return DefaultSettings.TierFreeKeyDays },
+	SettingTierFreeDailyTracks:  func(*config.Config) int { return DefaultSettings.TierFreeDailyTracks },
+	SettingTierFreeDailyMB:      func(*config.Config) int { return DefaultSettings.TierFreeDailyMB },
+	SettingTierFreeSlots:        func(*config.Config) int { return DefaultSettings.TierFreeSlots },
+	SettingTierFreeUnlimited:    func(*config.Config) int { return DefaultSettings.TierFreeUnlimited },
+	SettingTierFreeVaultQuotaGB: func(*config.Config) int { return DefaultSettings.TierFreeVaultQuotaGB },
+
+	SettingTierProKeyDays:      func(*config.Config) int { return DefaultSettings.TierProKeyDays },
+	SettingTierProDailyTracks:  func(*config.Config) int { return DefaultSettings.TierProDailyTracks },
+	SettingTierProDailyMB:      func(*config.Config) int { return DefaultSettings.TierProDailyMB },
+	SettingTierProSlots:        func(*config.Config) int { return DefaultSettings.TierProSlots },
+	SettingTierProUnlimited:    func(*config.Config) int { return DefaultSettings.TierProUnlimited },
+	SettingTierProVaultQuotaGB: func(*config.Config) int { return DefaultSettings.TierProVaultQuotaGB },
+
+	SettingTierPremiumKeyDays:      func(*config.Config) int { return DefaultSettings.TierPremiumKeyDays },
+	SettingTierPremiumDailyTracks:  func(*config.Config) int { return DefaultSettings.TierPremiumDailyTracks },
+	SettingTierPremiumDailyMB:      func(*config.Config) int { return DefaultSettings.TierPremiumDailyMB },
+	SettingTierPremiumSlots:        func(*config.Config) int { return DefaultSettings.TierPremiumSlots },
+	SettingTierPremiumUnlimited:    func(*config.Config) int { return DefaultSettings.TierPremiumUnlimited },
+	SettingTierPremiumVaultQuotaGB: func(*config.Config) int { return DefaultSettings.TierPremiumVaultQuotaGB },
 }
 
 // TTL cache settings: perubahan admin berlaku untuk request berikutnya, dengan
@@ -305,6 +457,42 @@ func loadSettings(db *sql.DB) (Settings, error) {
 			s.DownloadPremium = n
 		case SettingAllowRegistration:
 			s.AllowRegistration = n
+		case SettingTierFreeKeyDays:
+			s.TierFreeKeyDays = n
+		case SettingTierFreeDailyTracks:
+			s.TierFreeDailyTracks = n
+		case SettingTierFreeDailyMB:
+			s.TierFreeDailyMB = n
+		case SettingTierFreeSlots:
+			s.TierFreeSlots = n
+		case SettingTierFreeUnlimited:
+			s.TierFreeUnlimited = n
+		case SettingTierFreeVaultQuotaGB:
+			s.TierFreeVaultQuotaGB = n
+		case SettingTierProKeyDays:
+			s.TierProKeyDays = n
+		case SettingTierProDailyTracks:
+			s.TierProDailyTracks = n
+		case SettingTierProDailyMB:
+			s.TierProDailyMB = n
+		case SettingTierProSlots:
+			s.TierProSlots = n
+		case SettingTierProUnlimited:
+			s.TierProUnlimited = n
+		case SettingTierProVaultQuotaGB:
+			s.TierProVaultQuotaGB = n
+		case SettingTierPremiumKeyDays:
+			s.TierPremiumKeyDays = n
+		case SettingTierPremiumDailyTracks:
+			s.TierPremiumDailyTracks = n
+		case SettingTierPremiumDailyMB:
+			s.TierPremiumDailyMB = n
+		case SettingTierPremiumSlots:
+			s.TierPremiumSlots = n
+		case SettingTierPremiumUnlimited:
+			s.TierPremiumUnlimited = n
+		case SettingTierPremiumVaultQuotaGB:
+			s.TierPremiumVaultQuotaGB = n
 		}
 	}
 	if err := rows.Err(); err != nil {

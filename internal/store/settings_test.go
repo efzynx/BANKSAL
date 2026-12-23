@@ -24,19 +24,37 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 		t.Fatalf("LoadSettings: %v", err)
 	}
 	want := Settings{
-		DurasiMaksimalKey: 30,
-		KuotaPerIP:        111,
-		KuotaMaksPerKey:   44,
-		BudgetHarian:      9,
-		StreamBersamaan:   4,
-		BuatKeyPerJam:     7,
-		StreamFree:        1,
-		StreamPro:         1,
-		StreamPremium:     1,
-		DownloadFree:      0,
-		DownloadPro:       1,
-		DownloadPremium:   1,
-		AllowRegistration: 1,
+		DurasiMaksimalKey:       30,
+		KuotaPerIP:              111,
+		KuotaMaksPerKey:         44,
+		BudgetHarian:            9,
+		StreamBersamaan:         4,
+		BuatKeyPerJam:           7,
+		StreamFree:              1,
+		StreamPro:               1,
+		StreamPremium:           1,
+		DownloadFree:            0,
+		DownloadPro:             1,
+		DownloadPremium:         1,
+		AllowRegistration:       1,
+		TierFreeKeyDays:         DefaultSettings.TierFreeKeyDays,
+		TierFreeDailyTracks:     DefaultSettings.TierFreeDailyTracks,
+		TierFreeDailyMB:         DefaultSettings.TierFreeDailyMB,
+		TierFreeSlots:           DefaultSettings.TierFreeSlots,
+		TierFreeUnlimited:       DefaultSettings.TierFreeUnlimited,
+		TierFreeVaultQuotaGB:    DefaultSettings.TierFreeVaultQuotaGB,
+		TierProKeyDays:          DefaultSettings.TierProKeyDays,
+		TierProDailyTracks:      DefaultSettings.TierProDailyTracks,
+		TierProDailyMB:          DefaultSettings.TierProDailyMB,
+		TierProSlots:            DefaultSettings.TierProSlots,
+		TierProUnlimited:        DefaultSettings.TierProUnlimited,
+		TierProVaultQuotaGB:     DefaultSettings.TierProVaultQuotaGB,
+		TierPremiumKeyDays:      DefaultSettings.TierPremiumKeyDays,
+		TierPremiumDailyTracks:  DefaultSettings.TierPremiumDailyTracks,
+		TierPremiumDailyMB:      DefaultSettings.TierPremiumDailyMB,
+		TierPremiumSlots:        DefaultSettings.TierPremiumSlots,
+		TierPremiumUnlimited:    DefaultSettings.TierPremiumUnlimited,
+		TierPremiumVaultQuotaGB: DefaultSettings.TierPremiumVaultQuotaGB,
 	}
 	if s != want {
 		t.Fatalf("Settings = %+v, mau %+v", s, want)
@@ -46,8 +64,8 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatalf("hitung settings: %v", err)
 	}
-	if n != 13 {
-		t.Fatalf("baris settings = %d, mau 13", n)
+	if n != 31 {
+		t.Fatalf("baris settings = %d, mau 31", n)
 	}
 
 	if _, err := LoadSettings(nil, cfg); err == nil {

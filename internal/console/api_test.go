@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -640,6 +641,116 @@ func TestAPISettingsValidation(t *testing.T) {
 	resp, body = owner.do(http.MethodPut, "/api/v1/settings", valid(), owner.csrfHeader())
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"durasi_maksimal_key":21`) || !strings.Contains(body, `"kuota_per_ip":90`) {
 		t.Fatalf("PUT settings sah = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestAPITierTemplatesAndAdminAvatarURL(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	memberPw := strings.Join([]string{"tier", "member", "pw"}, "-")
+	mUser := h.newMember("tiertest", memberPw)
+	member := newAPIClient(t, h)
+	member.login("tiertest", memberPw)
+
+	// Set avatar untuk member dan pastikan GET /api/v1/users memuat avatar_url.
+	png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	if err := store.SetUserAvatar(h.db, mUser.ID, "image/png", png); err != nil {
+		t.Fatalf("set avatar: %v", err)
+	}
+	resp, body := owner.do(http.MethodGet, "/api/v1/users", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "/api/v1/users/"+strconv.FormatInt(mUser.ID, 10)+"/avatar?v=") {
+		t.Fatalf("GET /api/v1/users harus memuat avatar_url member: %d %s", resp.StatusCode, body)
+	}
+
+	// GET /api/v1/settings menyertakan tier_templates default.
+	resp, body = owner.do(http.MethodGet, "/api/v1/settings", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"tier_templates"`) || !strings.Contains(body, `"vault_quota_gb":10`) {
+		t.Fatalf("GET settings tier_templates = %d %s", resp.StatusCode, body)
+	}
+
+	// Validasi batas template tier → 400.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"tier_templates": map[string]any{
+			"free": map[string]any{"key_days": 99},
+		},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"tier_templates.free.key_days"`) {
+		t.Fatalf("bad tier template = %d %s, mau 400", resp.StatusCode, body)
+	}
+
+	// Simpan template kustom untuk free dan pro.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       20,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"tier_templates": map[string]any{
+			"free": map[string]any{
+				"key_days":       5,
+				"daily_tracks":   12,
+				"daily_mb":       512,
+				"slots":          1,
+				"unlimited":      false,
+				"vault_quota_gb": 2,
+			},
+			"pro": map[string]any{
+				"key_days":       14,
+				"daily_tracks":   40,
+				"daily_mb":       4096,
+				"slots":          2,
+				"unlimited":      false,
+				"vault_quota_gb": 15,
+			},
+			"premium": map[string]any{
+				"key_days":       30,
+				"daily_tracks":   0,
+				"daily_mb":       0,
+				"slots":          0,
+				"unlimited":      true,
+				"vault_quota_gb": 50,
+			},
+		},
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT tier templates = %d %s", resp.StatusCode, body)
+	}
+
+	// Member (free) membuat key → otomatis ikut template free.
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Free Auto"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member free create key = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"days_total":5`) || !strings.Contains(body, `"daily_tracks":12`) || !strings.Contains(body, `"daily_mb":512`) || !strings.Contains(body, `"slots":1`) {
+		t.Fatalf("key free tidak mengikuti template: %s", body)
+	}
+
+	// Naikkan tier member ke pro → key baru otomatis ikut template pro.
+	pro := store.TierPro
+	if err := store.UpdateUserQuota(h.db, mUser.ID, store.UserQuotaPatch{Tier: &pro}); err != nil {
+		t.Fatalf("update tier pro: %v", err)
+	}
+	resp, body = member.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Pro Auto"}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("member pro create key = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"days_total":14`) || !strings.Contains(body, `"daily_tracks":40`) || !strings.Contains(body, `"daily_mb":4096`) || !strings.Contains(body, `"slots":2`) {
+		t.Fatalf("key pro tidak mengikuti template: %s", body)
+	}
+
+	// Owner membuat key dengan tier="premium" → otomatis unlimited=true.
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{"name": "Prem Tpl", "tier": "premium"}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"unlimited":true`) {
+		t.Fatalf("owner create key with tier=premium = %d %s", resp.StatusCode, body)
 	}
 }
 
