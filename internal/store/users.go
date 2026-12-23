@@ -739,13 +739,13 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 			now = time.Now().Unix()
 		}
 		var tracks, mb, slots any
-		if sync.DailyTracks != nil && *sync.DailyTracks > 0 {
+		if sync.DailyTracks != nil && (*sync.DailyTracks == KeyLimitUnlimited || *sync.DailyTracks > 0) {
 			tracks = *sync.DailyTracks
 		}
-		if sync.DailyMB != nil && *sync.DailyMB > 0 {
+		if sync.DailyMB != nil && (*sync.DailyMB == KeyLimitUnlimited || *sync.DailyMB > 0) {
 			mb = *sync.DailyMB
 		}
-		if sync.Slots != nil && *sync.Slots > 0 {
+		if sync.Slots != nil && (*sync.Slots == KeyLimitUnlimited || *sync.Slots > 0) {
 			slots = *sync.Slots
 		}
 		res, err := tx.Exec(

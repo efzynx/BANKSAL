@@ -334,7 +334,7 @@
       if (Number(form[key]) !== Number(initial[key])) n += 1;
     }
     if (initialTemplates) {
-      for (const tier of ['free', 'pro', 'premium'] as UserTier[]) {
+      for (const tier of ['free', 'pro', 'premium'] as Array<'free' | 'pro' | 'premium'>) {
         const a = templates[tier];
         const b = initialTemplates[tier];
         if (
@@ -453,7 +453,7 @@
         };
       }
     }
-    for (const tier of ['free', 'pro', 'premium'] as UserTier[]) {
+    for (const tier of ['free', 'pro', 'premium'] as Array<'free' | 'pro' | 'premium'>) {
       const tpl = templates[tier];
       const checks: Array<[string, number, number, number]> = [
         ['key_days', Number(tpl.key_days), 1, 30],
@@ -491,9 +491,18 @@
 
     saving = true;
     try {
+      const normForm = normalize(form);
+      // Editor tier dinamis (/api/v1/tiers) menjadi sumber kebenaran untuk izin
+      // stream/download & template tier, jadi simpan pengaturan global tidak mengirim
+      // nilai warisan stream_*/download_*/tier_templates yang bisa menimpa tier.
       const res = await api.putSettings({
-        ...normalize(form),
-        tier_templates: cloneTemplates(templates),
+        durasi_maksimal_key: normForm.durasi_maksimal_key,
+        kuota_per_ip: normForm.kuota_per_ip,
+        kuota_maks_per_key: normForm.kuota_maks_per_key,
+        budget_harian: normForm.budget_harian,
+        stream_bersamaan: normForm.stream_bersamaan,
+        buat_key_per_jam: normForm.buat_key_per_jam,
+        allow_registration: normForm.allow_registration,
       });
       const norm = normalize(res.settings);
       const tpls = cloneTemplates(res.tier_templates ?? templates);

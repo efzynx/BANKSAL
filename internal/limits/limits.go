@@ -202,6 +202,10 @@ func (l *Limits) Close() {
 // Urutan §7: unlimited → override key → per-IP → budget global. Override hanya
 // memperketat: begitu satu lapisan menolak, tidak ada lapisan di bawahnya yang
 // bisa melonggarkan.
+func isUnlimitedKeyLimit(p *int) bool {
+	return p != nil && *p == store.KeyLimitUnlimited
+}
+
 func (l *Limits) Verdict(ipHash string, k *store.Key, trackID string) (reason string, retryAfter int) {
 	if l == nil || k == nil || k.Unlimited {
 		return "", 0
@@ -210,13 +214,16 @@ func (l *Limits) Verdict(ipHash string, k *store.Key, trackID string) (reason st
 	st := l.settingsNow()
 	retry := config.SecondsToWIBMidnight(l.now())
 
-	// 1. Override per key (bila non-NULL dan > 0).
+	tracksUnlimited := isUnlimitedKeyLimit(k.DailyTracks)
+	mbUnlimited := isUnlimitedKeyLimit(k.DailyMB)
+
+	// 1. Override per key (bila non-NULL dan > 0; -1 = tanpa batas untuk dimensi ini saja).
 	l.withKey(ds, k.ID, func(ks *keyState) {
-		if k.DailyMB != nil && *k.DailyMB > 0 && ks.bytes >= int64(*k.DailyMB)*mib {
+		if !mbUnlimited && k.DailyMB != nil && *k.DailyMB > 0 && ks.bytes >= int64(*k.DailyMB)*mib {
 			reason = ReasonDailyBudget
 			return
 		}
-		if k.DailyTracks != nil && *k.DailyTracks > 0 {
+		if !tracksUnlimited && k.DailyTracks != nil && *k.DailyTracks > 0 {
 			if _, known := ks.tracks[trackID]; !known {
 				if ks.seededTracks+int64(len(ks.tracks)) >= int64(*k.DailyTracks) {
 					reason = ReasonDailyTracks
@@ -228,8 +235,9 @@ func (l *Limits) Verdict(ipHash string, k *store.Key, trackID string) (reason st
 		return reason, retry
 	}
 
-	// 2. Kuota per IP — fairness, berlaku juga untuk key yang punya override.
-	if st.KuotaPerIP > 0 {
+	// 2. Kuota per IP — fairness, berlaku juga untuk key yang punya override,
+	// kecuali opsi track tanpa batas diaktifkan pada tier key.
+	if !tracksUnlimited && st.KuotaPerIP > 0 {
 		l.withIP(ds, ipHash, func(ip *ipState) {
 			if _, known := ip.tracks[trackID]; known {
 				return
@@ -244,8 +252,8 @@ func (l *Limits) Verdict(ipHash string, k *store.Key, trackID string) (reason st
 	}
 
 	// 3. Budget byte global — tagihan. Stream yang sedang berjalan dibiarkan
-	// selesai; hanya track baru yang ditolak.
-	if st.BudgetHarian > 0 && ds.global.Load() >= int64(st.BudgetHarian)*gib {
+	// selesai; hanya track baru yang ditolak kecuali opsi MB tanpa batas aktif.
+	if !mbUnlimited && st.BudgetHarian > 0 && ds.global.Load() >= int64(st.BudgetHarian)*gib {
 		return ReasonDailyBudget, retry
 	}
 	return "", 0
@@ -266,6 +274,7 @@ func (l *Limits) Book(ipHash string, k *store.Key, trackID string) bool {
 	}
 	ds := l.stateNow()
 	st := l.settingsNow()
+	tracksUnlimited := isUnlimitedKeyLimit(k.DailyTracks)
 
 	admitted := false
 	newlyBooked := false
@@ -274,7 +283,7 @@ func (l *Limits) Book(ipHash string, k *store.Key, trackID string) bool {
 			admitted = true
 			return
 		}
-		if st.KuotaPerIP > 0 && ip.seededTracks+int64(len(ip.tracks)) >= int64(st.KuotaPerIP) {
+		if !tracksUnlimited && st.KuotaPerIP > 0 && ip.seededTracks+int64(len(ip.tracks)) >= int64(st.KuotaPerIP) {
 			return
 		}
 		ip.tracks[trackID] = struct{}{}
@@ -289,7 +298,7 @@ func (l *Limits) Book(ipHash string, k *store.Key, trackID string) bool {
 		if _, known := ks.tracks[trackID]; known {
 			return
 		}
-		if k.DailyTracks != nil && *k.DailyTracks > 0 &&
+		if !tracksUnlimited && k.DailyTracks != nil && *k.DailyTracks > 0 &&
 			ks.seededTracks+int64(len(ks.tracks)) >= int64(*k.DailyTracks) {
 			return
 		}
@@ -322,9 +331,8 @@ func (l *Limits) AcquireMedia(ipHash string, k *store.Key, trackID string) (rele
 	if l == nil {
 		return noop, true
 	}
-	// Unlimited adalah key operator sendiri: tanpa kuota, tanpa kedaluwarsa,
-	// dan tanpa batas slot (§7.4).
-	if k != nil && k.Unlimited {
+	// Unlimited penuh atau opsi slot tanpa batas melewati batas konkurensi stream.
+	if k != nil && (k.Unlimited || isUnlimitedKeyLimit(k.Slots)) {
 		return noop, true
 	}
 	st := l.settingsNow()

@@ -563,6 +563,24 @@ func SetSettings(db *sql.DB, values map[string]string) error {
 	}
 	defer tx.Rollback()
 
+	prev := make(map[string]int, len(parsed))
+	rows, err := tx.Query(`SELECT k, v FROM settings`)
+	if err != nil {
+		return fmt.Errorf("store: baca setelan lama: %w", err)
+	}
+	for rows.Next() {
+		var k, v string
+		if serr := rows.Scan(&k, &v); serr == nil {
+			if n, aerr := strconv.Atoi(strings.TrimSpace(v)); aerr == nil {
+				prev[k] = n
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("store: iterasi setelan lama: %w", err)
+	}
+	rows.Close()
 	for k, n := range parsed {
 		if _, err := tx.Exec(
 			`INSERT INTO settings (k, v) VALUES (?, ?)
@@ -572,7 +590,7 @@ func SetSettings(db *sql.DB, values map[string]string) error {
 			return fmt.Errorf("store: tulis setelan %s: %w", k, err)
 		}
 	}
-	if err := syncLegacySettingsToTiersTx(tx, parsed); err != nil {
+	if err := syncLegacySettingsToTiersTx(tx, prev, parsed); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

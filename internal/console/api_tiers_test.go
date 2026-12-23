@@ -51,6 +51,17 @@ func TestAPICustomTiersCRUDAndEnforcement(t *testing.T) {
 		t.Fatalf("slug invalid = %d, mau 400", resp.StatusCode)
 	}
 
+	// Validasi slug reserved "vvip" ditolak saat create.
+	resp, _ = owner.do(http.MethodPost, "/api/v1/tiers", map[string]any{
+		"slug":        "vvip",
+		"name":        "Legacy VVIP",
+		"badge_color": "gold",
+		"key_days":    30,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("slug reserved vvip = %d, mau 400", resp.StatusCode)
+	}
+
 	// Buat tier kustom "family" dengan unlimited per opsi.
 	resp, body = owner.do(http.MethodPost, "/api/v1/tiers", map[string]any{
 		"slug":                   "family",
@@ -113,13 +124,122 @@ func TestAPICustomTiersCRUDAndEnforcement(t *testing.T) {
 		t.Fatalf("detail user family tak lengkap: %s", body)
 	}
 
-	// Key aktif member di-sinkronkan ke unlimited per opsi (NULL), tetapi flag unlimited key tetap false untuk member.
+	// Key aktif member di-sinkronkan ke sentinel unlimited per opsi (-1),
+	// tetapi flag unlimited penuh tetap false untuk member.
 	synced, err := store.FindByID(h.db, keyResp.Key.ID)
 	if err != nil {
 		t.Fatalf("FindByID: %v", err)
 	}
-	if synced.DailyTracks != nil || synced.DailyMB != nil || synced.Slots != nil || synced.Unlimited {
+	if synced.DailyTracks == nil || *synced.DailyTracks != store.KeyLimitUnlimited ||
+		synced.DailyMB == nil || *synced.DailyMB != store.KeyLimitUnlimited ||
+		synced.Slots == nil || *synced.Slots != store.KeyLimitUnlimited ||
+		synced.Unlimited {
 		t.Fatalf("key family tak sesuai: %+v", synced)
+	}
+
+	// Mengubah tier yang sudah dipakai member harus langsung memperbarui kuota, BYO, dan key aktif member.
+	resp, body = owner.do(http.MethodPut, "/api/v1/tiers/family", map[string]any{
+		"name":                   "Family Plus",
+		"badge_color":            "emerald",
+		"sort_order":             40,
+		"is_default":             false,
+		"can_stream":             true,
+		"can_download":           true,
+		"exempt_stream_quota":    true,
+		"byo_enabled":            false,
+		"vault_quota_gb":         25,
+		"vault_unlimited":        false,
+		"key_days":               30,
+		"daily_tracks":           8,
+		"daily_tracks_unlimited": false,
+		"daily_mb":               1536,
+		"daily_mb_unlimited":     false,
+		"slots":                  3,
+		"slots_unlimited":        false,
+		"key_unlimited":          false,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/tiers/family = %d %s", resp.StatusCode, body)
+	}
+	updatedMember, err := store.UserByID(h.db, mUser.ID)
+	if err != nil {
+		t.Fatalf("UserByID: %v", err)
+	}
+	if updatedMember.StorageQuotaBytes != int64(25)<<30 || updatedMember.BYOStorageEnabled {
+		t.Fatalf("member tidak terpropagasi dari UpdateTier: %+v", updatedMember)
+	}
+	resynced, err := store.FindByID(h.db, keyResp.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID resynced: %v", err)
+	}
+	if resynced.DailyTracks == nil || *resynced.DailyTracks != 8 ||
+		resynced.DailyMB == nil || *resynced.DailyMB != 1536 ||
+		resynced.Slots == nil || *resynced.Slots != 3 {
+		t.Fatalf("key aktif tidak terpropagasi dari UpdateTier: tracks=%v mb=%v slots=%v", resynced.DailyTracks, resynced.DailyMB, resynced.Slots)
+	}
+
+	// Kembalikan family ke vault_unlimited=true agar cek kuota Vault di bawah terverifikasi.
+	resp, body = owner.do(http.MethodPut, "/api/v1/tiers/family", map[string]any{
+		"name":                   "Family VIP",
+		"badge_color":            "violet",
+		"sort_order":             40,
+		"is_default":             false,
+		"can_stream":             true,
+		"can_download":           true,
+		"exempt_stream_quota":    true,
+		"byo_enabled":            true,
+		"vault_quota_gb":         0,
+		"vault_unlimited":        true,
+		"key_days":               30,
+		"daily_tracks":           0,
+		"daily_tracks_unlimited": true,
+		"daily_mb":               0,
+		"daily_mb_unlimited":     true,
+		"slots":                  0,
+		"slots_unlimited":        true,
+		"key_unlimited":          true,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/tiers/family restore = %d %s", resp.StatusCode, body)
+	}
+
+	// Edit tier bawaan "free" (aktifkan download), lalu simpan pengaturan global
+	// dengan nilai warisan lama (download_free=0): perubahan tier TIDAK boleh tertimpa.
+	resp, body = owner.do(http.MethodPut, "/api/v1/tiers/free", map[string]any{
+		"name":           "Free",
+		"badge_color":    "neutral",
+		"sort_order":     10,
+		"is_default":     true,
+		"can_stream":     true,
+		"can_download":   true,
+		"vault_quota_gb": 1,
+		"key_days":       7,
+		"daily_tracks":   20,
+		"daily_mb":       1024,
+		"slots":          1,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/tiers/free = %d %s", resp.StatusCode, body)
+	}
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"durasi_maksimal_key": 30,
+		"kuota_per_ip":        120,
+		"kuota_maks_per_key":  60,
+		"budget_harian":       25,
+		"stream_bersamaan":    3,
+		"buat_key_per_jam":    5,
+		"allow_registration":  1,
+		"download_free":       0,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/settings = %d %s", resp.StatusCode, body)
+	}
+	freeAfter, err := store.TierBySlug(h.db, "free")
+	if err != nil {
+		t.Fatalf("TierBySlug free: %v", err)
+	}
+	if !freeAfter.CanDownload {
+		t.Fatalf("perubahan tier free.can_download tertimpa simpan settings global: %+v", freeAfter)
 	}
 
 	// Kuota Vault member kini mengikuti vault_unlimited dari tier family.

@@ -768,7 +768,7 @@ export const api = {
 
   getSettings: () => request<ApiSettingsResponse>('GET', '/api/v1/settings'),
 
-  putSettings: (values: ApiSettingsValues & { tier_templates?: ApiTierTemplates }) =>
+  putSettings: (values: Partial<ApiSettingsValues> & { tier_templates?: ApiTierTemplates }) =>
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
 
   getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),

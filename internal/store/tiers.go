@@ -101,18 +101,29 @@ func (d TierDef) Template() TierTemplate {
 }
 
 // TierKeySync mengonversi batas key aktif milik member untuk satu tier.
+// Opsi *_unlimited menghasilkan KeyLimitUnlimited (-1) agar hanya dimensi
+// tersebut yang dilepas dari batas global tanpa mengaktifkan unlimited penuh.
 func (d TierDef) TierKeySync(st Settings, nowUnix int64) *UserKeySyncLimits {
 	sync := &UserKeySyncLimits{NowUnix: nowUnix}
-	if !d.DailyTracksUnlimited && d.DailyTracks > 0 {
+	if d.DailyTracksUnlimited {
+		v := KeyLimitUnlimited
+		sync.DailyTracks = &v
+	} else if d.DailyTracks > 0 {
 		v := min(d.DailyTracks, st.KuotaMaksPerKey)
 		sync.DailyTracks = &v
 	}
-	if !d.DailyMBUnlimited && d.DailyMB > 0 {
+	if d.DailyMBUnlimited {
+		v := KeyLimitUnlimited
+		sync.DailyMB = &v
+	} else if d.DailyMB > 0 {
 		if v := min(d.DailyMB, st.BudgetHarian*1024); v > 0 {
 			sync.DailyMB = &v
 		}
 	}
-	if !d.SlotsUnlimited && d.Slots > 0 {
+	if d.SlotsUnlimited {
+		v := KeyLimitUnlimited
+		sync.Slots = &v
+	} else if d.Slots > 0 {
 		v := d.Slots
 		sync.Slots = &v
 	}
@@ -412,8 +423,13 @@ func ResolveTier(db *sql.DB, st Settings, tier Tier) TierDef {
 
 func validateTierInput(in *TierInput, requireSlug bool) error {
 	in.Slug = NormalizeTierSlug(in.Slug)
-	if requireSlug && !IsValidTierSlug(in.Slug) {
-		return fmt.Errorf("%w: slug tier harus huruf kecil, angka, '-' atau '_' (1–32 karakter)", ErrInvalid)
+	if requireSlug {
+		if !IsValidTierSlug(in.Slug) {
+			return fmt.Errorf("%w: slug tier harus huruf kecil, angka, '-' atau '_' (1–32 karakter)", ErrInvalid)
+		}
+		if in.Slug == "vvip" {
+			return fmt.Errorf("%w: slug \"vvip\" dicadangkan sebagai alias kompatibilitas ke premium", ErrInvalid)
+		}
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 40 {
@@ -518,8 +534,21 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curDefault int
-	if err := tx.QueryRow(`SELECT is_default FROM tiers WHERE slug = ?`, norm).Scan(&curDefault); err != nil {
+	var (
+		curDefault, oldVaultGB, oldVaultUnl, oldBYO int
+		oldTracks, oldTracksUnl, oldMB, oldMBUnl    int
+		oldSlots, oldSlotsUnl, oldKeyUnl            int
+	)
+	if err := tx.QueryRow(`
+		SELECT is_default, vault_quota_gb, vault_unlimited, byo_enabled,
+		       daily_tracks, daily_tracks_unlimited,
+		       daily_mb, daily_mb_unlimited,
+		       slots, slots_unlimited, key_unlimited
+		FROM tiers WHERE slug = ?`, norm).Scan(
+		&curDefault, &oldVaultGB, &oldVaultUnl, &oldBYO,
+		&oldTracks, &oldTracksUnl, &oldMB, &oldMBUnl,
+		&oldSlots, &oldSlotsUnl, &oldKeyUnl,
+	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrTierNotFound
 		}
@@ -553,8 +582,94 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 	); err != nil {
 		return nil, fmt.Errorf("store: ubah tier %q: %w", norm, err)
 	}
+
+	// Propagasikan perubahan kuota/BYO/key ke member non-owner yang sudah memakai tier ini.
+	if oldVaultGB != in.VaultQuotaGB || (oldVaultUnl != 0) != in.VaultUnlimited {
+		quotaBytes := int64(in.VaultQuotaGB) * (1 << 30)
+		if _, err := tx.Exec(
+			`UPDATE users SET storage_quota_bytes = ? WHERE LOWER(tier) = LOWER(?) AND role != 'owner'`,
+			quotaBytes, norm,
+		); err != nil {
+			return nil, fmt.Errorf("store: propagasi kuota vault tier %q: %w", norm, err)
+		}
+	}
+	if (oldBYO != 0) != in.BYOEnabled {
+		if _, err := tx.Exec(
+			`UPDATE users SET byo_storage_enabled = ?, byo_expires_at = NULL WHERE LOWER(tier) = LOWER(?) AND role != 'owner'`,
+			boolInt(in.BYOEnabled), norm,
+		); err != nil {
+			return nil, fmt.Errorf("store: propagasi BYO tier %q: %w", norm, err)
+		}
+	}
+	var syncedKeys int64
+	keyLimitsChanged := oldTracks != in.DailyTracks ||
+		(oldTracksUnl != 0) != in.DailyTracksUnlimited ||
+		oldMB != in.DailyMB ||
+		(oldMBUnl != 0) != in.DailyMBUnlimited ||
+		oldSlots != in.Slots ||
+		(oldSlotsUnl != 0) != in.SlotsUnlimited ||
+		(oldKeyUnl != 0) != in.KeyUnlimited
+	if keyLimitsChanged {
+		st := DefaultSettings
+		srows, serr := tx.Query(`SELECT k, v FROM settings WHERE k IN (?, ?)`, SettingKuotaMaksPerKey, SettingBudgetHarian)
+		if serr == nil {
+			for srows.Next() {
+				var k, v string
+				if scErr := srows.Scan(&k, &v); scErr == nil {
+					if n, aerr := strconv.Atoi(strings.TrimSpace(v)); aerr == nil {
+						switch k {
+						case SettingKuotaMaksPerKey:
+							st.KuotaMaksPerKey = clampSetting(k, n)
+						case SettingBudgetHarian:
+							st.BudgetHarian = clampSetting(k, n)
+						}
+					}
+				}
+			}
+			srows.Close()
+		}
+		updatedDef := TierDef{
+			DailyTracks:          in.DailyTracks,
+			DailyTracksUnlimited: in.DailyTracksUnlimited,
+			DailyMB:              in.DailyMB,
+			DailyMBUnlimited:     in.DailyMBUnlimited,
+			Slots:                in.Slots,
+			SlotsUnlimited:       in.SlotsUnlimited,
+			KeyUnlimited:         in.KeyUnlimited,
+		}
+		sync := updatedDef.TierKeySync(st, now)
+		var tracks, mb, slots any
+		if sync.DailyTracks != nil && (*sync.DailyTracks == KeyLimitUnlimited || *sync.DailyTracks > 0) {
+			tracks = *sync.DailyTracks
+		}
+		if sync.DailyMB != nil && (*sync.DailyMB == KeyLimitUnlimited || *sync.DailyMB > 0) {
+			mb = *sync.DailyMB
+		}
+		if sync.Slots != nil && (*sync.Slots == KeyLimitUnlimited || *sync.Slots > 0) {
+			slots = *sync.Slots
+		}
+		res, err := tx.Exec(
+			`UPDATE keys
+			 SET unlimited = 0,
+			     daily_tracks = ?,
+			     daily_mb = ?,
+			     slots = ?
+			 WHERE user_id IN (SELECT id FROM users WHERE LOWER(tier) = LOWER(?) AND role != 'owner')
+			   AND revoked_at IS NULL
+			   AND expires_at > ?`,
+			tracks, mb, slots, norm, now,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("store: sinkron key aktif tier %q: %w", norm, err)
+		}
+		syncedKeys, _ = res.RowsAffected()
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("store: commit ubah tier %q: %w", norm, err)
+	}
+	if syncedKeys > 0 {
+		bumpKeysVersion()
 	}
 	InvalidateTiers()
 	LogEvent(db, "tier_update", nil, nil, norm)
@@ -601,9 +716,10 @@ func DeleteTier(db *sql.DB, slug string) error {
 	return nil
 }
 
-// syncLegacySettingsToTiersTx menyelaraskan perubahan settings warisan (`stream_*`,
-// `download_*`, `tier_*_*`) ke baris `free`/`pro`/`premium` di tabel `tiers` bila ada.
-func syncLegacySettingsToTiersTx(tx *sql.Tx, parsed map[string]int) error {
+// syncLegacySettingsToTiersTx menyelaraskan HANYA nilai settings warisan yang
+// benar-benar berubah dari nilai tersimpan sebelumnya ke baris `free`/`pro`/`premium`
+// di tabel `tiers`. Tidak menginferensi *_unlimited dari nilai 0 (0 = ikut global).
+func syncLegacySettingsToTiersTx(tx *sql.Tx, prev, parsed map[string]int) error {
 	var exists int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tiers'`).Scan(&exists); err != nil || exists == 0 {
 		return nil
@@ -616,6 +732,9 @@ func syncLegacySettingsToTiersTx(tx *sql.Tx, parsed map[string]int) error {
 		)
 		add := func(settingKey, col string) {
 			if v, ok := parsed[settingKey]; ok {
+				if pv, existed := prev[settingKey]; existed && pv == v {
+					return
+				}
 				sets = append(sets, col+" = ?")
 				args = append(args, v)
 			}
@@ -626,18 +745,9 @@ func syncLegacySettingsToTiersTx(tx *sql.Tx, parsed map[string]int) error {
 		add("tier_"+prefix+"_vault_quota_gb", "vault_quota_gb")
 		add("tier_"+prefix+"_unlimited", "key_unlimited")
 		add("tier_"+prefix+"_byo_enabled", "byo_enabled")
-		if v, ok := parsed["tier_"+prefix+"_daily_tracks"]; ok {
-			sets = append(sets, "daily_tracks = ?", "daily_tracks_unlimited = ?")
-			args = append(args, v, boolInt(v == 0))
-		}
-		if v, ok := parsed["tier_"+prefix+"_daily_mb"]; ok {
-			sets = append(sets, "daily_mb = ?", "daily_mb_unlimited = ?")
-			args = append(args, v, boolInt(v == 0))
-		}
-		if v, ok := parsed["tier_"+prefix+"_slots"]; ok {
-			sets = append(sets, "slots = ?", "slots_unlimited = ?")
-			args = append(args, v, boolInt(v == 0))
-		}
+		add("tier_"+prefix+"_daily_tracks", "daily_tracks")
+		add("tier_"+prefix+"_daily_mb", "daily_mb")
+		add("tier_"+prefix+"_slots", "slots")
 		if len(sets) == 0 {
 			continue
 		}
@@ -722,11 +832,11 @@ CREATE TABLE IF NOT EXISTS tiers (
 			VaultUnlimited:       false,
 			KeyDays:              pick(SettingTierFreeKeyDays, DefaultSettings.TierFreeKeyDays),
 			DailyTracks:          pick(SettingTierFreeDailyTracks, DefaultSettings.TierFreeDailyTracks),
-			DailyTracksUnlimited: pick(SettingTierFreeDailyTracks, DefaultSettings.TierFreeDailyTracks) == 0,
+			DailyTracksUnlimited: false,
 			DailyMB:              pick(SettingTierFreeDailyMB, DefaultSettings.TierFreeDailyMB),
-			DailyMBUnlimited:     pick(SettingTierFreeDailyMB, DefaultSettings.TierFreeDailyMB) == 0,
+			DailyMBUnlimited:     false,
 			Slots:                pick(SettingTierFreeSlots, DefaultSettings.TierFreeSlots),
-			SlotsUnlimited:       pick(SettingTierFreeSlots, DefaultSettings.TierFreeSlots) == 0,
+			SlotsUnlimited:       false,
 			KeyUnlimited:         pick(SettingTierFreeUnlimited, DefaultSettings.TierFreeUnlimited) != 0,
 		},
 		{
@@ -743,11 +853,11 @@ CREATE TABLE IF NOT EXISTS tiers (
 			VaultUnlimited:       false,
 			KeyDays:              pick(SettingTierProKeyDays, DefaultSettings.TierProKeyDays),
 			DailyTracks:          pick(SettingTierProDailyTracks, DefaultSettings.TierProDailyTracks),
-			DailyTracksUnlimited: pick(SettingTierProDailyTracks, DefaultSettings.TierProDailyTracks) == 0,
+			DailyTracksUnlimited: false,
 			DailyMB:              pick(SettingTierProDailyMB, DefaultSettings.TierProDailyMB),
-			DailyMBUnlimited:     pick(SettingTierProDailyMB, DefaultSettings.TierProDailyMB) == 0,
+			DailyMBUnlimited:     false,
 			Slots:                pick(SettingTierProSlots, DefaultSettings.TierProSlots),
-			SlotsUnlimited:       pick(SettingTierProSlots, DefaultSettings.TierProSlots) == 0,
+			SlotsUnlimited:       false,
 			KeyUnlimited:         pick(SettingTierProUnlimited, DefaultSettings.TierProUnlimited) != 0,
 		},
 		{
@@ -764,11 +874,11 @@ CREATE TABLE IF NOT EXISTS tiers (
 			VaultUnlimited:       false,
 			KeyDays:              pick(SettingTierPremiumKeyDays, DefaultSettings.TierPremiumKeyDays),
 			DailyTracks:          pick(SettingTierPremiumDailyTracks, DefaultSettings.TierPremiumDailyTracks),
-			DailyTracksUnlimited: pick(SettingTierPremiumDailyTracks, DefaultSettings.TierPremiumDailyTracks) == 0,
+			DailyTracksUnlimited: false,
 			DailyMB:              pick(SettingTierPremiumDailyMB, DefaultSettings.TierPremiumDailyMB),
-			DailyMBUnlimited:     pick(SettingTierPremiumDailyMB, DefaultSettings.TierPremiumDailyMB) == 0,
+			DailyMBUnlimited:     false,
 			Slots:                pick(SettingTierPremiumSlots, DefaultSettings.TierPremiumSlots),
-			SlotsUnlimited:       pick(SettingTierPremiumSlots, DefaultSettings.TierPremiumSlots) == 0,
+			SlotsUnlimited:       false,
 			KeyUnlimited:         pick(SettingTierPremiumUnlimited, DefaultSettings.TierPremiumUnlimited) != 0,
 		},
 	}
