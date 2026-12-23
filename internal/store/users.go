@@ -78,9 +78,10 @@ const (
 	DefaultFreeQuotaBytes int64 = 1 << 30
 )
 
-// Valid melaporkan apakah t adalah tier yang dikenal.
+// Valid melaporkan apakah t adalah nama tier yang valid secara sintaks.
+// Validasi keberadaan slug di tabel `tiers` dilakukan lewat TierBySlug / UpdateUserQuota.
 func (t Tier) Valid() bool {
-	return t == TierFree || t == TierPro || t == TierPremium
+	return IsValidTierSlug(string(t))
 }
 
 // User adalah satu baris tabel users. PasswordHash adalah PHC argon2id dari
@@ -150,13 +151,14 @@ func (u *User) Active() bool { return u != nil && u.DisabledAt == nil }
 func (u *User) IsOwner() bool { return u != nil && u.Role == RoleOwner }
 
 // CreateUserInput adalah input CreateUser. Role kosong berarti member;
-// DisplayName kosong berarti memakai username; StorageQuotaBytes nil memakai
-// DefaultFreeQuotaBytes; BYOStorageEnabled nil memakai false.
+// DisplayName kosong berarti memakai username; Tier kosong berarti TierFree;
+// StorageQuotaBytes nil memakai DefaultFreeQuotaBytes; BYOStorageEnabled nil memakai false.
 type CreateUserInput struct {
 	Username          string
 	DisplayName       string
 	Password          string
 	Role              Role
+	Tier              Tier
 	StorageQuotaBytes *int64
 	BYOStorageEnabled *bool
 }
@@ -206,6 +208,13 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 	if in.BYOStorageEnabled != nil {
 		byoEnabled = *in.BYOStorageEnabled
 	}
+	tier := Tier(NormalizeTierSlug(string(in.Tier)))
+	if tier == "" {
+		tier = TierFree
+	}
+	if !tier.Valid() {
+		return nil, fmt.Errorf("%w: tier %q", ErrInvalid, in.Tier)
+	}
 
 	now := time.Now().Unix()
 	var id int64
@@ -216,9 +225,9 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 			return nil, fmt.Errorf("store: buat id user acak: %w", gerr)
 		}
 		_, err = db.Exec(
-			`INSERT INTO users (id, username, display_name, password_hash, role, created_at, storage_quota_bytes, byo_storage_enabled)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			cand, username, display, hash, string(role), now, quotaBytes, boolInt(byoEnabled),
+			`INSERT INTO users (id, username, display_name, password_hash, role, tier, created_at, storage_quota_bytes, byo_storage_enabled)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			cand, username, display, hash, string(role), string(tier), now, quotaBytes, boolInt(byoEnabled),
 		)
 		if err == nil {
 			id = cand
@@ -245,7 +254,7 @@ func CreateUser(db *sql.DB, in CreateUserInput) (*User, error) {
 		DisplayName:       display,
 		PasswordHash:      hash,
 		Role:              role,
-		Tier:              TierFree,
+		Tier:              tier,
 		StorageQuotaBytes: quotaBytes,
 		StorageUsedBytes:  0,
 		BYOStorageEnabled: byoEnabled,
@@ -657,11 +666,12 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 		args []any
 	)
 	if patch.Tier != nil {
-		if !patch.Tier.Valid() {
+		norm := Tier(NormalizeTierSlug(string(*patch.Tier)))
+		if !norm.Valid() {
 			return fmt.Errorf("%w: tier %q tidak dikenal", ErrInvalid, *patch.Tier)
 		}
 		sets = append(sets, "tier = ?")
-		args = append(args, string(*patch.Tier))
+		args = append(args, string(norm))
 	}
 	if patch.StorageQuotaBytes != nil {
 		if *patch.StorageQuotaBytes < 0 {
@@ -702,6 +712,13 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 		}
 		return fmt.Errorf("store: baca user #%d: %w", id, err)
 	}
+	if patch.Tier != nil {
+		norm := NormalizeTierSlug(string(*patch.Tier))
+		var exists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM tiers WHERE slug = ?`, norm).Scan(&exists); err == nil && exists == 0 {
+			return fmt.Errorf("%w: tier %q tidak ditemukan", ErrTierNotFound, norm)
+		}
+	}
 
 	if len(sets) > 0 {
 		uArgs := append(append([]any{}, args...), id)
@@ -722,13 +739,13 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 			now = time.Now().Unix()
 		}
 		var tracks, mb, slots any
-		if sync.DailyTracks != nil && *sync.DailyTracks > 0 {
+		if sync.DailyTracks != nil && (*sync.DailyTracks == KeyLimitUnlimited || *sync.DailyTracks > 0) {
 			tracks = *sync.DailyTracks
 		}
-		if sync.DailyMB != nil && *sync.DailyMB > 0 {
+		if sync.DailyMB != nil && (*sync.DailyMB == KeyLimitUnlimited || *sync.DailyMB > 0) {
 			mb = *sync.DailyMB
 		}
-		if sync.Slots != nil && *sync.Slots > 0 {
+		if sync.Slots != nil && (*sync.Slots == KeyLimitUnlimited || *sync.Slots > 0) {
 			slots = *sync.Slots
 		}
 		res, err := tx.Exec(

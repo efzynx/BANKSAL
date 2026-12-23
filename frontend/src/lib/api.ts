@@ -2,7 +2,8 @@
 // agar cookie sesi SameSite=Strict ikut terkirim lintas subdomain, dan selalu
 // menyertakan X-CSRF-Token untuk semua mutasi.
 
-export type UserTier = 'free' | 'pro' | 'premium';
+export type TierBadgeColor = 'neutral' | 'blue' | 'gold' | 'emerald' | 'violet' | 'rose';
+export type UserTier = 'free' | 'pro' | 'premium' | (string & {});
 export type LibraryScope = 'all' | 'global' | 'personal';
 
 export interface ApiUser {
@@ -16,6 +17,8 @@ export interface ApiUser {
   avatar_url?: string;
   role: 'owner' | 'member';
   tier?: UserTier;
+  tier_name?: string;
+  tier_color?: TierBadgeColor;
   can_stream?: boolean;
   can_download?: boolean;
   storage_quota_bytes?: number;
@@ -133,6 +136,9 @@ export interface ApiUserDetail {
   initial: string;
   avatar_url?: string;
   tier?: UserTier;
+  tier_name?: string;
+  tier_color?: TierBadgeColor;
+  quota_unlimited?: boolean;
   storage_quota_bytes?: number;
   storage_used_bytes?: number;
   byo_storage_enabled?: boolean;
@@ -191,9 +197,37 @@ export interface ApiTierTemplates {
   premium: ApiTierTemplate;
 }
 
+export interface ApiTierDef {
+  slug: string;
+  name: string;
+  badge_color: TierBadgeColor;
+  sort_order: number;
+  is_default: boolean;
+  can_stream: boolean;
+  can_download: boolean;
+  exempt_stream_quota: boolean;
+  byo_enabled: boolean;
+  vault_quota_gb: number;
+  vault_unlimited: boolean;
+  key_days: number;
+  daily_tracks: number;
+  daily_tracks_unlimited: boolean;
+  daily_mb: number;
+  daily_mb_unlimited: boolean;
+  slots: number;
+  slots_unlimited: boolean;
+  key_unlimited: boolean;
+  user_count: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export type ApiTierInput = Omit<ApiTierDef, 'user_count' | 'created_at' | 'updated_at'>;
+
 export interface ApiSettingsResponse {
   settings: ApiSettingsValues;
   tier_templates?: ApiTierTemplates;
+  tiers?: ApiTierDef[];
   budget_used: number;
   budget_total: number;
 }
@@ -502,6 +536,8 @@ export interface ApiPersonalToken {
 
 export interface ApiVaultQuota {
   tier: UserTier;
+  tier_name?: string;
+  tier_color?: TierBadgeColor;
   quota_bytes: number;
   quota_unlimited?: boolean;
   used_bytes: number;
@@ -732,7 +768,7 @@ export const api = {
 
   getSettings: () => request<ApiSettingsResponse>('GET', '/api/v1/settings'),
 
-  putSettings: (values: ApiSettingsValues & { tier_templates?: ApiTierTemplates }) =>
+  putSettings: (values: Partial<ApiSettingsValues> & { tier_templates?: ApiTierTemplates }) =>
     request<ApiSettingsResponse>('PUT', '/api/v1/settings', values),
 
   getProfile: () => request<{ user: ApiUser }>('GET', '/api/v1/me/profile'),
@@ -1305,4 +1341,24 @@ export const api = {
 
   patchUserQuota: (id: number, patch: ApiUserQuotaPatch) =>
     request<{ user: ApiUserDetail }>('PATCH', `/api/v1/users/${id}/quota`, patch),
+
+  // ---- Admin Custom Tiers (v12) -------------------------------------------
+
+  listTiers: () =>
+    request<{ tiers: ApiTierDef[]; default_slug: string; colors: TierBadgeColor[] }>(
+      'GET',
+      '/api/v1/tiers',
+    ),
+
+  createTier: (input: ApiTierInput) =>
+    request<{ tier: ApiTierDef }>('POST', '/api/v1/tiers', input),
+
+  updateTier: (slug: string, input: ApiTierInput) =>
+    request<{ tier: ApiTierDef }>('PUT', `/api/v1/tiers/${encodeURIComponent(slug)}`, input),
+
+  deleteTier: (slug: string) =>
+    request<{ deleted: boolean; slug: string }>(
+      'DELETE',
+      `/api/v1/tiers/${encodeURIComponent(slug)}`,
+    ),
 };

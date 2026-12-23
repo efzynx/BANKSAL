@@ -633,10 +633,10 @@ func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
 	}
 
 	if err := Migrate(db); err != nil {
-		t.Fatalf("Migrate v9→v11: %v", err)
+		t.Fatalf("Migrate v9→v%d: %v", SchemaVersion, err)
 	}
-	if got := userVersion(t, db); got != 11 {
-		t.Fatalf("user_version = %d, mau 11", got)
+	if got := userVersion(t, db); got != SchemaVersion {
+		t.Fatalf("user_version = %d, mau %d (SchemaVersion)", got, SchemaVersion)
 	}
 
 	u1, err := UserByName(db, "owner_legacy")

@@ -32,6 +32,11 @@ const (
 	MinPasswordLen = 8
 	// DaySeconds dipakai untuk expires_at = created_at + days * 86400.
 	DaySeconds = 86400
+	// KeyLimitUnlimited adalah sentinel kolom daily_tracks/daily_mb/slots
+	// pada tabel keys agar hanya dimensi tersebut yang tidak dibatasi tanpa
+	// mengaktifkan flag unlimited penuh pada key. Nilai NULL tetap berarti
+	// mengikuti batas global server.
+	KeyLimitUnlimited = -1
 )
 
 // Error yang bisa dibedakan pemanggil (handler/admin).
@@ -225,13 +230,13 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 		return nil, fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, settings.DurasiMaksimalKey)
 	}
 
-	if opts.DailyMB != nil && *opts.DailyMB < 1 {
+	if opts.DailyMB != nil && *opts.DailyMB != KeyLimitUnlimited && *opts.DailyMB < 1 {
 		return nil, fmt.Errorf("%w: daily_mb harus >= 1", ErrInvalid)
 	}
-	if opts.Slots != nil && *opts.Slots < 1 {
+	if opts.Slots != nil && *opts.Slots != KeyLimitUnlimited && *opts.Slots < 1 {
 		return nil, fmt.Errorf("%w: slots harus >= 1", ErrInvalid)
 	}
-	if opts.DailyTracks != nil {
+	if opts.DailyTracks != nil && *opts.DailyTracks != KeyLimitUnlimited {
 		if *opts.DailyTracks < 1 {
 			return nil, fmt.Errorf("%w: daily_tracks harus >= 1", ErrInvalid)
 		}

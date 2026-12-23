@@ -46,15 +46,16 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, params par
 		s.writeError(w, params, ErrGeneric, "Failed to load server policy")
 		return
 	}
-	if !limits.StreamAllowed(st, u, t, isAdmin) {
+	tierDef := store.ResolveTier(s.db, st, u.Tier)
+	if !limits.StreamAllowedTier(tierDef, u, t, isAdmin) {
 		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to stream this track")
 		return
 	}
-	denyReason := limits.DownloadDenyReason(st, u, t, isAdmin)
+	denyReason := limits.DownloadDenyReasonTier(tierDef, u, t, isAdmin)
 	if denyReason != "" && strings.TrimSpace(r.Header.Get("Range")) == "" {
 		msg := "Downloads are disabled for this track; Range streaming is required"
 		if denyReason == limits.DownloadDenyTierUpgrade {
-			msg = "Full track download requires a Pro or Premium tier; Range streaming is required"
+			msg = "Full track download requires a higher tier; Range streaming is required"
 		}
 		s.writeError(w, params, ErrNotAuthorized, msg)
 		return
@@ -82,11 +83,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, params p
 		s.writeError(w, params, ErrGeneric, "Failed to load server policy")
 		return
 	}
-	if !limits.StreamAllowed(st, u, t, isAdmin) {
+	tierDef := store.ResolveTier(s.db, st, u.Tier)
+	if !limits.StreamAllowedTier(tierDef, u, t, isAdmin) {
 		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to access this track")
 		return
 	}
-	denyReason := limits.DownloadDenyReason(st, u, t, isAdmin)
+	denyReason := limits.DownloadDenyReasonTier(tierDef, u, t, isAdmin)
 	if denyReason != "" {
 		msg := "User is not authorized to download this track"
 		if denyReason == limits.DownloadDenyOwnerStreamOnly {
@@ -107,7 +109,9 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExemptFor(u, t, isAdmin)
+	settings, _ := store.LoadSettings(s.db, s.cfg)
+	tierDef := store.ResolveTier(s.db, settings, u.Tier)
+	exempt := limits.TrackExemptTier(tierDef, u, t, isAdmin)
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		if retry > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))

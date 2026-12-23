@@ -586,7 +586,7 @@
     <section class="card stack gap-16">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <h2 class="t-title-md">
-          Kuota penyimpanan · Tier {(quota?.tier ?? 'free').toUpperCase()}
+          Kuota penyimpanan · Tier {quota?.tier_name ?? (quota?.tier ?? 'free').toUpperCase()}
         </h2>
         <span class="track-spec-text track-spec-text--vault">
           {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? 'Tanpa batas' : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}

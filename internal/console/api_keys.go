@@ -407,8 +407,8 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	settings := s.settings()
 	userID := u.ID
 	applyTemplate := func(opts *store.CreateOpts, tier store.Tier, allowUnlimited bool) {
-		tpl := settings.TemplateFor(tier)
-		days := tpl.KeyDays
+		td := store.ResolveTier(s.db, settings, tier)
+		days := td.KeyDays
 		if days < 1 {
 			days = settings.DurasiMaksimalKey
 		}
@@ -417,20 +417,29 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		}
 		opts.Days = days
 		if allowUnlimited {
-			opts.Unlimited = tpl.Unlimited
+			opts.Unlimited = td.KeyUnlimited
 		}
-		if tpl.DailyTracks > 0 {
-			v := min(tpl.DailyTracks, settings.KuotaMaksPerKey)
+		if td.DailyTracksUnlimited {
+			v := store.KeyLimitUnlimited
+			opts.DailyTracks = &v
+		} else if td.DailyTracks > 0 {
+			v := min(td.DailyTracks, settings.KuotaMaksPerKey)
 			opts.DailyTracks = &v
 		}
-		if tpl.DailyMB > 0 {
+		if td.DailyMBUnlimited {
+			v := store.KeyLimitUnlimited
+			opts.DailyMB = &v
+		} else if td.DailyMB > 0 {
 			maxMB := settings.BudgetHarian * 1024
-			if v := min(tpl.DailyMB, maxMB); v > 0 {
+			if v := min(td.DailyMB, maxMB); v > 0 {
 				opts.DailyMB = &v
 			}
 		}
-		if tpl.Slots > 0 {
-			v := tpl.Slots
+		if td.SlotsUnlimited {
+			v := store.KeyLimitUnlimited
+			opts.Slots = &v
+		} else if td.Slots > 0 {
+			v := td.Slots
 			opts.Slots = &v
 		}
 	}
@@ -463,13 +472,13 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		// Flag unlimited tetap khusus owner agar kuota per-IP & budget global server tetap berlaku.
 		applyTemplate(&opts, u.Tier, false)
 	} else {
-		if rawTier := strings.ToLower(strings.TrimSpace(body.Tier)); rawTier != "" {
-			t := store.Tier(rawTier)
-			if !t.Valid() {
-				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier harus free, pro, atau premium."})
+		if rawTier := store.NormalizeTierSlug(body.Tier); rawTier != "" {
+			td, terr := store.TierBySlug(s.db, rawTier)
+			if terr != nil {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
 				return
 			}
-			applyTemplate(&opts, t, true)
+			applyTemplate(&opts, store.Tier(td.Slug), true)
 		}
 		if body.Unlimited != nil {
 			opts.Unlimited = *body.Unlimited

@@ -15,6 +15,8 @@
     type ApiKey,
     type ApiLimits,
     type ApiPatchKeyInput,
+    type ApiTierDef,
+    type ApiTierTemplate,
     type ApiTierTemplates,
   } from '../lib/api';
   import { router } from '../lib/router.svelte';
@@ -49,11 +51,12 @@
     premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20, byo_enabled: true },
   };
   let tierTemplates = $state<ApiTierTemplates>({ ...DEFAULT_TIER_TEMPLATES });
+  let dynamicTiers = $state<ApiTierDef[]>([]);
 
   // Create modal state
   let createOpen = $state(false);
   let createName = $state('');
-  let createTier = $state<'' | 'free' | 'pro' | 'premium'>('');
+  let createTier = $state<string>('');
   let createTracks = $state('');
   let createGB = $state('');
   let createSlots = $state('');
@@ -62,28 +65,45 @@
   let createError = $state('');
   let createBusy = $state(false);
 
-  let selectedTemplate = $derived(createTier ? tierTemplates[createTier] : null);
+  function templateForSlug(slug: string): ApiTierTemplate | null {
+    const dyn = dynamicTiers.find((t) => t.slug === slug);
+    if (dyn) {
+      return {
+        key_days: dyn.key_days,
+        daily_tracks: dyn.daily_tracks_unlimited ? 0 : dyn.daily_tracks,
+        daily_mb: dyn.daily_mb_unlimited ? 0 : dyn.daily_mb,
+        slots: dyn.slots_unlimited ? 0 : dyn.slots,
+        unlimited: dyn.key_unlimited,
+        vault_quota_gb: dyn.vault_quota_gb,
+        byo_enabled: dyn.byo_enabled,
+      };
+    }
+    if (slug === 'free' || slug === 'pro' || slug === 'premium') return tierTemplates[slug];
+    return null;
+  }
+  let selectedTemplate = $derived(createTier ? templateForSlug(createTier) : null);
   function fmtTemplateGB(mb: number): string {
     if (mb <= 0) return 'global';
     const gb = mb / 1024;
     return Number.isInteger(gb) ? `${gb} GB` : `${gb.toFixed(2).replace(/\.?0+$/, '')} GB`;
   }
-  function onCreateTierChange(next: '' | 'free' | 'pro' | 'premium') {
+  function onCreateTierChange(next: string) {
     createTier = next;
     createTracks = '';
     createGB = '';
     createSlots = '';
-    createUnlimited = next ? Boolean(tierTemplates[next].unlimited) : false;
+    const tpl = next ? templateForSlug(next) : null;
+    createUnlimited = Boolean(tpl?.unlimited);
     createUnlimitedOverridden = false;
   }
   async function loadTierTemplates() {
     try {
       const res = await api.getSettings();
-      if (res.tier_templates) {
-        tierTemplates = res.tier_templates;
-        if (createTier && !createUnlimitedOverridden) {
-          createUnlimited = Boolean(res.tier_templates[createTier].unlimited);
-        }
+      if (res.tiers) dynamicTiers = res.tiers;
+      if (res.tier_templates) tierTemplates = res.tier_templates;
+      if (createTier && !createUnlimitedOverridden) {
+        const tpl = templateForSlug(createTier);
+        if (tpl) createUnlimited = Boolean(tpl.unlimited);
       }
     } catch {
       // Gunakan default template bila endpoint settings tidak tersedia.
@@ -604,12 +624,18 @@
             class="select"
             id="tambah-tier"
             value={createTier}
-            onchange={(e) => onCreateTierChange((e.currentTarget as HTMLSelectElement).value as '' | 'free' | 'pro' | 'premium')}
+            onchange={(e) => onCreateTierChange((e.currentTarget as HTMLSelectElement).value)}
           >
             <option value="">Kustom / ikut batas global</option>
-            <option value="free">Free</option>
-            <option value="pro">Pro</option>
-            <option value="premium">Premium</option>
+            {#if dynamicTiers.length > 0}
+              {#each dynamicTiers as t (t.slug)}
+                <option value={t.slug}>{t.name}</option>
+              {/each}
+            {:else}
+              <option value="free">Free</option>
+              <option value="pro">Pro</option>
+              <option value="premium">Premium</option>
+            {/if}
           </select>
           <Icon name="expand_more" size={15} />
         </div>

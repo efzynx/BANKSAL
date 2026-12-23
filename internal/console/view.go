@@ -920,12 +920,19 @@ func quotaText(k *store.Key) string {
 	if k.Unlimited {
 		return "Tanpa batas"
 	}
-	parts := make([]string, 0, 2)
-	if k.DailyTracks != nil && *k.DailyTracks > 0 {
+	parts := make([]string, 0, 3)
+	if k.DailyTracks != nil && *k.DailyTracks == store.KeyLimitUnlimited {
+		parts = append(parts, "track ∞")
+	} else if k.DailyTracks != nil && *k.DailyTracks > 0 {
 		parts = append(parts, rp(*k.DailyTracks)+" track")
 	}
-	if label := gbLabel(k.DailyMB); label != "" {
+	if k.DailyMB != nil && *k.DailyMB == store.KeyLimitUnlimited {
+		parts = append(parts, "GB ∞")
+	} else if label := gbLabel(k.DailyMB); label != "" {
 		parts = append(parts, label+" GB")
+	}
+	if k.Slots != nil && *k.Slots == store.KeyLimitUnlimited {
+		parts = append(parts, "slot ∞")
 	}
 	if len(parts) == 0 {
 		return "Ikut kuota IP"

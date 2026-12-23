@@ -21,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 11
+const SchemaVersion = 12
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -428,6 +428,9 @@ CREATE TABLE IF NOT EXISTS pending_blob_deletes (
 );
 `,
 	},
+	// → versi 12: tabel tiers dinamis (custom tiers > 3) dengan toggle unlimited
+	// per opsi, bypass kuota streaming, BYO R2, dan preset warna badge.
+	{fn: migrateV12CustomTiers},
 }
 
 // Open membuka database di path, membuat direktorinya bila perlu, memasang

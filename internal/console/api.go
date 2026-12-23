@@ -44,6 +44,8 @@ type apiUser struct {
 	AvatarURL         string `json:"avatar_url,omitempty"`
 	Role              string `json:"role"`
 	Tier              string `json:"tier"`
+	TierName          string `json:"tier_name,omitempty"`
+	TierColor         string `json:"tier_color,omitempty"`
 	CanStream         bool   `json:"can_stream"`
 	CanDownload       bool   `json:"can_download"`
 	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
@@ -64,6 +66,7 @@ func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 		return nil
 	}
 	st := s.settings()
+	tierDef := store.ResolveTier(s.db, st, u.Tier)
 	avatarURL := ""
 	if u.AvatarUpdatedAt > 0 {
 		avatarURL = "/api/v1/users/" + strconv.FormatInt(u.ID, 10) + "/avatar?v=" + strconv.FormatInt(u.AvatarUpdatedAt, 10)
@@ -79,8 +82,10 @@ func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 		AvatarURL:         avatarURL,
 		Role:              string(u.Role),
 		Tier:              string(u.Tier),
-		CanStream:         isAdmin || st.StreamAllowed(u.Tier),
-		CanDownload:       isAdmin || st.DownloadAllowed(u.Tier),
+		TierName:          tierDef.Name,
+		TierColor:         tierDef.BadgeColor,
+		CanStream:         isAdmin || tierDef.CanStream,
+		CanDownload:       isAdmin || tierDef.CanDownload,
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
 		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),

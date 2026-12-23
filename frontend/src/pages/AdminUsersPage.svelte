@@ -9,7 +9,7 @@
   import {
     api,
     ApiError,
-    type ApiTierTemplates,
+    type ApiTierDef,
     type ApiUserDetail,
     type UserTier,
   } from '../lib/api';
@@ -30,21 +30,16 @@
   let createError = $state('');
   let creating = $state(false);
 
-  const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
-    free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1, byo_enabled: false },
-    pro: { key_days: 30, daily_tracks: 60, daily_mb: 5120, slots: 2, unlimited: false, vault_quota_gb: 10, byo_enabled: true },
-    premium: { key_days: 30, daily_tracks: 0, daily_mb: 0, slots: 0, unlimited: false, vault_quota_gb: 20, byo_enabled: true },
-  };
-  let tierTemplates = $state<ApiTierTemplates>({ ...DEFAULT_TIER_TEMPLATES });
+  let tiers = $state<ApiTierDef[]>([]);
   let templatesLoaded = $state(false);
   let templatesError = $state('');
 
-  // Modal tier pengguna (otomatis mengikuti template di Pengaturan)
+  // Modal tier pengguna (otomatis mengikuti template tier dinamis di Pengaturan)
   let quotaUser = $state<ApiUserDetail | null>(null);
   let quotaTier = $state<UserTier>('free');
   let quotaSaving = $state(false);
   let quotaError = $state('');
-  let selectedTpl = $derived(tierTemplates[quotaTier]);
+  let selectedTier = $derived(tiers.find((t) => t.slug === quotaTier) ?? tiers[0] ?? null);
 
   // Modal reset password
   let resetUser = $state<ApiUserDetail | null>(null);
@@ -89,13 +84,13 @@
       ]);
       users = res.users;
       summary = res.summary;
-      if (settingsRes?.tier_templates) {
-        tierTemplates = settingsRes.tier_templates;
+      if (settingsRes?.tiers && settingsRes.tiers.length > 0) {
+        tiers = settingsRes.tiers;
         templatesLoaded = true;
         templatesError = '';
       } else {
         templatesLoaded = false;
-        templatesError = 'Gagal memuat template tier dari server. Muat ulang sebelum mengubah tier.';
+        templatesError = 'Gagal memuat daftar tier dari server. Muat ulang sebelum mengubah tier.';
       }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar pengguna.';
@@ -321,11 +316,13 @@
                 <span class="t-body-md" class:accent-ink={u.role === 'owner'}>{u.role_text}</span>
               </td>
               <td>
-                <span class="t-body-md nowrap">
+                <span class="t-body-md nowrap" style="display:inline-flex;align-items:center;gap:6px;">
                   {#if u.role === 'owner'}
-                    OWNER · {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
+                    <span class="tier-chip tier-chip--gold">Owner</span>
+                    {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
                   {:else}
-                    {(u.tier ?? 'free').toUpperCase()} · {formatBytes(u.storage_used_bytes ?? 0)} / {gb(u.storage_quota_bytes ?? 1073741824)} GB
+                    <span class={`tier-chip tier-chip--${u.tier_color ?? 'neutral'}`}>{u.tier_name ?? (u.tier ?? 'free').toUpperCase()}</span>
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? 'Tanpa batas' : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
                   {/if}
                 </span>
               </td>
@@ -405,11 +402,13 @@
             <span class="key-card__key">{u.username}{u.is_self ? ' · akun kamu' : ''}</span>
             <div class="key-card__foot">
               <span class="key-card__meta">
-                <span class="t-label-sm muted">
+                <span class="t-label-sm muted" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   {#if u.role === 'owner'}
-                    OWNER · {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
+                    <span class="tier-chip tier-chip--gold">Owner</span>
+                    {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
                   {:else}
-                    {(u.tier ?? 'free').toUpperCase()} · {formatBytes(u.storage_used_bytes ?? 0)} / {gb(u.storage_quota_bytes ?? 1073741824)} GB
+                    <span class={`tier-chip tier-chip--${u.tier_color ?? 'neutral'}`}>{u.tier_name ?? (u.tier ?? 'free').toUpperCase()}</span>
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? 'Tanpa batas' : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
                   {/if}
                 </span>
                 <span class="t-label-sm muted">
@@ -588,27 +587,30 @@
           <label class="field__label" for="quota-tier">Tier</label>
           <div class="select-wrap">
             <select class="select" id="quota-tier" bind:value={quotaTier}>
-              <option value="free">Free</option>
-              <option value="pro">Pro</option>
-              <option value="premium">Premium</option>
+              {#each tiers as t (t.slug)}
+                <option value={t.slug}>{t.name}{t.is_default ? ' (Default)' : ''}</option>
+              {/each}
             </select>
             <Icon name="expand_more" size={15} />
           </div>
           <span class="field__hint">
-            Seluruh batas kuota dan BYO R2 mengikuti template di Pengaturan secara otomatis, termasuk key aktif milik member ini.
+            Seluruh batas kuota, izin stream/download, dan BYO R2 mengikuti definisi tier di Pengaturan secara otomatis.
           </span>
         </div>
 
-        {#if !templatesLoaded}
-          <Alert kind="error" text={templatesError || 'Template tier belum berhasil dimuat dari server.'} />
+        {#if !templatesLoaded || !selectedTier}
+          <Alert kind="error" text={templatesError || 'Daftar tier belum berhasil dimuat dari server.'} />
         {:else}
           <div class="card" style="padding:12px 14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;">
-            <div class="t-label-sm muted">Kuota Vault: <strong style="color:var(--ink);">{selectedTpl.vault_quota_gb} GB</strong></div>
-            <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTpl.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></div>
-            <div class="t-label-sm muted">Umur key baru: <strong style="color:var(--ink);">{selectedTpl.key_days} hari</strong></div>
-            <div class="t-label-sm muted">Track / hari: <strong style="color:var(--ink);">{selectedTpl.daily_tracks > 0 ? selectedTpl.daily_tracks : 'Ikut global'}</strong></div>
-            <div class="t-label-sm muted">Data / hari: <strong style="color:var(--ink);">{selectedTpl.daily_mb > 0 ? `${selectedTpl.daily_mb} MB` : 'Ikut global'}</strong></div>
-            <div class="t-label-sm muted">Stream bersamaan: <strong style="color:var(--ink);">{selectedTpl.slots > 0 ? selectedTpl.slots : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">Kuota Vault: <strong style="color:var(--ink);">{selectedTier.vault_unlimited ? 'Unlimited' : `${selectedTier.vault_quota_gb} GB`}</strong></div>
+            <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTier.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></div>
+            <div class="t-label-sm muted">Stream: <strong style="color:var(--ink);">{selectedTier.can_stream ? 'Diizinkan' : 'Diblokir'}</strong></div>
+            <div class="t-label-sm muted">Download: <strong style="color:var(--ink);">{selectedTier.can_download ? 'Diizinkan' : 'Diblokir'}</strong></div>
+            <div class="t-label-sm muted">Bypass kuota: <strong style="color:var(--ink);">{selectedTier.exempt_stream_quota ? 'Ya' : 'Tidak'}</strong></div>
+            <div class="t-label-sm muted">Umur key baru: <strong style="color:var(--ink);">{selectedTier.key_days} hari</strong></div>
+            <div class="t-label-sm muted">Track / hari: <strong style="color:var(--ink);">{selectedTier.daily_tracks_unlimited ? 'Unlimited' : selectedTier.daily_tracks > 0 ? selectedTier.daily_tracks : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">Data / hari: <strong style="color:var(--ink);">{selectedTier.daily_mb_unlimited ? 'Unlimited' : selectedTier.daily_mb > 0 ? `${selectedTier.daily_mb} MB` : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">Stream bersamaan: <strong style="color:var(--ink);">{selectedTier.slots_unlimited ? 'Unlimited' : selectedTier.slots > 0 ? selectedTier.slots : 'Ikut global'}</strong></div>
           </div>
         {/if}
 
