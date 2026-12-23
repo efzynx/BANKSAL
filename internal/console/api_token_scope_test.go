@@ -115,23 +115,27 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		{http.MethodGet, "/api/v1/me/subsonic-token", nil},
 		{http.MethodPost, "/api/v1/me/subsonic-token", nil},
 		{http.MethodDelete, "/api/v1/me/subsonic-token", nil},
-		{http.MethodPost, "/api/v1/me/vault/uploads", map[string]any{"filename": "a.flac", "size_bytes": 100}},
-		{http.MethodPost, "/api/v1/me/vault/delete", map[string]any{"track_ids": []string{"x"}}},
-		{http.MethodPatch, "/api/v1/me/vault/visibility", map[string]any{"track_ids": []string{"x"}, "visibility": "private"}},
-		{http.MethodPatch, "/api/v1/me/vault/tracks/x", map[string]any{"title": "hack"}},
 		{http.MethodGet, "/api/v1/me/byo-storage", nil},
 		{http.MethodPut, "/api/v1/me/byo-storage", map[string]any{"label": "r2"}},
-		{http.MethodPatch, "/api/v1/me/profile", map[string]any{"bio": "nope"}},
-		{http.MethodPatch, "/api/v1/me/username", map[string]any{"username": "baru"}},
-		{http.MethodPost, "/api/v1/me/email/request", map[string]any{"email": "x@example.test"}},
-		{http.MethodPost, "/api/v1/me/password", map[string]any{"new_password": "new-value-check"}},
-		{http.MethodPut, "/api/v1/me/avatar", map[string]any{}},
-		{http.MethodDelete, "/api/v1/me/avatar", nil},
 	}
 	for _, tc := range deniedCases {
 		resp, body = doBearer(playerTok.Plain, tc.method, tc.path, tc.body)
 		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
 			t.Fatalf("player token %s %s = %d %s, mau 403 insufficient scope", tc.method, tc.path, resp.StatusCode, body)
+		}
+	}
+	// Aksi sensitif pada token player tetap wajib verifikasi kata sandi saat ini di handler.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPatch, "/api/v1/me/username", map[string]any{"username": "baru"}},
+		{http.MethodPost, "/api/v1/me/password", map[string]any{"new_password": "new-value-check"}},
+	} {
+		resp, body = doBearer(playerTok.Plain, tc.method, tc.path, tc.body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "invalid current password") {
+			t.Fatalf("player token %s %s tanpa sandi = %d %s, mau 403 invalid current password", tc.method, tc.path, resp.StatusCode, body)
 		}
 	}
 
@@ -293,6 +297,122 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("admin token GET %s = %d %s, mau 200", ep, resp.StatusCode, body)
 		}
+	}
+
+	// 4b. Token "player" langsung bisa membaca & mengubah profil/Vault normal, tetapi tetap
+	//     diblokir dari BYO R2, API key, token management, dan admin. Token tunggal "account"
+	//     (kompatibilitas mundur) bisa membaca & mengubah profil/Vault (termasuk GET quota/tracks),
+	//     tetapi tetap diblokir dari BYO R2, key, token, subsonic, admin, dan playback.
+	resp, body = member.do(http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":   "Member Player",
+		"scopes": "player",
+	}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("buat player token member = %d %s", resp.StatusCode, body)
+	}
+	var mPlayerTok struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal([]byte(body), &mPlayerTok)
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPatch, "/api/v1/me/profile", map[string]any{
+		"display_name": "Pendengar Langsung",
+		"bio":          "Bio dari token player",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Pendengar Langsung") {
+		t.Fatalf("player token PATCH /me/profile = %d %s, mau 200", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodGet, "/api/v1/me/vault/quota", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("player token GET /me/vault/quota = %d %s, mau 200", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPatch, "/api/v1/me/username", map[string]any{
+		"username": "tanpasandi",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "invalid current password") {
+		t.Fatalf("player token ubah username tanpa sandi = %d %s, mau 403 invalid current password", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodGet, "/api/v1/me/byo-storage", nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
+		t.Fatalf("player token GET /me/byo-storage = %d %s, mau 403 insufficient scope", resp.StatusCode, body)
+	}
+
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":   "Member Account No Pw",
+		"scopes": "account",
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "invalid current password") {
+		t.Fatalf("account token tanpa sandi = %d %s, mau 403 invalid current password", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":     "Member Account Mixed",
+		"scopes":   "player,account",
+		"password": memberSecret,
+	})
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
+		t.Fatalf("mixed player,account token = %d %s, mau 403 insufficient scope", resp.StatusCode, body)
+	}
+	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":     "Member Account",
+		"scopes":   "account",
+		"password": memberSecret,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint member account token = %d %s", resp.StatusCode, body)
+	}
+	var acctTok struct {
+		Plain string `json:"plain"`
+		Token struct {
+			CreatedAt int64 `json:"created_at"`
+			ExpiresAt int64 `json:"expires_at"`
+		} `json:"token"`
+	}
+	_ = json.Unmarshal([]byte(body), &acctTok)
+	if acctTok.Token.ExpiresAt-acctTok.Token.CreatedAt != 3600 {
+		t.Fatalf("account token TTL = %d detik, mau 3600", acctTok.Token.ExpiresAt-acctTok.Token.CreatedAt)
+	}
+	for _, ep := range []string{"/api/v1/me/profile", "/api/v1/me/vault/quota", "/api/v1/me/vault/tracks"} {
+		resp, body = doBearer(acctTok.Plain, http.MethodGet, ep, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("account token GET %s = %d %s, mau 200", ep, resp.StatusCode, body)
+		}
+	}
+	resp, body = doBearer(acctTok.Plain, http.MethodPatch, "/api/v1/me/profile", map[string]any{
+		"display_name": "Pendengar Baru",
+		"bio":          "Bio dari token account",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Pendengar Baru") {
+		t.Fatalf("account token PATCH /me/profile = %d %s, mau 200", resp.StatusCode, body)
+	}
+	resp, body = doBearer(acctTok.Plain, http.MethodGet, "/api/v1/me/username/check?username=pendengar2", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("account token username check = %d %s, mau 200", resp.StatusCode, body)
+	}
+	for _, tc := range []struct {
+		method  string
+		path    string
+		body    any
+		wantSub string
+	}{
+		{http.MethodGet, "/api/v1/keys", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/tokens", nil, "insufficient scope"},
+		{http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Escalate", "scopes": "admin", "password": memberSecret}, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/subsonic-token", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/byo-storage", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/users", nil, "forbidden"},
+		{http.MethodGet, "/api/v1/library/tracks", nil, "insufficient scope"},
+	} {
+		resp, body = doBearer(acctTok.Plain, tc.method, tc.path, tc.body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, tc.wantSub) {
+			t.Fatalf("account token %s %s = %d %s, mau 403 %s", tc.method, tc.path, resp.StatusCode, body, tc.wantSub)
+		}
+	}
+	resp, _ = doBearer(acctTok.Plain, http.MethodDelete, "/api/v1/session", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout account token = %d, mau 200", resp.StatusCode)
+	}
+	resp, _ = doBearer(acctTok.Plain, http.MethodPatch, "/api/v1/me/profile", map[string]any{"bio": "after logout"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("account token setelah logout = %d, mau 401", resp.StatusCode)
 	}
 
 	// 5. Logout (DELETE /api/v1/session) dengan Bearer token otomatis mencabut token tsb

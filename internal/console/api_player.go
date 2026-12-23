@@ -1099,20 +1099,26 @@ func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Field: "scopes", Detail: err.Error()})
 		return
 	}
-	// Token player hanya diizinkan melakukan step-up ke scope "admin" tunggal
-	// oleh owner dengan verifikasi kata sandi; tidak boleh mencetak token player baru.
-	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") && normScopes != "admin" {
+	// Token player hanya diizinkan melakukan step-up ke scope tunggal "account"
+	// (member & owner) atau "admin" (khusus owner) dengan verifikasi kata sandi;
+	// tidak boleh mencetak token player baru atau menggabungkan scope.
+	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") && normScopes != "admin" && normScopes != "account" {
 		writeJSON(w, http.StatusForbidden, apiError{
 			Error:  "insufficient scope",
-			Detail: "Token player tidak dapat menerbitkan token player baru.",
+			Detail: "Token player hanya dapat melakukan step-up ke scope account atau admin.",
 		})
 		return
 	}
-	if (&store.APIToken{Scopes: normScopes}).HasScope("admin") {
+	parsedScope := &store.APIToken{Scopes: normScopes}
+	if parsedScope.HasScope("admin") {
 		if !u.IsOwner() {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
 			return
 		}
+		if !s.verifyCurrentPasswordWithLimit(w, u, body.Password) {
+			return
+		}
+	} else if parsedScope.HasScope("account") {
 		if !s.verifyCurrentPasswordWithLimit(w, u, body.Password) {
 			return
 		}
