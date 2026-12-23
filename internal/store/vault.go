@@ -306,6 +306,54 @@ type APIToken struct {
 	RevokedAt  *int64
 }
 
+// HasScope melaporkan apakah token memuat scope tertentu (dipisahkan koma atau spasi).
+func (t *APIToken) HasScope(scope string) bool {
+	if t == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(scope))
+	if want == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(t.Scopes, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	}) {
+		if strings.EqualFold(strings.TrimSpace(part), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeAPITokenScopes memvalidasi dan menormalkan daftar scope token API native.
+// Scope yang diizinkan hanya "player" dan "admin"; nilai kosong menjadi "player".
+func NormalizeAPITokenScopes(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "player", nil
+	}
+	seen := make(map[string]bool, 2)
+	out := make([]string, 0, 2)
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	}) {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if s == "" {
+			continue
+		}
+		if s != "player" && s != "admin" {
+			return "", fmt.Errorf("%w: scope token tidak dikenal: %s", ErrInvalid, s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return "player", nil
+	}
+	return strings.Join(out, ","), nil
+}
+
 // CreateAPIToken menerbitkan Bearer token baru untuk userID dan mengembalikan
 // (record, plainToken).
 func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, string, error) {
@@ -316,9 +364,11 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 	if userID <= 0 || name == "" {
 		return nil, "", fmt.Errorf("%w: nama token wajib diisi", ErrInvalid)
 	}
-	if strings.TrimSpace(scopes) == "" {
-		scopes = "player"
+	normScopes, err := NormalizeAPITokenScopes(scopes)
+	if err != nil {
+		return nil, "", err
 	}
+	scopes = normScopes
 	id, err := newHexID(16)
 	if err != nil {
 		return nil, "", err

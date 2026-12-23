@@ -268,6 +268,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/users", s.apiOwnerGET(s.handleAPIUsersList))
 	api.Handle("POST /api/v1/users", s.apiOwnerMutate(s.handleAPIUsersCreate))
 	api.Handle("PATCH /api/v1/users/{id}", s.apiOwnerMutate(s.handleAPIUsersPatch))
+	api.Handle("DELETE /api/v1/users/{id}", s.apiOwnerMutate(s.handleAPIUsersDelete))
 	api.Handle("PATCH /api/v1/users/{id}/quota", s.apiOwnerMutate(s.handleAPIUsersQuotaPatch))
 	api.Handle("GET /api/v1/settings", s.apiOwnerGET(s.handleAPISettingsGet))
 	api.Handle("PUT /api/v1/settings", s.apiOwnerMutate(s.handleAPISettingsPut))

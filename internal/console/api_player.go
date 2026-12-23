@@ -1084,14 +1084,34 @@ func (s *server) handleAPITokensList(w http.ResponseWriter, r *http.Request, _ a
 
 func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	var body struct {
-		Name   string `json:"name"`
-		Scopes string `json:"scopes"`
+		Name     string `json:"name"`
+		Scopes   string `json:"scopes"`
+		Password string `json:"password"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	tok, plain, err := store.CreateAPIToken(s.db, u.ID, body.Name, body.Scopes)
+	normScopes, err := store.NormalizeAPITokenScopes(body.Scopes)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Field: "scopes", Detail: err.Error()})
+		return
+	}
+	if (&store.APIToken{Scopes: normScopes}).HasScope("admin") {
+		if !u.IsOwner() {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
+			return
+		}
+		if body.Password == "" || !auth.VerifyPassword(u.PasswordHash, body.Password) {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "invalid current password",
+				Field:  "password",
+				Detail: "Masukkan kata sandi akun owner untuk membuat token admin.",
+			})
+			return
+		}
+	}
+	tok, plain, err := store.CreateAPIToken(s.db, u.ID, body.Name, normScopes)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Detail: err.Error()})

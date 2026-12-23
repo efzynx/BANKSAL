@@ -664,6 +664,8 @@ func eventLabel(kind string) (label, tone string) {
 		return "Akun dibuat", "success"
 	case "user_disable":
 		return "Akun dinonaktifkan", "warning"
+	case "user_delete":
+		return "Akun dihapus permanen", "error"
 	case "user_password":
 		return "Sandi direset", "warning"
 	case "user_quota":

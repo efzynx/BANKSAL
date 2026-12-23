@@ -4,6 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
+  import ModalDialog from '../components/ModalDialog.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import { api, ApiError, type ApiUserDetail, type UserTier } from '../lib/api';
   import { showToast } from '../lib/toast.svelte';
@@ -14,7 +15,8 @@
   let users = $state<ApiUserDetail[]>([]);
   let summary = $state({ count: 0, active: 0, owners: 0, members: 0 });
 
-  // Form buat akun
+  // Modal buat akun
+  let createOpen = $state(false);
   let username = $state('');
   let display = $state('');
   let role = $state<'member' | 'owner'>('member');
@@ -22,31 +24,47 @@
   let createError = $state('');
   let creating = $state(false);
 
-  // Form nonaktifkan / reset password
-  let targetId = $state<string>('');
-  let action = $state<'disable' | 'reset'>('disable');
-  let newPassword = $state('');
-  let actionError = $state('');
-  let confirmOpen = $state(false);
-  let actionBusy = $state(false);
-
-  // Form kuota Vault, Tier, & Unlock BYO R2 (BANKSAL v2)
-  let quotaUserId = $state<string>('');
+  // Modal kuota Vault, Tier, & Unlock BYO R2
+  let quotaUser = $state<ApiUserDetail | null>(null);
   let quotaTier = $state<UserTier>('free');
   let quotaGB = $state<number>(1);
   let quotaBYO = $state<boolean>(false);
   let quotaSaving = $state(false);
   let quotaError = $state('');
 
-  let otherUsers = $derived(users.filter((u) => !u.is_self));
-  let selectedUser = $derived(otherUsers.find((u) => String(u.id) === targetId) ?? null);
+  // Modal reset password
+  let resetUser = $state<ApiUserDetail | null>(null);
+  let newPassword = $state('');
+  let resetError = $state('');
+  let resetBusy = $state(false);
 
-  function syncQuotaForm(u: ApiUserDetail | undefined) {
-    if (!u) return;
-    quotaUserId = String(u.id);
+  // Konfirmasi nonaktifkan / hapus permanen akun
+  let disableTarget = $state<ApiUserDetail | null>(null);
+  let disableBusy = $state(false);
+  let deleteTarget = $state<ApiUserDetail | null>(null);
+  let deleteBusy = $state(false);
+
+  function openCreateModal() {
+    username = '';
+    display = '';
+    role = 'member';
+    password = '';
+    createError = '';
+    createOpen = true;
+  }
+
+  function openQuotaModal(u: ApiUserDetail) {
+    quotaUser = u;
     quotaTier = u.tier ?? 'free';
     quotaGB = Math.max(0, Math.round(((u.storage_quota_bytes ?? 1073741824) / (1024 * 1024 * 1024)) * 10) / 10);
     quotaBYO = Boolean(u.byo_storage_enabled);
+    quotaError = '';
+  }
+
+  function openResetModal(u: ApiUserDetail) {
+    resetUser = u;
+    newPassword = '';
+    resetError = '';
   }
 
   async function load() {
@@ -56,12 +74,6 @@
       const res = await api.listUsers();
       users = res.users;
       summary = res.summary;
-      const firstOther = res.users.find((u) => !u.is_self);
-      if (firstOther && !res.users.some((u) => !u.is_self && String(u.id) === targetId)) {
-        targetId = String(firstOther.id);
-      }
-      const existingQuota = res.users.find((u) => String(u.id) === quotaUserId) ?? res.users[0];
-      syncQuotaForm(existingQuota);
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar pengguna.';
     } finally {
@@ -69,18 +81,22 @@
     }
   }
 
+  $effect(() => {
+    void load();
+  });
+
   async function handleQuotaSave(event: SubmitEvent) {
     event.preventDefault();
-    const uid = Number(quotaUserId);
-    if (!uid || quotaSaving) return;
+    if (!quotaUser || quotaSaving) return;
     quotaSaving = true;
     quotaError = '';
     try {
-      await api.patchUserQuota(uid, {
+      await api.patchUserQuota(quotaUser.id, {
         tier: quotaTier,
         storage_quota_gb: quotaGB,
         byo_storage_enabled: quotaBYO,
       });
+      quotaUser = null;
       showToast('Kuota Vault & status BYO R2 berhasil diperbarui.', 'success');
       await load();
     } catch (err) {
@@ -89,10 +105,6 @@
       quotaSaving = false;
     }
   }
-
-  $effect(() => {
-    void load();
-  });
 
   async function handleCreate(event: SubmitEvent) {
     event.preventDefault();
@@ -121,9 +133,7 @@
         role,
         password,
       });
-      username = '';
-      display = '';
-      role = 'member';
+      createOpen = false;
       password = '';
       showToast('Akun baru dibuat.', 'success');
       await load();
@@ -134,40 +144,57 @@
     }
   }
 
-  function handleActionRequest(event: SubmitEvent) {
+  async function handleResetSubmit(event: SubmitEvent) {
     event.preventDefault();
-    actionError = '';
-    if (!selectedUser) {
-      actionError = 'Pilih akun yang ingin diubah.';
+    if (!resetUser || resetBusy) return;
+    if ([...newPassword].length < 8) {
+      resetError = 'Kata sandi baru minimal 8 karakter.';
       return;
     }
-    if (action === 'reset' && [...newPassword].length < 8) {
-      actionError = 'Kata sandi baru minimal 8 karakter.';
-      return;
-    }
-    confirmOpen = true;
-  }
-
-  async function confirmAction() {
-    if (!selectedUser || actionBusy) return;
-    actionBusy = true;
+    resetBusy = true;
+    resetError = '';
     try {
-      if (action === 'disable') {
-        await api.patchUser(selectedUser.id, { disabled: true });
-        confirmOpen = false;
-        showToast('Akun dinonaktifkan dan sesinya diakhiri.', 'success');
-      } else {
-        await api.patchUser(selectedUser.id, { password: newPassword });
-        newPassword = '';
-        confirmOpen = false;
-        showToast('Kata sandi diperbarui. Akun itu diminta masuk lagi.', 'success');
-      }
+      await api.patchUser(resetUser.id, { password: newPassword });
+      newPassword = '';
+      resetUser = null;
+      showToast('Kata sandi diperbarui. Akun itu diminta masuk lagi.', 'success');
       await load();
     } catch (err) {
-      confirmOpen = false;
-      actionError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui akun.';
+      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mereset kata sandi.';
     } finally {
-      actionBusy = false;
+      resetBusy = false;
+    }
+  }
+
+  async function confirmDisable() {
+    if (!disableTarget || disableBusy) return;
+    disableBusy = true;
+    try {
+      await api.patchUser(disableTarget.id, { disabled: true });
+      disableTarget = null;
+      showToast('Akun dinonaktifkan dan sesinya diakhiri.', 'success');
+      await load();
+    } catch (err) {
+      disableTarget = null;
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menonaktifkan akun.';
+    } finally {
+      disableBusy = false;
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deleteBusy) return;
+    deleteBusy = true;
+    try {
+      await api.deleteUser(deleteTarget.id);
+      deleteTarget = null;
+      showToast('Akun dihapus permanen beserta data pribadinya.', 'success');
+      await load();
+    } catch (err) {
+      deleteTarget = null;
+      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus akun.';
+    } finally {
+      deleteBusy = false;
     }
   }
 </script>
@@ -177,10 +204,10 @@
     <div class="page-head__text">
       <h1 class="t-display-lg">Pengguna</h1>
     </div>
-    <a class="btn btn--primary" href="#buat-user">
+    <button type="button" class="btn btn--primary" onclick={openCreateModal}>
       <Icon name="add" size={15} />
       <span>Buat akun</span>
-    </a>
+    </button>
   </div>
 
   <Subnav kind="admin" active="pengguna" />
@@ -234,23 +261,24 @@
         <caption>Daftar akun konsol</caption>
         <thead>
           <tr>
-            <th scope="col">Username</th>
-            <th scope="col">Nama</th>
+            <th scope="col">Akun</th>
             <th scope="col">Role</th>
-            <th scope="col">Tier & Vault</th>
+            <th scope="col">Tier &amp; Vault</th>
             <th scope="col">BYO R2</th>
             <th scope="col">Status</th>
             <th scope="col">Key</th>
+            <th scope="col">Aksi</th>
           </tr>
         </thead>
         <tbody>
           {#each users as u (u.id)}
             <tr>
               <td>
-                <span class="cell-key">{u.username}</span>
-                {#if u.is_self}<span class="t-label-sm muted"> (kamu)</span>{/if}
+                <div class="cell-name">{u.display}</div>
+                <div class="cell-key">
+                  {u.username}{#if u.is_self}<span class="t-label-sm muted"> (kamu)</span>{/if}
+                </div>
               </td>
-              <td><span class="cell-name">{u.display}</span></td>
               <td>
                 <span class="t-body-md" class:accent-ink={u.role === 'owner'}>{u.role_text}</span>
               </td>
@@ -270,6 +298,50 @@
                 {/if}
               </td>
               <td><span class="t-body-md nowrap">{rp(u.active_keys)} / {rp(u.key_count)}</span></td>
+              <td>
+                <div class="cell-actions">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--sm"
+                    onclick={() => openQuotaModal(u)}
+                    title="Atur tier, kuota Vault & BYO R2"
+                  >
+                    <Icon name="tune" size={14} />
+                    <span>Atur</span>
+                  </button>
+                  {#if !u.is_self}
+                    <button
+                      type="button"
+                      class="icon-btn icon-btn--sm"
+                      onclick={() => openResetModal(u)}
+                      aria-label={`Reset password ${u.username}`}
+                      title="Reset password"
+                    >
+                      <Icon name="key" size={14} />
+                    </button>
+                    {#if !u.disabled}
+                      <button
+                        type="button"
+                        class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                        onclick={() => (disableTarget = u)}
+                        aria-label={`Nonaktifkan ${u.username}`}
+                        title="Nonaktifkan akun"
+                      >
+                        <Icon name="shield_lock" size={14} />
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                      onclick={() => (deleteTarget = u)}
+                      aria-label={`Hapus permanen ${u.username}`}
+                      title="Hapus akun permanen"
+                    >
+                      <Icon name="delete_forever" size={14} />
+                    </button>
+                  {/if}
+                </div>
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -287,8 +359,10 @@
             <span class="key-card__key">{u.username}{u.is_self ? ' · akun kamu' : ''}</span>
             <div class="key-card__foot">
               <span class="key-card__meta">
-                <span class="t-label-sm muted">Login terakhir {u.last_login}</span>
-                <span class="t-label-sm muted">{rp(u.active_keys)} dari {rp(u.key_count)} key aktif</span>
+                <span class="t-label-sm muted">
+                  {(u.tier ?? 'free').toUpperCase()} · {formatBytes(u.storage_used_bytes ?? 0)} / {gb(u.storage_quota_bytes ?? 1073741824)} GB
+                </span>
+                <span class="t-label-sm muted">{rp(u.active_keys)} / {rp(u.key_count)} key aktif · BYO {u.byo_active ? 'Aktif' : 'Terkunci'}</span>
               </span>
               {#if u.disabled}
                 <Badge label="Nonaktif" tone="error" small />
@@ -296,263 +370,262 @@
                 <Badge label="Aktif" tone="success" small />
               {/if}
             </div>
+            <div class="key-card__actions">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                onclick={() => openQuotaModal(u)}
+              >
+                <Icon name="tune" size={14} />
+                <span>Atur</span>
+              </button>
+              {#if !u.is_self}
+                <button
+                  type="button"
+                  class="icon-btn icon-btn--sm"
+                  onclick={() => openResetModal(u)}
+                  aria-label={`Reset password ${u.username}`}
+                  title="Reset password"
+                >
+                  <Icon name="key" size={14} />
+                </button>
+                {#if !u.disabled}
+                  <button
+                    type="button"
+                    class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                    onclick={() => (disableTarget = u)}
+                    aria-label={`Nonaktifkan ${u.username}`}
+                    title="Nonaktifkan akun"
+                  >
+                    <Icon name="shield_lock" size={14} />
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="icon-btn icon-btn--sm icon-btn--danger-hover"
+                  onclick={() => (deleteTarget = u)}
+                  aria-label={`Hapus permanen ${u.username}`}
+                  title="Hapus akun permanen"
+                >
+                  <Icon name="delete_forever" size={14} />
+                </button>
+              {/if}
+            </div>
           </li>
         {/each}
       </ul>
     </section>
-
-    <section class="card card--roomy" id="kuota-user" aria-labelledby="kuota-user-title">
-      <div class="card__head">
-        <div class="card__title-group">
-          <span class="icon-tile"><Icon name="tune" size={18} /></span>
-          <div class="card__text">
-            <h2 class="t-title-lg" id="kuota-user-title">Tier, Kuota &amp; BYO R2</h2>
-          </div>
-        </div>
-      </div>
-
-      <form class="stack gap-16" onsubmit={handleQuotaSave} novalidate>
-        {#if quotaError}
-          <Alert kind="error" text={quotaError} />
-        {/if}
-
-        <div class="field__row field__row--3">
-          <div class="field">
-            <label class="field__label" for="quota-user">Akun</label>
-            <div class="select-wrap">
-              <select
-                class="select"
-                id="quota-user"
-                value={quotaUserId}
-                onchange={(e) => {
-                  const found = users.find((u) => String(u.id) === (e.currentTarget as HTMLSelectElement).value);
-                  syncQuotaForm(found);
-                }}
-              >
-                {#each users as u (u.id)}
-                  <option value={String(u.id)}>
-                    {u.username} — {u.display} ({(u.tier ?? 'free').toUpperCase()})
-                  </option>
-                {/each}
-              </select>
-              <Icon name="expand_more" size={15} />
-            </div>
-          </div>
-
-          <div class="field">
-            <label class="field__label" for="quota-tier">Tier</label>
-            <div class="select-wrap">
-              <select class="select" id="quota-tier" bind:value={quotaTier}>
-                <option value="free">Free (Bawaan 1 GB)</option>
-                <option value="pro">Pro</option>
-                <option value="premium">Premium</option>
-              </select>
-              <Icon name="expand_more" size={15} />
-            </div>
-          </div>
-
-          <div class="field">
-            <label class="field__label" for="quota-gb">Kuota Vault (GB)</label>
-            <input
-              class="input"
-              id="quota-gb"
-              type="number"
-              min={0}
-              max={1024}
-              step={0.5}
-              bind:value={quotaGB}
-            />
-          </div>
-        </div>
-
-        <label class="check-row">
-          <input type="checkbox" bind:checked={quotaBYO} />
-          <span class="t-body-md">Aktifkan akses Bring Your Own Cloudflare R2 (BYO R2) untuk akun ini</span>
-        </label>
-
-        <div class="form-actions">
-          <button type="submit" class="btn btn--primary" disabled={quotaSaving}>
-            <Icon name="check" size={15} />
-            <span>{quotaSaving ? 'Menyimpan...' : 'Simpan Kuota & BYO'}</span>
-          </button>
-        </div>
-      </form>
-    </section>
-
-    <section class="card card--roomy" id="buat-user" aria-labelledby="buat-user-title">
-      <div class="card__head">
-        <div class="card__title-group">
-          <span class="icon-tile"><Icon name="add" size={18} /></span>
-          <div class="card__text">
-            <h2 class="t-title-lg" id="buat-user-title">Buat akun</h2>
-            <p class="t-body-md muted">
-              Username dipakai untuk masuk dan tidak bisa diubah. Serahkan password lewat jalur pribadi.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <form class="stack gap-16" onsubmit={handleCreate} novalidate>
-        {#if createError}
-          <Alert kind="error" text={createError} />
-        {/if}
-
-        <div class="field__row">
-          <div class="field">
-            <label class="field__label" for="user-username">Username</label>
-            <input
-              class="input"
-              id="user-username"
-              type="text"
-              bind:value={username}
-              autocomplete="off"
-              autocapitalize="none"
-              spellcheck={false}
-              maxlength={32}
-              required
-            />
-            <span class="field__hint">Huruf kecil, tanpa spasi. Contoh: bunda.</span>
-          </div>
-          <div class="field">
-            <label class="field__label" for="user-display">Nama tampilan</label>
-            <input
-              class="input"
-              id="user-display"
-              type="text"
-              bind:value={display}
-              autocomplete="off"
-              maxlength={60}
-              placeholder="Opsional"
-            />
-            <span class="field__hint">Kosongkan untuk memakai username.</span>
-          </div>
-        </div>
-
-        <div class="field__row">
-          <div class="field">
-            <label class="field__label" for="user-role">Role</label>
-            <div class="select-wrap">
-              <select class="select" id="user-role" bind:value={role}>
-                <option value="member">Member — hanya key sendiri</option>
-                <option value="owner">Owner — semua panel</option>
-              </select>
-              <Icon name="expand_more" size={15} />
-            </div>
-            <span class="field__hint">Owner bisa membuat akun dan mengatur setelan.</span>
-          </div>
-          <div class="field">
-            <label class="field__label" for="user-password">Password</label>
-            <input
-              class="input"
-              id="user-password"
-              type="password"
-              bind:value={password}
-              autocomplete="new-password"
-              minlength={8}
-              required
-            />
-            <span class="field__hint">Minimal 8 karakter.</span>
-          </div>
-        </div>
-
-        <div class="form-actions">
-          <button type="submit" class="btn btn--primary" disabled={creating}>
-            <Icon name="check" size={15} />
-            <span>{creating ? 'Membuat...' : 'Buat akun'}</span>
-          </button>
-        </div>
-      </form>
-    </section>
-
-    {#if otherUsers.length > 0}
-      <section class="card card--roomy" aria-labelledby="ubah-user-title">
-        <div class="card__head">
-          <div class="card__title-group">
-            <span class="icon-tile icon-tile--error"><Icon name="shield_lock" size={18} /></span>
-            <div class="card__text">
-              <h2 class="t-title-lg" id="ubah-user-title">Nonaktifkan atau reset password</h2>
-              <p class="t-body-md muted">
-                Dua-duanya mengakhiri sesi akun itu. Nonaktifkan membuat akun tidak bisa masuk lagi.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <form class="stack gap-16" onsubmit={handleActionRequest} novalidate>
-          {#if actionError}
-            <Alert kind="error" text={actionError} />
-          {/if}
-
-          <div class="field__row">
-            <div class="field">
-              <label class="field__label" for="ubah-user">Akun</label>
-              <div class="select-wrap">
-                <select class="select" id="ubah-user" bind:value={targetId}>
-                  {#each otherUsers as u (u.id)}
-                    <option value={String(u.id)}>
-                      {u.username} — {u.display}{u.disabled ? ' (nonaktif)' : ''}
-                    </option>
-                  {/each}
-                </select>
-                <Icon name="expand_more" size={15} />
-              </div>
-              <span class="field__hint">Akun kamu sendiri tidak muncul di sini.</span>
-            </div>
-
-            <div class="field">
-              <label class="field__label" for="ubah-aksi">Aksi</label>
-              <div class="select-wrap">
-                <select class="select" id="ubah-aksi" bind:value={action}>
-                  <option value="disable">Nonaktifkan akun</option>
-                  <option value="reset">Reset password</option>
-                </select>
-                <Icon name="expand_more" size={15} />
-              </div>
-            </div>
-          </div>
-
-          {#if action === 'reset'}
-            <div class="field">
-              <label class="field__label" for="ubah-password">Password baru</label>
-              <input
-                class="input"
-                id="ubah-password"
-                type="password"
-                bind:value={newPassword}
-                autocomplete="new-password"
-                minlength={8}
-                required
-              />
-              <span class="field__hint">Minimal 8 karakter. Sesi akun akan langsung diakhiri.</span>
-            </div>
-          {/if}
-
-          <div class="form-actions">
-            <button type="submit" class="btn btn--destructive">
-              <Icon name="warning" size={15} />
-              <span>Terapkan</span>
-            </button>
-          </div>
-        </form>
-      </section>
-    {/if}
   {/if}
 
+  <ModalDialog
+    open={createOpen}
+    title="Buat akun"
+    subtitle="Username dipakai untuk masuk dan dapat diubah nanti oleh pemilik akun."
+    icon="add"
+    size="md"
+    onClose={() => (createOpen = false)}
+  >
+    <form class="modal__body" onsubmit={handleCreate} novalidate>
+      {#if createError}
+        <Alert kind="error" text={createError} />
+      {/if}
+
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label" for="user-username">Username</label>
+          <input
+            class="input"
+            id="user-username"
+            type="text"
+            bind:value={username}
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck={false}
+            maxlength={32}
+            required
+          />
+          <span class="field__hint">Huruf kecil, tanpa spasi. Contoh: bunda.</span>
+        </div>
+        <div class="field">
+          <label class="field__label" for="user-display">Nama tampilan</label>
+          <input
+            class="input"
+            id="user-display"
+            type="text"
+            bind:value={display}
+            autocomplete="off"
+            maxlength={60}
+            placeholder="Opsional"
+          />
+          <span class="field__hint">Kosongkan untuk memakai username.</span>
+        </div>
+      </div>
+
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label" for="user-role">Role</label>
+          <div class="select-wrap">
+            <select class="select" id="user-role" bind:value={role}>
+              <option value="member">Member — hanya key sendiri</option>
+              <option value="owner">Owner — semua panel</option>
+            </select>
+            <Icon name="expand_more" size={15} />
+          </div>
+          <span class="field__hint">Owner bisa membuat akun dan mengatur setelan.</span>
+        </div>
+        <div class="field">
+          <label class="field__label" for="user-password">Password</label>
+          <input
+            class="input"
+            id="user-password"
+            type="password"
+            bind:value={password}
+            autocomplete="new-password"
+            minlength={8}
+            required
+          />
+          <span class="field__hint">Minimal 8 karakter.</span>
+        </div>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" disabled={creating} onclick={() => (createOpen = false)}>
+          Batal
+        </button>
+        <button type="submit" class="btn btn--primary" disabled={creating}>
+          <Icon name="check" size={15} />
+          <span>{creating ? 'Membuat...' : 'Buat akun'}</span>
+        </button>
+      </div>
+    </form>
+  </ModalDialog>
+
+  <ModalDialog
+    open={Boolean(quotaUser)}
+    title="Tier, Kuota & BYO R2"
+    subtitle={quotaUser ? `${quotaUser.display} (@${quotaUser.username})` : ''}
+    icon="tune"
+    size="md"
+    onClose={() => (quotaUser = null)}
+  >
+    <form class="modal__body" onsubmit={handleQuotaSave} novalidate>
+      {#if quotaError}
+        <Alert kind="error" text={quotaError} />
+      {/if}
+
+      <div class="field__row">
+        <div class="field">
+          <label class="field__label" for="quota-tier">Tier</label>
+          <div class="select-wrap">
+            <select class="select" id="quota-tier" bind:value={quotaTier}>
+              <option value="free">Free (Bawaan 1 GB)</option>
+              <option value="pro">Pro</option>
+              <option value="premium">Premium</option>
+            </select>
+            <Icon name="expand_more" size={15} />
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="quota-gb">Kuota Vault (GB)</label>
+          <input
+            class="input"
+            id="quota-gb"
+            type="number"
+            min={0}
+            max={1024}
+            step={0.5}
+            bind:value={quotaGB}
+          />
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" bind:checked={quotaBYO} />
+        <span class="t-body-md">Aktifkan akses Bring Your Own Cloudflare R2 (BYO R2)</span>
+      </label>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" disabled={quotaSaving} onclick={() => (quotaUser = null)}>
+          Batal
+        </button>
+        <button type="submit" class="btn btn--primary" disabled={quotaSaving}>
+          <Icon name="check" size={15} />
+          <span>{quotaSaving ? 'Menyimpan...' : 'Simpan'}</span>
+        </button>
+      </div>
+    </form>
+  </ModalDialog>
+
+  <ModalDialog
+    open={Boolean(resetUser)}
+    title="Reset password"
+    subtitle={resetUser ? `Sesi aktif @${resetUser.username} akan langsung diakhiri.` : ''}
+    icon="key"
+    iconTone="error"
+    size="sm"
+    onClose={() => (resetUser = null)}
+  >
+    <form class="modal__body" onsubmit={handleResetSubmit} novalidate>
+      {#if resetError}
+        <Alert kind="error" text={resetError} />
+      {/if}
+
+      <div class="field">
+        <label class="field__label" for="reset-password-input">Password baru</label>
+        <input
+          class="input"
+          id="reset-password-input"
+          type="password"
+          bind:value={newPassword}
+          autocomplete="new-password"
+          minlength={8}
+          required
+        />
+        <span class="field__hint">Minimal 8 karakter. Kata sandi lama tidak berlaku lagi.</span>
+      </div>
+
+      <div class="modal__footer">
+        <button type="button" class="btn btn--secondary" disabled={resetBusy} onclick={() => (resetUser = null)}>
+          Batal
+        </button>
+        <button type="submit" class="btn btn--destructive" disabled={resetBusy}>
+          <Icon name="warning" size={15} />
+          <span>{resetBusy ? 'Menyimpan...' : 'Ya, reset password'}</span>
+        </button>
+      </div>
+    </form>
+  </ModalDialog>
+
   <ConfirmDialog
-    open={confirmOpen}
-    title={action === 'disable' ? 'Nonaktifkan akun ini?' : 'Reset kata sandi akun ini?'}
-    message={action === 'disable'
-      ? 'Sesi aktif akun ini akan segera diakhiri dan akun tidak bisa masuk lagi.'
-      : 'Kata sandi lama tidak berlaku lagi dan sesi akun akan segera diakhiri.'}
-    details={selectedUser
+    open={Boolean(disableTarget)}
+    title="Nonaktifkan akun ini?"
+    message="Sesi aktif akun ini akan segera diakhiri dan akun tidak bisa masuk lagi."
+    details={disableTarget
       ? [
-          { label: 'Username', value: selectedUser.username },
-          { label: 'Nama', value: selectedUser.display },
+          { label: 'Username', value: disableTarget.username },
+          { label: 'Nama', value: disableTarget.display },
         ]
       : []}
-    confirmLabel={action === 'disable' ? 'Ya, nonaktifkan' : 'Ya, reset password'}
-    busy={actionBusy}
-    onConfirm={confirmAction}
-    onCancel={() => (confirmOpen = false)}
+    confirmLabel="Ya, nonaktifkan"
+    busy={disableBusy}
+    onConfirm={confirmDisable}
+    onCancel={() => (disableTarget = null)}
+  />
+
+  <ConfirmDialog
+    open={Boolean(deleteTarget)}
+    title="Hapus akun permanen?"
+    message="Tindakan ini tidak bisa dibatalkan. Akun, lagu Vault pribadi, playlist, favorit, riwayat, token API, dan key miliknya akan dihapus atau dicabut permanen."
+    details={deleteTarget
+      ? [
+          { label: 'Username', value: deleteTarget.username },
+          { label: 'Nama', value: deleteTarget.display },
+        ]
+      : []}
+    confirmLabel="Ya, hapus permanen"
+    busy={deleteBusy}
+    onConfirm={confirmDelete}
+    onCancel={() => (deleteTarget = null)}
   />
 </AppShell>

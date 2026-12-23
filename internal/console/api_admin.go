@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -307,6 +308,59 @@ func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, ses
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": s.toAPIUserDetail(updated, sess.Identity.UserID),
+	})
+}
+
+// handleAPIUsersDelete menghapus akun secara permanen beserta seluruh data
+// Vault pribadi, playlist, favorit, riwayat, token API, dan mencabut key miliknya.
+func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	id := atoi64(r.PathValue("id"))
+	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	if id == sess.Identity.UserID {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "cannot delete self",
+			Detail: "Akun sendiri tidak bisa dihapus permanen dari halaman ini.",
+		})
+		return
+	}
+
+	cleanup, err := store.DeleteUserPermanent(s.db, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrUserNotFound):
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		case errors.Is(err, store.ErrLastOwner):
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "last owner",
+				Detail: "Tidak dapat menghapus owner aktif terakhir.",
+			})
+		default:
+			slogError(r, fmt.Errorf("console: api hapus user permanen: %w", err))
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to delete user"})
+		}
+		return
+	}
+
+	s.sess.DestroyUser(id)
+	if s.byoClients != nil {
+		for _, sid := range cleanup.StorageIDs {
+			s.byoClients.invalidate(sid)
+		}
+	}
+	if s.blob != nil && len(cleanup.PrimaryVaultPaths) > 0 {
+		if del, ok := s.blob.(storage.Deleter); ok {
+			for _, objPath := range cleanup.PrimaryVaultPaths {
+				_ = del.Delete(r.Context(), objPath)
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":  true,
+		"username": cleanup.Username,
 	})
 }
 

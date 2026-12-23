@@ -333,6 +333,120 @@ func DisableUser(db *sql.DB, id int64) error {
 	return nil
 }
 
+// ErrLastOwner dikembalikan bila penghapusan permanen akan menyisakan nol owner aktif.
+var ErrLastOwner = errors.New("store: tidak bisa menghapus owner aktif terakhir")
+
+// DeletedUserCleanup memuat path objek Vault utama dan ID BYO R2 yang perlu
+// dibersihkan oleh server setelah transaksi hapus akun di-commit.
+type DeletedUserCleanup struct {
+	Username          string
+	Role              Role
+	PrimaryVaultPaths []string
+	StorageIDs        []string
+}
+
+// DeleteUserPermanent menghapus akun secara permanen dalam satu transaksi atomik:
+//   - Menolak penghapusan bila akun adalah owner aktif terakhir.
+//   - Mencabut dan melepas tautan keys (user_id = NULL) agar riwayat statistik tetap utuh.
+//   - Melepas tautan events (user_id = NULL) agar audit log tetap utuh.
+//   - Menghapus user beserta cascade user_storages, personal tracks (+ FTS via trigger),
+//     playlists, favorites, play_history, subsonic_tokens, api_tokens, email_verifications.
+func DeleteUserPermanent(db *sql.DB, id int64) (DeletedUserCleanup, error) {
+	var out DeletedUserCleanup
+	if db == nil {
+		return out, errors.New("store: DeleteUserPermanent: db nil")
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return out, fmt.Errorf("store: mulai transaksi hapus user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		roleStr    string
+		disabledAt sql.NullInt64
+	)
+	err = tx.QueryRow(
+		`SELECT username, role, disabled_at FROM users WHERE id = ?`, id,
+	).Scan(&out.Username, &roleStr, &disabledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrUserNotFound
+	}
+	if err != nil {
+		return out, fmt.Errorf("store: baca user #%d: %w", id, err)
+	}
+	out.Role = Role(roleStr)
+
+	if out.Role == RoleOwner && !disabledAt.Valid {
+		var remainingOwners int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE role = 'owner' AND disabled_at IS NULL AND id != ?`, id,
+		).Scan(&remainingOwners); err != nil {
+			return out, fmt.Errorf("store: hitung owner aktif: %w", err)
+		}
+		if remainingOwners == 0 {
+			return out, ErrLastOwner
+		}
+	}
+
+	// Kumpulkan berkas Vault pribadi di storage utama (bukan BYO R2 milik user).
+	tRows, err := tx.Query(
+		`SELECT path FROM tracks WHERE scope = 'personal' AND owner_user_id = ? AND storage_id IS NULL`, id,
+	)
+	if err != nil {
+		return out, fmt.Errorf("store: baca track vault user #%d: %w", id, err)
+	}
+	for tRows.Next() {
+		var p string
+		if err := tRows.Scan(&p); err == nil && p != "" {
+			out.PrimaryVaultPaths = append(out.PrimaryVaultPaths, p)
+		}
+	}
+	tRows.Close()
+
+	// Kumpulkan ID BYO R2 untuk invalidasi cache klien.
+	sRows, err := tx.Query(`SELECT id FROM user_storages WHERE user_id = ?`, id)
+	if err != nil {
+		return out, fmt.Errorf("store: baca storage user #%d: %w", id, err)
+	}
+	for sRows.Next() {
+		var sid string
+		if err := sRows.Scan(&sid); err == nil && sid != "" {
+			out.StorageIDs = append(out.StorageIDs, sid)
+		}
+	}
+	sRows.Close()
+
+	now := time.Now().Unix()
+	if _, err := tx.Exec(
+		`UPDATE keys SET revoked_at = COALESCE(revoked_at, ?), user_id = NULL WHERE user_id = ?`,
+		now, id,
+	); err != nil {
+		return out, fmt.Errorf("store: cabut & lepas key user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`UPDATE events SET user_id = NULL WHERE user_id = ?`, id); err != nil {
+		return out, fmt.Errorf("store: lepas event user #%d: %w", id, err)
+	}
+	// Abaikan error bila DB lama belum memiliki tabel remap (v10+).
+	_, _ = tx.Exec(`DELETE FROM user_id_remap WHERE new_id = ?`, id)
+
+	res, err := tx.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return out, fmt.Errorf("store: hapus user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return out, ErrUserNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return out, fmt.Errorf("store: commit hapus user #%d: %w", id, err)
+	}
+
+	_, _ = PruneOrphanCovers(db)
+	LogEventUser(db, "user_delete", nil, nil, nil, out.Username)
+	return out, nil
+}
+
 // TouchUserLogin mencatat waktu login terakhir. Best-effort: kegagalan di sini
 // tidak boleh menggagalkan login yang sudah lolos verifikasi, jadi pemanggil
 // memutuskan untuk mengabaikan error-nya.
