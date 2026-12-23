@@ -706,6 +706,7 @@ export const api = {
       deleted: boolean;
       username: string;
       cleanup_incomplete?: boolean;
+      cleanup_retryable?: boolean;
       failed_blob_paths?: string[];
     }>('DELETE', `/api/v1/users/${id}`),
 

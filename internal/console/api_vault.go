@@ -399,7 +399,9 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 
 func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	up, err := s.vaultUploads.detach(id, s.vaultSessionKey(u.ID))
+	// Pertahankan sesi di dalam map dengan busy=true sepanjang proses agar purgeUser
+	// saat penghapusan akun tetap melihat dan menandai pembatalan sesi ini.
+	up, err := s.vaultUploads.acquire(id, s.vaultSessionKey(u.ID))
 	if err != nil {
 		if errors.Is(err, errUploadBusy) {
 			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy"})
@@ -410,15 +412,19 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 	}
 	s.vaultUploadMetaMu.Lock()
 	meta := s.vaultUploadMeta[up.id]
-	delete(s.vaultUploadMeta, up.id)
 	s.vaultUploadMetaMu.Unlock()
-	defer os.Remove(up.tmpPath)
+	defer func() {
+		s.vaultUploadMetaMu.Lock()
+		delete(s.vaultUploadMeta, up.id)
+		s.vaultUploadMetaMu.Unlock()
+		s.vaultUploads.finish(up.id)
+	}()
 
 	if up.received != up.totalSize {
 		writeJSON(w, http.StatusConflict, apiError{Error: "upload incomplete"})
 		return
 	}
-	if up.canceled {
+	if s.vaultUploads.isCanceled(up.id) {
 		writeJSON(w, http.StatusGone, apiError{Error: "upload canceled"})
 		return
 	}
@@ -458,6 +464,10 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 		storagePtr = &sid
 	}
 
+	if s.vaultUploads.isCanceled(up.id) {
+		writeJSON(w, http.StatusGone, apiError{Error: "upload canceled"})
+		return
+	}
 	f, err := os.Open(up.tmpPath)
 	if err != nil {
 		slogError(r, err)

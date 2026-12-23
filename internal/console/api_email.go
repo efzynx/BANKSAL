@@ -381,7 +381,7 @@ func (s *server) handleAPIPasswordResetConfirm(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to verify reset code"})
 		return
 	}
-	if err := store.UpdateUserPassword(s.db, u.ID, body.NewPassword); err != nil {
+	if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
 			return
@@ -393,9 +393,6 @@ func (s *server) handleAPIPasswordResetConfirm(w http.ResponseWriter, r *http.Re
 	s.resetFail.Reset(ipKey)
 	s.pwFail.Reset(itoa64(u.ID))
 	s.sess.DestroyUser(u.ID)
-	if err := store.RevokeAllUserCredentials(s.db, u.ID); err != nil {
-		slogError(r, err)
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

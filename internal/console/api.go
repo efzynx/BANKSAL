@@ -54,6 +54,12 @@ type apiUser struct {
 
 // apiUserFor menyusun payload user + kapabilitas tier sesuai kebijakan admin.
 func (s *server) apiUserFor(u *store.User) *apiUser {
+	return s.apiUserForAccess(u, u.IsOwner())
+}
+
+// apiUserForAccess sama seperti apiUserFor namun menerima status hak admin yang
+// sudah disesuaikan dengan scope Bearer token (mis. token player milik owner).
+func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 	if u == nil {
 		return nil
 	}
@@ -73,8 +79,8 @@ func (s *server) apiUserFor(u *store.User) *apiUser {
 		AvatarURL:         avatarURL,
 		Role:              string(u.Role),
 		Tier:              string(u.Tier),
-		CanStream:         u.IsOwner() || st.StreamAllowed(u.Tier),
-		CanDownload:       u.IsOwner() || st.DownloadAllowed(u.Tier),
+		CanStream:         isAdmin || st.StreamAllowed(u.Tier),
+		CanDownload:       isAdmin || st.DownloadAllowed(u.Tier),
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
 		BYOStorageEnabled: u.BYOStorageEnabled,

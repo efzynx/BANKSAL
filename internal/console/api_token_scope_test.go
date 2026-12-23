@@ -2,17 +2,32 @@ package console_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/store"
 )
 
 func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
-	h := newHarness(t)
+	fakeMain := newMemR2Store()
+	fakeMain.seed("global/scope.flac", []byte("fLaC-scope-1"))
+	fakeMain.seed("global/scope2.flac", []byte("fLaC-scope-2"))
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.DailyTracksPerIP = 1
+		c.MediaConcurrency = 1
+		c.R2AccountID = "acct"
+		c.R2Endpoint = "https://r2.test"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "bkt"
+	}, fakeMain)
 	memberSecret := strings.Join([]string{"member", "scope", "test"}, "-")
 	h.newMember("pendengar", memberSecret)
 
@@ -128,21 +143,106 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		}
 	}
 
-	// Owner player token diperlakukan sebagai member (tier free) untuk kebijakan unduhan track global.
+	// Owner player token diperlakukan sebagai member (tier free) untuk profil,
+	// kebijakan stream/download, kuota harian, dan isolasi sampul Vault.
 	if _, err := store.UpsertTrack(h.db, store.Track{
 		ID:        "trk-scope-global-1",
 		Path:      "global/scope.flac",
 		Title:     "Scope Global",
 		Artist:    "Artis",
 		Codec:     "flac",
-		SizeBytes: 100,
+		SizeBytes: 12,
 		Scope:     store.TrackScopeGlobal,
 	}); err != nil {
 		t.Fatalf("seed global track: %v", err)
 	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:        "trk-scope-global-2",
+		Path:      "global/scope2.flac",
+		Title:     "Scope Global 2",
+		Artist:    "Artis",
+		Codec:     "flac",
+		SizeBytes: 12,
+		Scope:     store.TrackScopeGlobal,
+	}); err != nil {
+		t.Fatalf("seed global track 2: %v", err)
+	}
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/me/profile", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"can_download":false`) || !strings.Contains(body, `"can_stream":true`) {
+		t.Fatalf("profil owner player token harus mengikuti kebijakan tier free: %d %s", resp.StatusCode, body)
+	}
 	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-1", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":false`) || !strings.Contains(body, `"tier_upgrade_required"`) {
 		t.Fatalf("owner player token harus tunduk kebijakan tier free: %d %s", resp.StatusCode, body)
+	}
+
+	// Kuota harian (DailyTracksPerIP=1) & slot stream (MediaConcurrency=1) berlaku untuk owner token player.
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-1/stream", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner player token stream #1 = %d %s, mau 200", resp.StatusCode, body)
+	}
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-2/stream", nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("owner player token stream #2 = %d %s, mau 429 kuota harian", resp.StatusCode, body)
+	}
+	ownerUserRec, err := store.UserByName(h.db, testOwnerUsername)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseHold, okHold := h.lim.AcquireUserMedia(limits.UserActorKey(ownerUserRec.ID), false, "trk-slot-hold")
+	if !okHold {
+		t.Fatal("gagal memegang slot uji")
+	}
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-1/stream", nil)
+	releaseHold()
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, "rate-limit") {
+		t.Fatalf("owner player token saat slot penuh = %d %s, mau 429 rate-limit", resp.StatusCode, body)
+	}
+
+	// Saat stream_free=0, profil token player owner melaporkan can_stream=false & stream ditolak 403.
+	if err := store.SetSettings(h.db, map[string]string{store.SettingStreamFree: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	store.Invalidate()
+	h.lim.ReloadSettings()
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/me/profile", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"can_stream":false`) {
+		t.Fatalf("profil owner player token saat stream_free=0 = %d %s, mau can_stream:false", resp.StatusCode, body)
+	}
+	resp, body = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/library/tracks/trk-scope-global-1/stream", nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "tier_stream_disabled") {
+		t.Fatalf("stream owner player token saat stream_free=0 = %d %s, mau 403 tier_stream_disabled", resp.StatusCode, body)
+	}
+	if err := store.SetSettings(h.db, map[string]string{store.SettingStreamFree: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	store.Invalidate()
+	h.lim.ReloadSettings()
+
+	// Isolasi cover art: sampul Vault pribadi milik member tidak boleh diakses akun lain via /api/v1/covers/{hash}.
+	memberUserCov, err := store.UserByName(h.db, "pendengar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covBytes := []byte("private-member-cover-bytes")
+	covSum := sha256.Sum256(covBytes)
+	covHash := hex.EncodeToString(covSum[:])
+	if err := store.UpsertCover(h.db, store.Cover{Hash: covHash, Mime: "image/jpeg", Data: covBytes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID: "trk-priv-cov-1", Path: "vault/pendengar/cov.flac", Title: "Priv", Artist: "P", Codec: "flac",
+		SizeBytes: 10, CoverHash: covHash, Scope: store.TrackScopePersonal, OwnerUserID: &memberUserCov.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = doBearer(playerTok.Plain, http.MethodGet, "/api/v1/covers/"+covHash, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("owner player token mengakses cover privat member = %d, mau 404", resp.StatusCode)
+	}
+	resp, _ = member.do(http.MethodGet, "/api/v1/covers/"+covHash, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("member mengakses cover privat miliknya = %d, mau 200", resp.StatusCode)
 	}
 
 	// Scope tidak dikenal ditolak 400.

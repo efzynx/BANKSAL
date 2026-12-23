@@ -733,8 +733,11 @@ func TestMigrateV10ToV11TokenExpiryAndBlobQueue(t *testing.T) {
 	if _, err := db.Exec(
 		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at)
 		 VALUES ('legacy-admin', ?, 'Old Admin', 'hash-admin', 'admin', 100),
-		        ('legacy-player', ?, 'Old Player', 'hash-player', 'player', 100)`,
-		u.ID, u.ID,
+		        ('legacy-admin-space', ?, 'Old Admin Space', 'hash-admin-sp', 'admin player', 100),
+		        ('legacy-admin-semi', ?, 'Old Admin Semi', 'hash-admin-sc', 'player;admin', 100),
+		        ('legacy-player', ?, 'Old Player', 'hash-player', 'player', 100),
+		        ('legacy-player-fresh', ?, 'Fresh Player', 'hash-player-fresh', 'player', ?)`,
+		u.ID, u.ID, u.ID, u.ID, u.ID, time.Now().Unix()-60,
 	); err != nil {
 		t.Fatalf("seed legacy tokens: %v", err)
 	}
@@ -743,18 +746,32 @@ func TestMigrateV10ToV11TokenExpiryAndBlobQueue(t *testing.T) {
 		t.Fatalf("Migrate v10→v11: %v", err)
 	}
 
-	var adminRevoked, playerRevoked sql.NullInt64
-	if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = 'legacy-admin'`).Scan(&adminRevoked); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"legacy-admin", "legacy-admin-space", "legacy-admin-semi"} {
+		var rev sql.NullInt64
+		if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = ?`, id).Scan(&rev); err != nil {
+			t.Fatal(err)
+		}
+		if !rev.Valid {
+			t.Fatalf("legacy admin token %q seharusnya otomatis dicabut pada migrasi v11", id)
+		}
 	}
-	if err := db.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = 'legacy-player'`).Scan(&playerRevoked); err != nil {
+	var playerRevoked sql.NullInt64
+	var playerExp sql.NullInt64
+	if err := db.QueryRow(`SELECT revoked_at, expires_at FROM api_tokens WHERE id = 'legacy-player'`).Scan(&playerRevoked, &playerExp); err != nil {
 		t.Fatal(err)
-	}
-	if !adminRevoked.Valid {
-		t.Fatal("legacy admin token seharusnya otomatis dicabut pada migrasi v11")
 	}
 	if playerRevoked.Valid {
-		t.Fatal("legacy player token seharusnya tetap aktif pada migrasi v11")
+		t.Fatal("legacy player token seharusnya tetap tidak dicabut pada migrasi v11")
+	}
+	if !playerExp.Valid || playerExp.Int64 != 100+2592000 {
+		t.Fatalf("legacy player expires_at = %+v, mau 2592100", playerExp)
+	}
+	var freshExp sql.NullInt64
+	if err := db.QueryRow(`SELECT expires_at FROM api_tokens WHERE id = 'legacy-player-fresh'`).Scan(&freshExp); err != nil {
+		t.Fatal(err)
+	}
+	if !freshExp.Valid || freshExp.Int64 <= time.Now().Unix() {
+		t.Fatalf("fresh player expires_at seharusnya ter-backfill ke masa depan: %+v", freshExp)
 	}
 
 	tok, plain, err := CreateAPIToken(db, u.ID, "Expiring", "player")
@@ -773,31 +790,60 @@ func TestMigrateV10ToV11TokenExpiryAndBlobQueue(t *testing.T) {
 	if _, err := FindAPIToken(db, plain); err != ErrTokenNotFound {
 		t.Fatalf("token expired harus ditolak, dapat %v", err)
 	}
+	// Fail-closed: token dengan expires_at NULL wajib ditolak FindAPIToken.
+	if _, err := db.Exec(`UPDATE api_tokens SET expires_at = NULL WHERE id = ?`, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindAPIToken(db, plain); err != ErrTokenNotFound {
+		t.Fatalf("token expires_at NULL harus ditolak, dapat %v", err)
+	}
+	if _, err := db.Exec(`UPDATE api_tokens SET expires_at = ? WHERE id = ?`, time.Now().Unix()-10, tok.ID); err != nil {
+		t.Fatal(err)
+	}
 	pruned, err := PruneRevokedAPITokens(db, time.Now().Unix())
 	if err != nil || pruned < 1 {
 		t.Fatalf("PruneRevokedAPITokens = %d, %v; mau >= 1", pruned, err)
 	}
 
-	if err := EnqueuePendingBlobDelete(db, "vault/u/a.flac", "timeout"); err != nil {
+	if err := EnqueuePendingBlobDelete(db, "vault/u/poison.flac", "permanent error"); err != nil {
 		t.Fatal(err)
 	}
 	items, err := ListPendingBlobDeletes(db, 10)
-	if err != nil || len(items) != 1 || items[0].Path != "vault/u/a.flac" || items[0].Attempts != 1 {
+	if err != nil || len(items) != 1 || items[0].Path != "vault/u/poison.flac" || items[0].Attempts != 1 {
 		t.Fatalf("ListPendingBlobDeletes = %+v, %v", items, err)
 	}
 	if err := TouchPendingBlobDeleteError(db, items[0].ID, "still down"); err != nil {
 		t.Fatal(err)
 	}
-	items, err = ListPendingBlobDeletes(db, 10)
-	if err != nil || items[0].Attempts != 2 {
-		t.Fatalf("attempts setelah touch = %+v, %v", items, err)
+	if err := EnqueuePendingBlobDelete(db, "vault/u/fresh.flac", "transient"); err != nil {
+		t.Fatal(err)
 	}
-	if err := DeletePendingBlobDelete(db, items[0].ID); err != nil {
+	// Path dengan attempts lebih rendah harus didahulukan agar poison path tidak memblokir antrean.
+	items, err = ListPendingBlobDeletes(db, 10)
+	if err != nil || len(items) != 2 || items[0].Path != "vault/u/fresh.flac" || items[1].Path != "vault/u/poison.flac" || items[1].Attempts != 2 {
+		t.Fatalf("urutan anti-poison salah: %+v, %v", items, err)
+	}
+	if err := DeletePendingBlobDeleteByPath(db, "vault/u/fresh.flac"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeletePendingBlobDelete(db, items[1].ID); err != nil {
 		t.Fatal(err)
 	}
 	items, err = ListPendingBlobDeletes(db, 10)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("antrean seharusnya kosong: %+v, %v", items, err)
+	}
+
+	if _, err := UpsertTrack(db, Track{
+		ID: "trk-live-path-1", Path: "vault/u/reused.flac", Title: "Reused", Artist: "A", Codec: "flac", SizeBytes: 10, Scope: TrackScopeGlobal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inUse, err := TrackPathInUse(db, "vault/u/reused.flac"); err != nil || !inUse {
+		t.Fatalf("TrackPathInUse live = (%v, %v), mau (true, nil)", inUse, err)
+	}
+	if inUse, err := TrackPathInUse(db, "vault/u/gone.flac"); err != nil || inUse {
+		t.Fatalf("TrackPathInUse gone = (%v, %v), mau (false, nil)", inUse, err)
 	}
 }
 

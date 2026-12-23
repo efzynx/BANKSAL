@@ -434,7 +434,7 @@ func FindAPIToken(db *sql.DB, plain string) (*APIToken, error) {
 	err := db.QueryRow(
 		`SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at, revoked_at
 		 FROM api_tokens
-		 WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+		 WHERE token_hash = ? AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at > ?`,
 		hash, now,
 	).Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &expires, &lastUsed, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -589,7 +589,9 @@ func EnqueuePendingBlobDelete(db *sql.DB, path, lastErr string) error {
 	return err
 }
 
-// ListPendingBlobDeletes mengembalikan maksimal `limit` entri antrean terlama.
+// ListPendingBlobDeletes mengembalikan maksimal `limit` entri antrean dengan
+// percobaan gagal paling sedikit terlebih dahulu agar path bermasalah tidak
+// menahan penghapusan objek baru.
 func ListPendingBlobDeletes(db *sql.DB, limit int) ([]PendingBlobDelete, error) {
 	if db == nil {
 		return nil, errors.New("store: ListPendingBlobDeletes: db nil")
@@ -598,7 +600,7 @@ func ListPendingBlobDeletes(db *sql.DB, limit int) ([]PendingBlobDelete, error) 
 		limit = 50
 	}
 	rows, err := db.Query(
-		`SELECT id, path, attempts FROM pending_blob_deletes ORDER BY id ASC LIMIT ?`,
+		`SELECT id, path, attempts FROM pending_blob_deletes ORDER BY attempts ASC, id ASC LIMIT ?`,
 		limit,
 	)
 	if err != nil {
@@ -625,6 +627,15 @@ func DeletePendingBlobDelete(db *sql.DB, id int64) error {
 	return err
 }
 
+// DeletePendingBlobDeleteByPath menghapus entri antrean berdasarkan path objek.
+func DeletePendingBlobDeleteByPath(db *sql.DB, path string) error {
+	if db == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	_, err := db.Exec(`DELETE FROM pending_blob_deletes WHERE path = ?`, path)
+	return err
+}
+
 // TouchPendingBlobDeleteError memperbarui hitungan percobaan gagal pada antrean.
 func TouchPendingBlobDeleteError(db *sql.DB, id int64, lastErr string) error {
 	if db == nil {
@@ -638,6 +649,41 @@ func TouchPendingBlobDeleteError(db *sql.DB, id int64, lastErr string) error {
 		lastErr, id,
 	)
 	return err
+}
+
+// TouchPendingBlobDeleteErrorByPath memperbarui percobaan gagal berdasarkan path.
+func TouchPendingBlobDeleteErrorByPath(db *sql.DB, path, lastErr string) error {
+	if db == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if len(lastErr) > 500 {
+		lastErr = lastErr[:500]
+	}
+	_, err := db.Exec(
+		`UPDATE pending_blob_deletes SET attempts = attempts + 1, last_error = ? WHERE path = ?`,
+		lastErr, path,
+	)
+	return err
+}
+
+// TrackPathInUse melaporkan apakah path objek masih dirujuk oleh track aktif
+// di database sehingga worker pembersih tidak menghapus file yang dipakai ulang.
+func TrackPathInUse(db *sql.DB, path string) (bool, error) {
+	if db == nil {
+		return false, errors.New("store: TrackPathInUse: db nil")
+	}
+	if strings.TrimSpace(path) == "" {
+		return false, nil
+	}
+	var exists int
+	err := db.QueryRow(`SELECT 1 FROM tracks WHERE path = ? LIMIT 1`, path).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
 }
 
 // UserIDRemap menyimpan pemetaan ID lama sebelum migrasi v10 ke ID acak baru

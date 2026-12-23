@@ -158,6 +158,22 @@ func (m *uploadManager) release(id string, newReceived int64) {
 	}
 }
 
+func (m *uploadManager) isCanceled(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.sessions[id]
+	return !ok || u.canceled
+}
+
+func (m *uploadManager) finish(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if u, ok := m.sessions[id]; ok {
+		_ = os.Remove(u.tmpPath)
+		delete(m.sessions, id)
+	}
+}
+
 // detach mengambil dan menghapus sesi dari map (pemanggil bertanggung jawab
 // menghapus u.tmpPath).
 func (m *uploadManager) detach(id, sessToken string) (*uploadSession, error) {

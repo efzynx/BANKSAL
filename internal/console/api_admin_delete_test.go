@@ -79,7 +79,7 @@ func TestAPIUsersPermanentDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"deleted":true`) {
 		t.Fatalf("hapus permanen = %d %s, mau 200", resp.StatusCode, body)
 	}
-	// Audit log user_delete wajib mencatat actor owner dalam transaksi yang sama.
+	// Audit log user_delete wajib mencatat actor owner dan username-nya dalam transaksi yang sama.
 	var auditActor int64
 	var auditDetail string
 	if err := h.db.QueryRow(
@@ -87,16 +87,28 @@ func TestAPIUsersPermanentDelete(t *testing.T) {
 	).Scan(&auditActor, &auditDetail); err != nil {
 		t.Fatalf("baca audit user_delete: %v", err)
 	}
-	if auditActor != list.SelfID || auditDetail != "hapusaku" {
-		t.Fatalf("audit user_delete = actor:%d detail:%q, mau actor:%d detail:hapusaku", auditActor, auditDetail, list.SelfID)
+	if auditActor != list.SelfID || auditDetail != "hapusaku (oleh "+testOwnerUsername+")" {
+		t.Fatalf("audit user_delete = actor:%d detail:%q, mau actor:%d detail:%q", auditActor, auditDetail, list.SelfID, "hapusaku (oleh "+testOwnerUsername+")")
 	}
-	// Tanpa storage deleter (s.blob == nil), blob vault harus masuk antrean retry persisten.
+	// API events wajib menampilkan actor & target bersih meskipun user_id aktor kelak di-NULL-kan.
+	resp, evBody := owner.do(http.MethodGet, "/api/v1/events?limit=10", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(evBody, `"actor":"`+testOwnerUsername+`"`) || !strings.Contains(evBody, `"detail":"hapusaku"`) {
+		t.Fatalf("GET /api/v1/events sebelum null user_id = %d %s", resp.StatusCode, evBody)
+	}
+	if _, err := h.db.Exec(`UPDATE events SET user_id = NULL WHERE kind = 'user_delete'`); err != nil {
+		t.Fatal(err)
+	}
+	resp, evBody = owner.do(http.MethodGet, "/api/v1/events?limit=10", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(evBody, `"actor":"`+testOwnerUsername+`"`) || !strings.Contains(evBody, `"detail":"hapusaku"`) {
+		t.Fatalf("GET /api/v1/events setelah actor hilang = %d %s", resp.StatusCode, evBody)
+	}
+	// Tanpa storage deleter (s.blob == nil), blob vault harus masuk antrean atomik dan ditandai tidak retryable.
 	pending, err := store.ListPendingBlobDeletes(h.db, 10)
 	if err != nil || len(pending) != 1 || pending[0].Path != "vault/hapusaku/song.flac" {
 		t.Fatalf("pending_blob_deletes = %+v, err=%v; mau vault/hapusaku/song.flac", pending, err)
 	}
-	if !strings.Contains(body, `"cleanup_incomplete":true`) {
-		t.Fatalf("respons harus menandai cleanup_incomplete=true: %s", body)
+	if !strings.Contains(body, `"cleanup_incomplete":true`) || !strings.Contains(body, `"cleanup_retryable":false`) {
+		t.Fatalf("respons harus menandai cleanup_incomplete=true & cleanup_retryable=false: %s", body)
 	}
 
 	// Akun benar-benar hilang dari DB.

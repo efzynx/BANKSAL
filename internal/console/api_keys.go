@@ -102,8 +102,9 @@ func (s *server) handleAPITracksLocal(w http.ResponseWriter, r *http.Request, q 
 	writeJSON(w, http.StatusOK, apiTracksResponse{Tracks: out})
 }
 
-// handleAPICover menyajikan sampul album dari SQLite untuk sesi konsol aktif.
-func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+// handleAPICover menyajikan sampul album dari SQLite hanya bila sampul dirujuk
+// oleh minimal satu track yang terlihat oleh akun pemanggil.
+func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	hash := strings.TrimSpace(r.PathValue("hash"))
 	if len(hash) != 64 {
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
@@ -115,6 +116,16 @@ func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.S
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 			return
 		}
+	}
+	visible, err := store.CoverVisibleTo(s.db, u.ID, hash)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "library unavailable"})
+		return
+	}
+	if !visible {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
 	}
 	cover, err := store.GetCover(s.db, hash)
 	if err != nil {

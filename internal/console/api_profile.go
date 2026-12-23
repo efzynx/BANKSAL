@@ -83,9 +83,10 @@ func (s *server) handleAPIMeUsernamePatch(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleAPIMeProfileGet mengembalikan profil akun aktif.
+// handleAPIMeProfileGet mengembalikan profil akun aktif dengan kapabilitas tier
+// yang mengikuti scope token Bearer (jika ada).
 func (s *server) handleAPIMeProfileGet(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": s.apiUserFor(u)})
+	writeJSON(w, http.StatusOK, map[string]any{"user": s.apiUserForAccess(u, hasAdminAccess(r, u))})
 }
 
 // handleAPIMeProfilePatch memperbarui display_name dan bio. Perubahan atau
@@ -255,7 +256,7 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if err := store.UpdateUserPassword(s.db, u.ID, body.NewPassword); err != nil {
+	if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
 			return
@@ -266,9 +267,6 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 	}
 	s.pwFail.Reset(pwKey)
 	s.sess.DestroyUser(u.ID)
-	if err := store.RevokeAllUserCredentials(s.db, u.ID); err != nil {
-		slogError(r, err)
-	}
 	out := map[string]any{"ok": true}
 	if !isBearerRequest(r) {
 		freshSess := s.sess.NewSessionFor(w, r, auth.Identity{

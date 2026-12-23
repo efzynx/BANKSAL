@@ -406,14 +406,18 @@ CREATE INDEX email_verifications_lookup
 	// → versi 10: ID akun acak unik 9 digit + tabel user_id_remap untuk
 	// dekripsi/re-seal aman kredensial Subsonic & BYO R2 yang terikat AAD ID lama.
 	{fn: migrateV10RandomUserIDs},
-	// → versi 11: expires_at pada api_tokens, cabut token admin warisan pra-step-up,
-	// dan tabel antrean persisten pending_blob_deletes untuk pembersihan objek Vault.
+	// → versi 11: expires_at pada api_tokens (backfill player lama), cabut token
+	// admin warisan pra-step-up (semua pemisah yang diterima HasScope), dan tabel
+	// antrean persisten pending_blob_deletes untuk pembersihan objek Vault.
 	{ddl: `
 ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
 UPDATE api_tokens
 SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER)
 WHERE revoked_at IS NULL
-  AND (',' || LOWER(REPLACE(scopes, ' ', '')) || ',') LIKE '%,admin,%';
+  AND (',' || LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(scopes, ' ', ','), ';', ','), char(9), ','), char(10), ','), char(13), ',')) || ',') LIKE '%,admin,%';
+UPDATE api_tokens
+SET expires_at = created_at + 2592000
+WHERE expires_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS pending_blob_deletes (
   id         INTEGER PRIMARY KEY,

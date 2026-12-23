@@ -617,9 +617,9 @@ func (v *views) recentEvents() []EventVM {
 		if e.Detail != nil {
 			ev.Detail = *e.Detail
 		}
-		// Event akun (user_*) mencatat akun yang menjadi sasaran, bukan pelaku,
-		// jadi username-nya tidak ditampilkan sebagai "oleh …".
-		if e.UserID != nil && !strings.HasPrefix(e.Kind, "user_") {
+		// Event akun (user_*) umumnya mencatat akun yang menjadi sasaran, kecuali
+		// user_delete yang menyimpan ID & username pelaku secara permanen.
+		if e.UserID != nil && (!strings.HasPrefix(e.Kind, "user_") || e.Kind == "user_delete") {
 			name, ok := names[*e.UserID]
 			if !ok {
 				if u, err := store.UserByID(v.db, *e.UserID); err == nil {
@@ -628,6 +628,14 @@ func (v *views) recentEvents() []EventVM {
 				names[*e.UserID] = name
 			}
 			ev.Actor = name
+		}
+		if e.Kind == "user_delete" {
+			if target, savedActor, ok := parseDeleteAuditDetail(ev.Detail); ok {
+				ev.Detail = target
+				if ev.Actor == "" {
+					ev.Actor = savedActor
+				}
+			}
 		}
 		if e.KeyID != nil && ev.Detail == "" {
 			ev.Detail = fmt.Sprintf("key #%d", *e.KeyID)
@@ -640,6 +648,22 @@ func (v *views) recentEvents() []EventVM {
 		out = append(out, ev)
 	}
 	return out
+}
+
+// parseDeleteAuditDetail memisahkan "<target> (oleh <actor>)" dari events.detail
+// sehingga username aktor tetap tampil walau akun aktor kelak dihapus.
+func parseDeleteAuditDetail(detail string) (target, actor string, ok bool) {
+	const sep = " (oleh "
+	idx := strings.LastIndex(detail, sep)
+	if idx <= 0 || !strings.HasSuffix(detail, ")") {
+		return "", "", false
+	}
+	target = detail[:idx]
+	actor = strings.TrimSpace(detail[idx+len(sep) : len(detail)-1])
+	if actor == "" {
+		return "", "", false
+	}
+	return target, actor, true
 }
 
 // eventLabel menerjemahkan jenis event jadi teks manusia + tone badge.

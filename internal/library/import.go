@@ -412,6 +412,9 @@ func IndexObjectScoped(
 		}
 		return zero, out, err
 	}
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
+	}
 	return track, out, nil
 }
 
@@ -489,6 +492,7 @@ func UploadAndIndexFileScoped(
 	} else if !errors.Is(err, storage.ErrNotExist) {
 		return zero, store.TrackNone, fmt.Errorf("periksa objek R2 %s: %w", key, err)
 	}
+	uploadedKey := ""
 	if needPut {
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return zero, store.TrackNone, err
@@ -496,21 +500,45 @@ func UploadAndIndexFileScoped(
 		if err := st.Put(ctx, key, tmp, size, mimeOfCodec(tags.Codec), shaHex); err != nil {
 			return zero, store.TrackNone, fmt.Errorf("unggah ke R2 %s: %w", key, err)
 		}
+		uploadedKey = key
 	}
 
 	track := trackFromTags(base, key, size, tags, shaHex)
 	track.Scope = own.Scope
 	track.OwnerUserID = own.OwnerUserID
 	track.StorageID = own.StorageID
+	cleanupOrphan := func(cause error) {
+		if uploadedKey == "" {
+			return
+		}
+		if inUse, ierr := store.TrackPathInUse(db, uploadedKey); ierr == nil && inUse {
+			return
+		}
+		if del, ok := st.(storage.Deleter); ok {
+			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			derr := del.Delete(delCtx, uploadedKey)
+			cancel()
+			if derr == nil {
+				return
+			}
+			cause = derr
+		}
+		if own.Scope == store.TrackScopePersonal && own.StorageID == nil {
+			_ = store.EnqueuePendingBlobDelete(db, uploadedKey, cause.Error())
+		}
+	}
 	if err := ctx.Err(); err != nil {
+		cleanupOrphan(err)
 		return zero, store.TrackNone, err
 	}
 	if len(tags.CoverData) > 0 {
 		if cover, ok := normalizeCover(tags.CoverData); ok {
 			if err := ctx.Err(); err != nil {
+				cleanupOrphan(err)
 				return zero, store.TrackNone, err
 			}
 			if err := store.UpsertCover(db, cover); err != nil {
+				cleanupOrphan(err)
 				return zero, store.TrackNone, err
 			}
 			track.CoverHash = cover.Hash
@@ -520,6 +548,7 @@ func UploadAndIndexFileScoped(
 		if track.CoverHash != "" {
 			_, _ = store.PruneOrphanCovers(db)
 		}
+		cleanupOrphan(err)
 		return zero, store.TrackNone, err
 	}
 	out, err := store.UpsertTrack(db, track)
@@ -527,7 +556,11 @@ func UploadAndIndexFileScoped(
 		if track.CoverHash != "" {
 			_, _ = store.PruneOrphanCovers(db)
 		}
+		cleanupOrphan(err)
 		return zero, out, err
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, store.TrackNone, err
 	}
 	if own.Scope == "" || own.Scope == store.TrackScopeGlobal {
 		if meta, merr := store.TracksMetaByPath(db, []string{key}); merr == nil {

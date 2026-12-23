@@ -518,9 +518,31 @@ func DeleteUserPermanent(db *sql.DB, id int64, actorUserID *int64) (DeletedUserC
 	if n, _ := res.RowsAffected(); n == 0 {
 		return out, ErrUserNotFound
 	}
+	// Antrekan seluruh objek Vault utama secara atomik dalam transaksi yang sama
+	// agar crash setelah commit tidak meninggalkan berkas yatim tak tercatat.
+	nowUnix := time.Now().Unix()
+	for _, objPath := range out.PrimaryVaultPaths {
+		if _, err := tx.Exec(
+			`INSERT INTO pending_blob_deletes (path, attempts, last_error, created_at)
+			 VALUES (?, 0, '', ?)
+			 ON CONFLICT(path) DO UPDATE SET attempts = 0, last_error = ''`,
+			objPath, nowUnix,
+		); err != nil {
+			return out, fmt.Errorf("store: antrekan hapus blob user #%d: %w", id, err)
+		}
+	}
+
+	// Simpan username aktor di detail agar audit tetap utuh meski akun aktor kelak dihapus.
+	auditDetail := out.Username
+	if actorUserID != nil {
+		var actorName string
+		if qerr := tx.QueryRow(`SELECT username FROM users WHERE id = ?`, *actorUserID).Scan(&actorName); qerr == nil && strings.TrimSpace(actorName) != "" {
+			auditDetail = fmt.Sprintf("%s (oleh %s)", out.Username, actorName)
+		}
+	}
 	if _, err := tx.Exec(
 		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, 'user_delete', NULL, ?, NULL, ?)`,
-		time.Now().Unix(), actorUserID, out.Username,
+		nowUnix, actorUserID, auditDetail,
 	); err != nil {
 		return out, fmt.Errorf("store: catat audit hapus user #%d: %w", id, err)
 	}

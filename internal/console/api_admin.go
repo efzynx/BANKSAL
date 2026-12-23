@@ -373,28 +373,46 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 		}
 	}
 	var failedPaths []string
+	cleanupRetryable := false
 	if len(cleanup.PrimaryVaultPaths) > 0 {
 		del, ok := s.blob.(storage.Deleter)
 		if s.blob == nil || !ok {
 			reason := "storage deleter unavailable"
 			for _, objPath := range cleanup.PrimaryVaultPaths {
-				if qerr := store.EnqueuePendingBlobDelete(s.db, objPath, reason); qerr != nil {
-					slogError(r, fmt.Errorf("console: enqueue blob vault %s: %w", objPath, qerr))
+				if inUse, ierr := store.TrackPathInUse(s.db, objPath); ierr == nil && inUse {
+					_ = store.DeletePendingBlobDeleteByPath(s.db, objPath)
+					continue
+				}
+				if qerr := store.TouchPendingBlobDeleteErrorByPath(s.db, objPath, reason); qerr != nil {
+					slogError(r, fmt.Errorf("console: update antrean blob vault %s: %w", objPath, qerr))
 				}
 				failedPaths = append(failedPaths, objPath)
 			}
 		} else {
 			baseCtx := context.WithoutCancel(r.Context())
 			for _, objPath := range cleanup.PrimaryVaultPaths {
+				if inUse, ierr := store.TrackPathInUse(s.db, objPath); ierr != nil {
+					failedPaths = append(failedPaths, objPath)
+					cleanupRetryable = true
+					continue
+				} else if inUse {
+					_ = store.DeletePendingBlobDeleteByPath(s.db, objPath)
+					continue
+				}
 				delCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 				derr := del.Delete(delCtx, objPath)
 				cancel()
 				if derr != nil {
 					slogError(r, fmt.Errorf("console: hapus blob vault %s: %w", objPath, derr))
-					if qerr := store.EnqueuePendingBlobDelete(s.db, objPath, derr.Error()); qerr != nil {
-						slogError(r, fmt.Errorf("console: enqueue blob vault %s: %w", objPath, qerr))
+					if qerr := store.TouchPendingBlobDeleteErrorByPath(s.db, objPath, derr.Error()); qerr != nil {
+						slogError(r, fmt.Errorf("console: update antrean blob vault %s: %w", objPath, qerr))
 					}
 					failedPaths = append(failedPaths, objPath)
+					cleanupRetryable = true
+					continue
+				}
+				if cerr := store.DeletePendingBlobDeleteByPath(s.db, objPath); cerr != nil {
+					slogError(r, fmt.Errorf("console: bersihkan antrean blob vault %s: %w", objPath, cerr))
 				}
 			}
 		}
@@ -406,6 +424,7 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 	}
 	if len(failedPaths) > 0 {
 		resp["cleanup_incomplete"] = true
+		resp["cleanup_retryable"] = cleanupRetryable
 		resp["failed_blob_paths"] = failedPaths
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -698,7 +717,7 @@ func (s *server) handleAPIEvents(w http.ResponseWriter, r *http.Request, _ auth.
 			detail = *e.Detail
 		}
 		actor := ""
-		if e.UserID != nil && !strings.HasPrefix(e.Kind, "user_") {
+		if e.UserID != nil && (!strings.HasPrefix(e.Kind, "user_") || e.Kind == "user_delete") {
 			name, ok := names[*e.UserID]
 			if !ok {
 				if u, err := store.UserByID(s.db, *e.UserID); err == nil {
@@ -707,6 +726,14 @@ func (s *server) handleAPIEvents(w http.ResponseWriter, r *http.Request, _ auth.
 				names[*e.UserID] = name
 			}
 			actor = name
+		}
+		if e.Kind == "user_delete" {
+			if target, savedActor, ok := parseDeleteAuditDetail(detail); ok {
+				detail = target
+				if actor == "" {
+					actor = savedActor
+				}
+			}
 		}
 		if e.KeyID != nil && detail == "" {
 			detail = fmt.Sprintf("key #%d", *e.KeyID)

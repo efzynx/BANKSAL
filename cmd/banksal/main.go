@@ -358,11 +358,24 @@ func retryPendingBlobDeletes(ctx context.Context, db *sql.DB, st storage.Store, 
 		if ctx.Err() != nil {
 			return
 		}
+		// Jangan hapus objek yang path-nya sedang dipakai ulang oleh track aktif.
+		if inUse, ierr := store.TrackPathInUse(db, item.Path); ierr != nil {
+			logger.Warn("cek pemakaian path pending_blob_deletes gagal", "path", item.Path, "error", ierr.Error())
+			continue
+		} else if inUse {
+			logger.Info("batalkan hapus blob vault karena path dipakai track aktif", "path", item.Path)
+			_ = store.DeletePendingBlobDelete(db, item.ID)
+			continue
+		}
 		delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		derr := del.Delete(delCtx, item.Path)
 		cancel()
 		if derr != nil {
-			logger.Warn("retry hapus blob vault gagal", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			if item.Attempts+1 >= 10 {
+				logger.Error("retry hapus blob vault gagal berulang", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			} else {
+				logger.Warn("retry hapus blob vault gagal", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			}
 			_ = store.TouchPendingBlobDeleteError(db, item.ID, derr.Error())
 			continue
 		}

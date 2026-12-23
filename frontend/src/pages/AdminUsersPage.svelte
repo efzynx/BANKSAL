@@ -190,11 +190,19 @@
       deleteTarget = null;
       if (res.cleanup_incomplete) {
         const count = res.failed_blob_paths?.length ?? 0;
-        errorMsg =
-          count > 0
-            ? `Akun dihapus, namun ${count} berkas Vault gagal dihapus sekarang dan telah dimasukkan ke antrean pembersihan ulang otomatis.`
-            : 'Akun dihapus, namun pembersihan berkas Vault belum tuntas dan telah dijadwalkan ulang otomatis.';
-        showToast('Akun dihapus. Pembersihan berkas Vault dijadwalkan ulang.', 'error');
+        if (res.cleanup_retryable === false) {
+          errorMsg =
+            count > 0
+              ? `Akun dihapus, namun ${count} berkas Vault tidak dapat dihapus otomatis oleh backend penyimpanan saat ini. Hapus berkas fisik secara manual bila diperlukan.`
+              : 'Akun dihapus, namun pembersihan otomatis berkas Vault tidak didukung oleh backend penyimpanan saat ini.';
+          showToast('Akun dihapus. Pembersihan berkas memerlukan tindakan manual.', 'error');
+        } else {
+          errorMsg =
+            count > 0
+              ? `Akun dihapus, namun ${count} berkas Vault gagal dihapus sekarang dan telah dimasukkan ke antrean pembersihan ulang otomatis.`
+              : 'Akun dihapus, namun pembersihan berkas Vault belum tuntas dan telah dijadwalkan ulang otomatis.';
+          showToast('Akun dihapus. Pembersihan berkas Vault dijadwalkan ulang.', 'error');
+        }
       } else {
         showToast('Akun dihapus permanen beserta data pribadinya.', 'success');
       }

@@ -570,6 +570,11 @@ func TestOpenSubsonicBrowseIsolationMediaLyricsAndCollections(t *testing.T) {
 	if dlOwnerPlayer.Error == nil || dlOwnerPlayer.Error.Code != subsonic.ErrNotAuthorized {
 		t.Fatalf("owner player apiKey download Global must be denied (code 50), got %+v", dlOwnerPlayer)
 	}
+	qOwnerPlayerOther := url.Values{"apiKey": {ownerPlayerKey}, "f": {"json"}, "username": {"alice"}}
+	guOwnerPlayerOther := env.getJSON(t, "getUser", qOwnerPlayerOther)
+	if guOwnerPlayerOther.Error == nil || guOwnerPlayerOther.Error.Code != subsonic.ErrNotAuthorized {
+		t.Fatalf("owner player apiKey getUser(alice) must be denied (code 50), got %+v", guOwnerPlayerOther)
+	}
 
 	// public_stream Vault track milik Alice: Bob tidak boleh mengunduh maupun mendapat 302.
 	pubStreamTrack := mustInsertTrack(t, env.db, store.Track{
