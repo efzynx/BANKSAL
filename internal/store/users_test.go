@@ -168,9 +168,24 @@ func TestListUsersOrdered(t *testing.T) {
 	if users, err := ListUsers(db); err != nil || len(users) != 0 {
 		t.Fatalf("ListUsers kosong = %v (%v)", users, err)
 	}
-	for _, name := range []string{"owner", "bunda", "adek"} {
-		if _, err := CreateUser(db, CreateUserInput{Username: name, Password: "sandi-rahasia"}); err != nil {
-			t.Fatalf("CreateUser %s: %v", name, err)
+	for i, item := range []struct {
+		name string
+		role Role
+	}{
+		{"owner", RoleOwner},
+		{"bunda", RoleMember},
+		{"adek", RoleMember},
+	} {
+		var in CreateUserInput
+		in.Username = item.name
+		in.Role = item.role
+		in.Password = strings.Repeat("p", 12) + "-" + item.name
+		u, err := CreateUser(db, in)
+		if err != nil {
+			t.Fatalf("CreateUser %s: %v", item.name, err)
+		}
+		if _, err := db.Exec(`UPDATE users SET created_at = ? WHERE id = ?`, 1000+int64(i), u.ID); err != nil {
+			t.Fatalf("set created_at %s: %v", item.name, err)
 		}
 	}
 	users, err := ListUsers(db)

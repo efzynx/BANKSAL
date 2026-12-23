@@ -39,7 +39,7 @@ func TestMigrateV1ToV2UsageDay(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// Terapkan hanya migrasi versi 1, seperti DB yang dibuat sebelum audit.
-	if err := apply(db, 1, migrations[0]); err != nil {
+	if err := apply(db, 1, migrations[0].ddl); err != nil {
 		t.Fatalf("apply v1: %v", err)
 	}
 	if got := userVersion(t, db); got != 1 {
@@ -132,10 +132,10 @@ func TestMigrateV2ToV3IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// Terapkan v1 + v2 seperti instance yang berjalan sebelum rename.
-	if err := apply(db, 1, migrations[0]); err != nil {
+	if err := apply(db, 1, migrations[0].ddl); err != nil {
 		t.Fatalf("apply v1: %v", err)
 	}
-	if err := apply(db, 2, migrations[1]); err != nil {
+	if err := apply(db, 2, migrations[1].ddl); err != nil {
 		t.Fatalf("apply v2: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO keys (hash, hint, note, created_at, expires_at)
@@ -217,7 +217,7 @@ func TestMigrateV3ToV4IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 3; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -345,7 +345,7 @@ func TestMigrateV4ToV5IsAdditive(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 4; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -407,7 +407,7 @@ func TestMigrateV5ToV6CoversAndISRC(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 5; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -512,7 +512,7 @@ func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	for i := 0; i < 9; i++ {
-		if err := apply(db, i+1, migrations[i]); err != nil {
+		if err := apply(db, i+1, migrations[i].ddl); err != nil {
 			t.Fatalf("apply v%d: %v", i+1, err)
 		}
 	}
@@ -626,5 +626,23 @@ func TestMigrateV9ToV10RandomUserIDs(t *testing.T) {
 	defer rows.Close()
 	if rows.Next() {
 		t.Fatal("ditemukan pelanggaran FK setelah migrasi v10")
+	}
+
+	// Pastikan pemetaan old_id -> new_id disimpan untuk re-seal secret AAD.
+	old1, ok1, err := LegacyUserID(db, u1.ID)
+	if err != nil || !ok1 || old1 != 1 {
+		t.Fatalf("LegacyUserID(u1) = (%d, %v, %v), mau (1, true, nil)", old1, ok1, err)
+	}
+	old2, ok2, err := LegacyUserID(db, u2.ID)
+	if err != nil || !ok2 || old2 != 2 {
+		t.Fatalf("LegacyUserID(u2) = (%d, %v, %v), mau (2, true, nil)", old2, ok2, err)
+	}
+}
+
+// TestSchemaVersionMatchesMigrations menjaga konsistensi konstanta SchemaVersion
+// dengan slice migrations agar langkah berikutnya tidak terlewati atau panik.
+func TestSchemaVersionMatchesMigrations(t *testing.T) {
+	if SchemaVersion != len(migrations) {
+		t.Fatalf("SchemaVersion = %d, len(migrations) = %d", SchemaVersion, len(migrations))
 	}
 }

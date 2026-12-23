@@ -19,6 +19,7 @@ import (
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/mailer"
+	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 	"github.com/efzynx/banksal/internal/subsonic"
@@ -167,6 +168,11 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 			s.ipSalt = salt
 		} else {
 			slog.Warn("console: ip_salt tidak terbaca", "err", err.Error())
+		}
+		if encKey, err := s.encryptionKey(); err == nil {
+			resealLegacyUserSecrets(db, encKey)
+		} else if !errors.Is(err, secretbox.ErrInvalidKey) {
+			slog.Warn("console: gagal parsing encryption key saat startup", "err", err.Error())
 		}
 	}
 

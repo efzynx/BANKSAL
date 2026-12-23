@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -58,7 +59,7 @@ func defaultBYOStoreFactory(cfg store.UserStorage, ak, sk string) (storage.Store
 	})
 }
 
-func (c *byoClientCache) get(st store.UserStorage, encKey []byte) (storage.Store, error) {
+func (c *byoClientCache) get(db *sql.DB, st store.UserStorage, encKey []byte) (storage.Store, error) {
 	c.mu.RLock()
 	if cur, ok := c.entries[st.ID]; ok && cur.updatedAt == st.UpdatedAt {
 		c.mu.RUnlock()
@@ -66,13 +67,9 @@ func (c *byoClientCache) get(st store.UserStorage, encKey []byte) (storage.Store
 	}
 	c.mu.RUnlock()
 
-	ak, err := secretbox.Open(encKey, st.AccessKeyEnc, byoAAD(st.UserID, "access_key"))
+	ak, sk, err := openAndResealBYOSecrets(db, st, encKey)
 	if err != nil {
-		return nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", err)
-	}
-	sk, err := secretbox.Open(encKey, st.SecretKeyEnc, byoAAD(st.UserID, "secret_key"))
-	if err != nil {
-		return nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", err)
+		return nil, err
 	}
 	client, err := c.factory(st, string(ak), string(sk))
 	if err != nil {
@@ -96,6 +93,86 @@ func (c *byoClientCache) invalidate(id string) {
 
 func byoAAD(userID int64, field string) []byte {
 	return []byte(fmt.Sprintf("user:%d:byo:%s", userID, field))
+}
+
+func openAndResealBYOSecrets(db *sql.DB, st store.UserStorage, encKey []byte) ([]byte, []byte, error) {
+	ak, akErr := secretbox.Open(encKey, st.AccessKeyEnc, byoAAD(st.UserID, "access_key"))
+	sk, skErr := secretbox.Open(encKey, st.SecretKeyEnc, byoAAD(st.UserID, "secret_key"))
+	if akErr == nil && skErr == nil {
+		return ak, sk, nil
+	}
+	if db == nil {
+		if akErr != nil {
+			return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", akErr)
+		}
+		return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", skErr)
+	}
+	oldID, ok, lerr := store.LegacyUserID(db, st.UserID)
+	if lerr != nil || !ok {
+		if akErr != nil {
+			return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", akErr)
+		}
+		return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", skErr)
+	}
+	ak, akOldErr := secretbox.Open(encKey, st.AccessKeyEnc, byoAAD(oldID, "access_key"))
+	if akOldErr != nil {
+		return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", akOldErr)
+	}
+	sk, skOldErr := secretbox.Open(encKey, st.SecretKeyEnc, byoAAD(oldID, "secret_key"))
+	if skOldErr != nil {
+		return nil, nil, fmt.Errorf("dekripsi kredensial BYO gagal: %w", skOldErr)
+	}
+	if akNew, err1 := secretbox.Seal(encKey, ak, byoAAD(st.UserID, "access_key")); err1 == nil {
+		if skNew, err2 := secretbox.Seal(encKey, sk, byoAAD(st.UserID, "secret_key")); err2 == nil {
+			_ = store.UpdateUserStorageSecrets(db, st.UserID, st.ID, akNew, skNew)
+		}
+	}
+	return ak, sk, nil
+}
+
+// resealLegacyUserSecrets proaktif me-reseal blob Subsonic & BYO R2 milik akun
+// hasil migrasi v10 pada startup bila BANKSAL_ENCRYPTION_KEY tersedia, lalu
+// membersihkan user_id_remap hanya jika seluruh blob akun tersebut sudah aman.
+func resealLegacyUserSecrets(db *sql.DB, encKey []byte) {
+	remaps, err := store.ListUserIDRemaps(db)
+	if err != nil || len(remaps) == 0 {
+		return
+	}
+	for _, rm := range remaps {
+		allOK := true
+		if tok, err := store.GetSubsonicTokenByUser(db, rm.NewID); err == nil {
+			if plain, oerr := secretbox.Open(encKey, tok.SecretEnc, []byte(fmt.Sprintf("user:%d:subsonic_secret", rm.NewID))); oerr != nil {
+				if plainOld, oerr2 := secretbox.Open(encKey, tok.SecretEnc, []byte(fmt.Sprintf("user:%d:subsonic_secret", rm.OldID))); oerr2 == nil {
+					if sealed, serr := secretbox.Seal(encKey, plainOld, []byte(fmt.Sprintf("user:%d:subsonic_secret", rm.NewID))); serr == nil {
+						if uerr := store.UpdateSubsonicTokenSecret(db, rm.NewID, sealed); uerr != nil {
+							allOK = false
+						}
+					} else {
+						allOK = false
+					}
+				} else {
+					allOK = false
+				}
+			} else {
+				_ = plain
+			}
+		} else if !errors.Is(err, store.ErrTokenNotFound) && !errors.Is(err, sql.ErrNoRows) {
+			allOK = false
+		}
+		storages, serr := store.ListUserStorages(db, rm.NewID)
+		if serr != nil {
+			allOK = false
+		} else {
+			for _, st := range storages {
+				if _, _, oerr := openAndResealBYOSecrets(db, st, encKey); oerr != nil {
+					allOK = false
+				}
+			}
+		}
+		if allOK {
+			_ = store.DeleteUserIDRemap(db, rm.NewID)
+		}
+	}
 }
 
 func (s *server) encryptionKey() ([]byte, error) {
@@ -125,7 +202,7 @@ func (s *server) resolveTrackStore(u *store.User, t *store.Track) (storage.Store
 	if err != nil {
 		return nil, err
 	}
-	return s.byoClients.get(*stCfg, encKey)
+	return s.byoClients.get(s.db, *stCfg, encKey)
 }
 
 // ---- Personal Vault API (/api/v1/me/vault/*) ------------------------------
@@ -364,7 +441,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusNotFound, apiError{Error: "storage not found"})
 			return
 		}
-		targetStore, err = s.byoClients.get(*stCfg, encKey)
+		targetStore, err = s.byoClients.get(s.db, *stCfg, encKey)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, apiError{Error: "byo storage error", Detail: err.Error()})
 			return
@@ -634,7 +711,7 @@ func (s *server) handleAPIBYOTest(w http.ResponseWriter, r *http.Request, _ auth
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load byo storage"})
 		return
 	}
-	client, err := s.byoClients.get(*stCfg, encKey)
+	client, err := s.byoClients.get(s.db, *stCfg, encKey)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "connection failed", Detail: err.Error()})
 		return
@@ -678,7 +755,7 @@ func (s *server) handleAPIBYOSync(w http.ResponseWriter, r *http.Request, _ auth
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load byo storage"})
 		return
 	}
-	client, err := s.byoClients.get(*stCfg, encKey)
+	client, err := s.byoClients.get(s.db, *stCfg, encKey)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "connection failed", Detail: err.Error()})
 		return

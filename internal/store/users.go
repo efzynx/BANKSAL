@@ -261,7 +261,7 @@ func ListUsers(db *sql.DB) ([]*User, error) {
 	if db == nil {
 		return nil, errors.New("store: ListUsers: db nil")
 	}
-	rows, err := db.Query(`SELECT ` + userColumns + ` FROM users ORDER BY created_at ASC, id ASC`)
+	rows, err := db.Query(`SELECT ` + userColumns + ` FROM users ORDER BY created_at ASC, CASE WHEN role = 'owner' THEN 0 ELSE 1 END ASC, username ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("store: daftar user: %w", err)
 	}
