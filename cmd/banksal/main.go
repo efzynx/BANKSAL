@@ -42,6 +42,10 @@ const (
 	shutdownTimeout = 15 * time.Second
 	// eventRetention adalah umur maksimum baris audit `events`.
 	eventRetention = 90 * 24 * time.Hour
+	// revokedTokenRetention adalah umur maksimum `api_tokens` yang sudah dicabut.
+	revokedTokenRetention = 7 * 24 * time.Hour
+	// pruneInterval adalah jeda pemangkasan berkala saat server berjalan lama.
+	pruneInterval = 24 * time.Hour
 )
 
 func main() {
@@ -246,6 +250,11 @@ func run() (err error) {
 	} else if n > 0 {
 		logger.Info("events lama dipangkas", "rows", n, "retention", eventRetention.String())
 	}
+	if n, err := store.PruneRevokedAPITokens(db, time.Now().Add(-revokedTokenRetention).Unix()); err != nil {
+		logger.Warn("prune api_tokens gagal", "error", err.Error())
+	} else if n > 0 {
+		logger.Info("api_tokens dicabut lama dipangkas", "rows", n, "retention", revokedTokenRetention.String())
+	}
 
 	// Satu objek limits dipakai listener konsol dan addon: dua objek berarti
 	// dua counter, dan angka di layar tidak akan cocok dengan penegakan limit.
@@ -259,6 +268,23 @@ func run() (err error) {
 
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
+
+	go func() {
+		ticker := time.NewTicker(pruneInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-baseCtx.Done():
+				return
+			case now := <-ticker.C:
+				if n, err := store.PruneRevokedAPITokens(db, now.Add(-revokedTokenRetention).Unix()); err != nil {
+					logger.Warn("prune api_tokens berkala gagal", "error", err.Error())
+				} else if n > 0 {
+					logger.Info("api_tokens dicabut lama dipangkas", "rows", n, "retention", revokedTokenRetention.String())
+				}
+			}
+		}
+	}()
 
 	// Katalog dari SQLite + byte audio dari storage (Cloudflare R2 atau disk lokal).
 	st, err := buildStorage(cfg)

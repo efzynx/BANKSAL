@@ -517,6 +517,24 @@ func RevokeAllAPITokens(db *sql.DB, userID int64) (int64, error) {
 	return n, nil
 }
 
+// PruneRevokedAPITokens menghapus permanen token API native yang sudah dicabut
+// sebelum timestamp `before` (unix detik). Token aktif (revoked_at IS NULL)
+// tidak pernah tersentuh.
+func PruneRevokedAPITokens(db *sql.DB, before int64) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: PruneRevokedAPITokens: db nil")
+	}
+	res, err := db.Exec(
+		`DELETE FROM api_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?`,
+		before,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: pangkas api_tokens dicabut: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // UserIDRemap menyimpan pemetaan ID lama sebelum migrasi v10 ke ID acak baru
 // agar blob AES-GCM yang terikat AAD ID lama bisa didekripsi dan di-reseal.
 type UserIDRemap struct {

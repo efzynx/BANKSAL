@@ -122,6 +122,66 @@ func TestPruneEvents(t *testing.T) {
 	}
 }
 
+// TestPruneRevokedAPITokens membuktikan hanya token dicabut yang lebih tua dari
+// cutoff yang dihapus permanen; token aktif dan token yang baru dicabut tetap utuh.
+func TestPruneRevokedAPITokens(t *testing.T) {
+	db := newTestDB(t)
+	u, err := CreateUser(db, CreateUserInput{
+		Username: "prunetok",
+		Password: "pw-" + "12345678",
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	oldTok, _, err := CreateAPIToken(db, u.ID, "Old Revoked", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken old: %v", err)
+	}
+	recentTok, _, err := CreateAPIToken(db, u.ID, "Recent Revoked", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken recent: %v", err)
+	}
+	activeTok, _, err := CreateAPIToken(db, u.ID, "Still Active", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken active: %v", err)
+	}
+
+	oldAt := time.Now().Add(-10 * 24 * time.Hour).Unix()
+	recentAt := time.Now().Add(-1 * time.Hour).Unix()
+	if _, err := db.Exec(`UPDATE api_tokens SET revoked_at = ? WHERE id = ?`, oldAt, oldTok.ID); err != nil {
+		t.Fatalf("revoke old: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE api_tokens SET revoked_at = ? WHERE id = ?`, recentAt, recentTok.ID); err != nil {
+		t.Fatalf("revoke recent: %v", err)
+	}
+
+	n, err := PruneRevokedAPITokens(db, time.Now().Add(-7*24*time.Hour).Unix())
+	if err != nil {
+		t.Fatalf("PruneRevokedAPITokens: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("PruneRevokedAPITokens menghapus %d baris, mau 1", n)
+	}
+
+	items, err := ListAPITokens(db, u.ID)
+	if err != nil {
+		t.Fatalf("ListAPITokens: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("sisa token = %d, mau 2 (%+v)", len(items), items)
+	}
+	for _, it := range items {
+		if it.ID == oldTok.ID {
+			t.Fatalf("token lama seharusnya sudah terhapus")
+		}
+		if it.ID != recentTok.ID && it.ID != activeTok.ID {
+			t.Fatalf("token tak dikenal tersisa: %+v", it)
+		}
+	}
+}
+
 // TestMigrateV2ToV3IsAdditive membuktikan instance lama (keys, usage, settings
 // sudah berisi) naik ke skema pustaka tanpa kehilangan satu baris pun.
 func TestMigrateV2ToV3IsAdditive(t *testing.T) {
