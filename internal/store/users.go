@@ -281,8 +281,50 @@ func ListUsers(db *sql.DB) ([]*User, error) {
 	return out, nil
 }
 
-// SetUserPassword mengganti kata sandi akun (dipakai reset password owner dan,
-// nanti, ganti sandi sendiri). Hash lama tidak dipakai ulang.
+// revokeUserCredentialsTx mencabut seluruh token API native, App Password Subsonic,
+// dan addon key milik userID dalam satu transaksi.
+func revokeUserCredentialsTx(tx *sql.Tx, id int64, now int64) error {
+	if _, err := tx.Exec(
+		`UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL`,
+		now, id,
+	); err != nil {
+		return fmt.Errorf("store: cabut api_tokens user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM subsonic_tokens WHERE user_id = ?`, id); err != nil {
+		return fmt.Errorf("store: hapus subsonic_tokens user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE keys SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND revoked_at IS NULL`,
+		now, id,
+	); err != nil {
+		return fmt.Errorf("store: cabut keys user #%d: %w", id, err)
+	}
+	return nil
+}
+
+// RevokeAllUserCredentials mencabut seluruh token API, App Password Subsonic,
+// dan addon key milik userID secara atomik serta menaikkan generasi cache key.
+func RevokeAllUserCredentials(db *sql.DB, id int64) error {
+	if db == nil {
+		return errors.New("store: RevokeAllUserCredentials: db nil")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := revokeUserCredentialsTx(tx, id, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	bumpKeysVersion()
+	return nil
+}
+
+// SetUserPassword mengganti kata sandi akun dan mencabut seluruh kredensial
+// turunan (API token, App Password Subsonic, addon key).
 func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if db == nil {
 		return errors.New("store: SetUserPassword: db nil")
@@ -291,7 +333,12 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if err != nil {
 		return err
 	}
-	res, err := db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
 	if err != nil {
 		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
 	}
@@ -302,19 +349,32 @@ func SetUserPassword(db *sql.DB, id int64, password string) error {
 	if n == 0 {
 		return ErrUserNotFound
 	}
+	if err := revokeUserCredentialsTx(tx, id, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit ubah sandi user #%d: %w", id, err)
+	}
+	bumpKeysVersion()
 	LogEventUser(db, "user_password", &id, nil, nil, usernameOf(db, id))
 	return nil
 }
 
-// DisableUser menonaktifkan akun: login ditolak, key lamanya tetap berlaku
-// sampai dicabut sendiri. Idempoten — akun yang sudah nonaktif tidak berubah.
+// DisableUser menonaktifkan akun dan mencabut seluruh kredensial turunannya
+// (API token, App Password Subsonic, addon key). Idempoten.
 func DisableUser(db *sql.DB, id int64) error {
 	if db == nil {
 		return errors.New("store: DisableUser: db nil")
 	}
-	res, err := db.Exec(
+	now := time.Now().Unix()
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(
 		`UPDATE users SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL`,
-		time.Now().Unix(), id,
+		now, id,
 	)
 	if err != nil {
 		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
@@ -324,13 +384,176 @@ func DisableUser(db *sql.DB, id int64) error {
 		return fmt.Errorf("store: nonaktifkan user #%d: %w", id, err)
 	}
 	if n == 0 {
-		if _, err := UserByID(db, id); err != nil {
+		var exists int64
+		if qerr := tx.QueryRow(`SELECT id FROM users WHERE id = ?`, id).Scan(&exists); errors.Is(qerr, sql.ErrNoRows) {
+			return ErrUserNotFound
+		} else if qerr != nil {
+			return qerr
+		}
+		if err := revokeUserCredentialsTx(tx, id, now); err != nil {
 			return err
 		}
-		return nil // sudah nonaktif
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		bumpKeysVersion()
+		return nil
 	}
+	if err := revokeUserCredentialsTx(tx, id, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit nonaktifkan user #%d: %w", id, err)
+	}
+	bumpKeysVersion()
 	LogEventUser(db, "user_disable", &id, nil, nil, usernameOf(db, id))
 	return nil
+}
+
+// ErrLastOwner dikembalikan bila penghapusan permanen akan menyisakan nol owner aktif.
+var ErrLastOwner = errors.New("store: tidak bisa menghapus owner aktif terakhir")
+
+// DeletedUserCleanup memuat path objek Vault utama dan ID BYO R2 yang perlu
+// dibersihkan oleh server setelah transaksi hapus akun di-commit.
+type DeletedUserCleanup struct {
+	Username          string
+	Role              Role
+	PrimaryVaultPaths []string
+	StorageIDs        []string
+}
+
+// DeleteUserPermanent menghapus akun secara permanen dalam satu transaksi atomik:
+//   - Menolak penghapusan bila akun adalah owner aktif terakhir.
+//   - Mencabut dan melepas tautan keys (user_id = NULL) agar riwayat statistik tetap utuh.
+//   - Melepas tautan events (user_id = NULL) agar audit log tetap utuh.
+//   - Menghapus user beserta cascade user_storages, personal tracks (+ FTS via trigger),
+//     playlists, favorites, play_history, subsonic_tokens, api_tokens, email_verifications.
+func DeleteUserPermanent(db *sql.DB, id int64, actorUserID *int64) (DeletedUserCleanup, error) {
+	var out DeletedUserCleanup
+	if db == nil {
+		return out, errors.New("store: DeleteUserPermanent: db nil")
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return out, fmt.Errorf("store: mulai transaksi hapus user #%d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		roleStr    string
+		disabledAt sql.NullInt64
+	)
+	err = tx.QueryRow(
+		`SELECT username, role, disabled_at FROM users WHERE id = ?`, id,
+	).Scan(&out.Username, &roleStr, &disabledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrUserNotFound
+	}
+	if err != nil {
+		return out, fmt.Errorf("store: baca user #%d: %w", id, err)
+	}
+	out.Role = Role(roleStr)
+
+	if out.Role == RoleOwner && !disabledAt.Valid {
+		var remainingOwners int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM users WHERE role = 'owner' AND disabled_at IS NULL AND id != ?`, id,
+		).Scan(&remainingOwners); err != nil {
+			return out, fmt.Errorf("store: hitung owner aktif: %w", err)
+		}
+		if remainingOwners == 0 {
+			return out, ErrLastOwner
+		}
+	}
+
+	// Kumpulkan berkas Vault pribadi di storage utama (bukan BYO R2 milik user).
+	tRows, err := tx.Query(
+		`SELECT path FROM tracks WHERE scope = 'personal' AND owner_user_id = ? AND storage_id IS NULL`, id,
+	)
+	if err != nil {
+		return out, fmt.Errorf("store: baca track vault user #%d: %w", id, err)
+	}
+	for tRows.Next() {
+		var p string
+		if err := tRows.Scan(&p); err == nil && p != "" {
+			out.PrimaryVaultPaths = append(out.PrimaryVaultPaths, p)
+		}
+	}
+	tRows.Close()
+
+	// Kumpulkan ID BYO R2 untuk invalidasi cache klien.
+	sRows, err := tx.Query(`SELECT id FROM user_storages WHERE user_id = ?`, id)
+	if err != nil {
+		return out, fmt.Errorf("store: baca storage user #%d: %w", id, err)
+	}
+	for sRows.Next() {
+		var sid string
+		if err := sRows.Scan(&sid); err == nil && sid != "" {
+			out.StorageIDs = append(out.StorageIDs, sid)
+		}
+	}
+	sRows.Close()
+
+	// Hapus usage & keys milik user agar kredensial lama tidak bisa dipulihkan
+	// kembali melalui RestoreByID.
+	if _, err := tx.Exec(
+		`DELETE FROM usage WHERE key_id IN (SELECT id FROM keys WHERE user_id = ?)`, id,
+	); err != nil {
+		return out, fmt.Errorf("store: hapus usage key user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM keys WHERE user_id = ?`, id); err != nil {
+		return out, fmt.Errorf("store: hapus key user #%d: %w", id, err)
+	}
+	if _, err := tx.Exec(`UPDATE events SET user_id = NULL WHERE user_id = ?`, id); err != nil {
+		return out, fmt.Errorf("store: lepas event user #%d: %w", id, err)
+	}
+	// Abaikan error bila DB lama belum memiliki tabel remap (v10+).
+	_, _ = tx.Exec(`DELETE FROM user_id_remap WHERE new_id = ?`, id)
+
+	res, err := tx.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return out, fmt.Errorf("store: hapus user #%d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return out, ErrUserNotFound
+	}
+	// Antrekan seluruh objek Vault utama secara atomik dalam transaksi yang sama
+	// agar crash setelah commit tidak meninggalkan berkas yatim tak tercatat.
+	nowUnix := time.Now().Unix()
+	for _, objPath := range out.PrimaryVaultPaths {
+		if _, err := tx.Exec(
+			`INSERT INTO pending_blob_deletes (path, attempts, last_error, created_at)
+			 VALUES (?, 0, '', ?)
+			 ON CONFLICT(path) DO UPDATE SET attempts = 0, last_error = ''`,
+			objPath, nowUnix,
+		); err != nil {
+			return out, fmt.Errorf("store: antrekan hapus blob user #%d: %w", id, err)
+		}
+	}
+
+	// Simpan username aktor di detail agar audit tetap utuh meski akun aktor kelak dihapus.
+	auditDetail := out.Username
+	if actorUserID != nil {
+		var actorName string
+		if qerr := tx.QueryRow(`SELECT username FROM users WHERE id = ?`, *actorUserID).Scan(&actorName); qerr == nil && strings.TrimSpace(actorName) != "" {
+			auditDetail = fmt.Sprintf("%s (oleh %s)", out.Username, actorName)
+		}
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, 'user_delete', NULL, ?, NULL, ?)`,
+		nowUnix, actorUserID, auditDetail,
+	); err != nil {
+		return out, fmt.Errorf("store: catat audit hapus user #%d: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return out, fmt.Errorf("store: commit hapus user #%d: %w", id, err)
+	}
+
+	bumpKeysVersion()
+	bumpTracksVersion()
+	_, _ = PruneOrphanCovers(db)
+	return out, nil
 }
 
 // TouchUserLogin mencatat waktu login terakhir. Best-effort: kegagalan di sini

@@ -295,6 +295,13 @@ func scanSubsonicToken(s scanner) (*SubsonicToken, error) {
 // APITokenPrefix adalah awalan token Bearer native player.
 const APITokenPrefix = "bks_pat_"
 
+const (
+	// APITokenPlayerTTL adalah masa berlaku bawaan token scope player (30 hari).
+	APITokenPlayerTTL = 30 * 24 * time.Hour
+	// APITokenAdminTTL adalah masa berlaku bawaan token scope admin (2 jam).
+	APITokenAdminTTL = 2 * time.Hour
+)
+
 // APIToken adalah satu baris tabel api_tokens (token mentah hanya tampil saat dibuat).
 type APIToken struct {
 	ID         string
@@ -302,8 +309,57 @@ type APIToken struct {
 	Name       string
 	Scopes     string
 	CreatedAt  int64
+	ExpiresAt  *int64
 	LastUsedAt *int64
 	RevokedAt  *int64
+}
+
+// HasScope melaporkan apakah token memuat scope tertentu (dipisahkan koma atau spasi).
+func (t *APIToken) HasScope(scope string) bool {
+	if t == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(scope))
+	if want == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(t.Scopes, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	}) {
+		if strings.EqualFold(strings.TrimSpace(part), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeAPITokenScopes memvalidasi dan menormalkan daftar scope token API native.
+// Scope yang diizinkan hanya "player" dan "admin"; nilai kosong menjadi "player".
+func NormalizeAPITokenScopes(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "player", nil
+	}
+	seen := make(map[string]bool, 2)
+	out := make([]string, 0, 2)
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	}) {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if s == "" {
+			continue
+		}
+		if s != "player" && s != "admin" {
+			return "", fmt.Errorf("%w: scope token tidak dikenal: %s", ErrInvalid, s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return "player", nil
+	}
+	return strings.Join(out, ","), nil
 }
 
 // CreateAPIToken menerbitkan Bearer token baru untuk userID dan mengembalikan
@@ -316,9 +372,11 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 	if userID <= 0 || name == "" {
 		return nil, "", fmt.Errorf("%w: nama token wajib diisi", ErrInvalid)
 	}
-	if strings.TrimSpace(scopes) == "" {
-		scopes = "player"
+	normScopes, err := NormalizeAPITokenScopes(scopes)
+	if err != nil {
+		return nil, "", err
 	}
+	scopes = normScopes
 	id, err := newHexID(16)
 	if err != nil {
 		return nil, "", err
@@ -331,11 +389,16 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 	sum := sha256.Sum256([]byte(plain))
 	hash := hex.EncodeToString(sum[:])
 	now := time.Now().Unix()
+	ttl := APITokenPlayerTTL
+	if (&APIToken{Scopes: scopes}).HasScope("admin") {
+		ttl = APITokenAdminTTL
+	}
+	expiresAt := now + int64(ttl/time.Second)
 
 	_, err = db.Exec(
-		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		id, userID, name, hash, scopes, now,
+		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, name, hash, scopes, now, expiresAt,
 	)
 	if err != nil {
 		return nil, "", fmt.Errorf("store: simpan api token: %w", err)
@@ -346,10 +409,11 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 		Name:      name,
 		Scopes:    scopes,
 		CreatedAt: now,
+		ExpiresAt: &expiresAt,
 	}, plain, nil
 }
 
-// FindAPIToken memverifikasi Bearer token aktif lewat SHA-256.
+// FindAPIToken memverifikasi Bearer token aktif dan belum kedaluwarsa lewat SHA-256.
 func FindAPIToken(db *sql.DB, plain string) (*APIToken, error) {
 	if db == nil {
 		return nil, errors.New("store: FindAPIToken: db nil")
@@ -360,21 +424,28 @@ func FindAPIToken(db *sql.DB, plain string) (*APIToken, error) {
 	}
 	sum := sha256.Sum256([]byte(plain))
 	hash := hex.EncodeToString(sum[:])
+	now := time.Now().Unix()
 	var (
 		t        APIToken
+		expires  sql.NullInt64
 		lastUsed sql.NullInt64
 		revoked  sql.NullInt64
 	)
 	err := db.QueryRow(
-		`SELECT id, user_id, name, scopes, created_at, last_used_at, revoked_at
-		 FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL`,
-		hash,
-	).Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &lastUsed, &revoked)
+		`SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at, revoked_at
+		 FROM api_tokens
+		 WHERE token_hash = ? AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at > ?`,
+		hash, now,
+	).Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &expires, &lastUsed, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTokenNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: cari api token: %w", err)
+	}
+	if expires.Valid {
+		v := expires.Int64
+		t.ExpiresAt = &v
 	}
 	if lastUsed.Valid {
 		v := lastUsed.Int64
@@ -393,7 +464,7 @@ func ListAPITokens(db *sql.DB, userID int64) ([]APIToken, error) {
 		return nil, errors.New("store: ListAPITokens: db nil")
 	}
 	rows, err := db.Query(
-		`SELECT id, user_id, name, scopes, created_at, last_used_at, revoked_at
+		`SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at, revoked_at
 		 FROM api_tokens WHERE user_id = ? ORDER BY created_at DESC`,
 		userID,
 	)
@@ -405,11 +476,16 @@ func ListAPITokens(db *sql.DB, userID int64) ([]APIToken, error) {
 	for rows.Next() {
 		var (
 			t        APIToken
+			expires  sql.NullInt64
 			lastUsed sql.NullInt64
 			revoked  sql.NullInt64
 		)
-		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &lastUsed, &revoked); err != nil {
+		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.Scopes, &t.CreatedAt, &expires, &lastUsed, &revoked); err != nil {
 			return nil, fmt.Errorf("store: scan api token: %w", err)
+		}
+		if expires.Valid {
+			v := expires.Int64
+			t.ExpiresAt = &v
 		}
 		if lastUsed.Valid {
 			v := lastUsed.Int64
@@ -465,6 +541,149 @@ func RevokeAllAPITokens(db *sql.DB, userID int64) (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+// PruneRevokedAPITokens menghapus permanen token API native yang sudah dicabut
+// atau kedaluwarsa sebelum timestamp `before` (unix detik). Token aktif yang
+// belum kedaluwarsa tidak pernah tersentuh.
+func PruneRevokedAPITokens(db *sql.DB, before int64) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: PruneRevokedAPITokens: db nil")
+	}
+	res, err := db.Exec(
+		`DELETE FROM api_tokens
+		 WHERE (revoked_at IS NOT NULL AND revoked_at < ?)
+		    OR (expires_at IS NOT NULL AND expires_at < ?)`,
+		before, before,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: pangkas api_tokens dicabut: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// PendingBlobDelete adalah satu entri antrean penghapusan ulang objek Vault utama.
+type PendingBlobDelete struct {
+	ID       int64
+	Path     string
+	Attempts int
+}
+
+// EnqueuePendingBlobDelete menyimpan path objek Vault yang gagal dihapus agar
+// dapat dicoba ulang oleh worker berkala.
+func EnqueuePendingBlobDelete(db *sql.DB, path, lastErr string) error {
+	if db == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	now := time.Now().Unix()
+	if len(lastErr) > 500 {
+		lastErr = lastErr[:500]
+	}
+	_, err := db.Exec(
+		`INSERT INTO pending_blob_deletes (path, attempts, last_error, created_at)
+		 VALUES (?, 1, ?, ?)
+		 ON CONFLICT(path) DO UPDATE SET attempts = attempts + 1, last_error = excluded.last_error`,
+		path, lastErr, now,
+	)
+	return err
+}
+
+// ListPendingBlobDeletes mengembalikan maksimal `limit` entri antrean dengan
+// percobaan gagal paling sedikit terlebih dahulu agar path bermasalah tidak
+// menahan penghapusan objek baru.
+func ListPendingBlobDeletes(db *sql.DB, limit int) ([]PendingBlobDelete, error) {
+	if db == nil {
+		return nil, errors.New("store: ListPendingBlobDeletes: db nil")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := db.Query(
+		`SELECT id, path, attempts FROM pending_blob_deletes ORDER BY attempts ASC, id ASC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PendingBlobDelete
+	for rows.Next() {
+		var p PendingBlobDelete
+		if err := rows.Scan(&p.ID, &p.Path, &p.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeletePendingBlobDelete menghapus entri antrean yang sudah berhasil dibersihkan.
+func DeletePendingBlobDelete(db *sql.DB, id int64) error {
+	if db == nil {
+		return nil
+	}
+	_, err := db.Exec(`DELETE FROM pending_blob_deletes WHERE id = ?`, id)
+	return err
+}
+
+// DeletePendingBlobDeleteByPath menghapus entri antrean berdasarkan path objek.
+func DeletePendingBlobDeleteByPath(db *sql.DB, path string) error {
+	if db == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	_, err := db.Exec(`DELETE FROM pending_blob_deletes WHERE path = ?`, path)
+	return err
+}
+
+// TouchPendingBlobDeleteError memperbarui hitungan percobaan gagal pada antrean.
+func TouchPendingBlobDeleteError(db *sql.DB, id int64, lastErr string) error {
+	if db == nil {
+		return nil
+	}
+	if len(lastErr) > 500 {
+		lastErr = lastErr[:500]
+	}
+	_, err := db.Exec(
+		`UPDATE pending_blob_deletes SET attempts = attempts + 1, last_error = ? WHERE id = ?`,
+		lastErr, id,
+	)
+	return err
+}
+
+// TouchPendingBlobDeleteErrorByPath memperbarui percobaan gagal berdasarkan path.
+func TouchPendingBlobDeleteErrorByPath(db *sql.DB, path, lastErr string) error {
+	if db == nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if len(lastErr) > 500 {
+		lastErr = lastErr[:500]
+	}
+	_, err := db.Exec(
+		`UPDATE pending_blob_deletes SET attempts = attempts + 1, last_error = ? WHERE path = ?`,
+		lastErr, path,
+	)
+	return err
+}
+
+// TrackPathInUse melaporkan apakah path objek masih dirujuk oleh track aktif
+// di database sehingga worker pembersih tidak menghapus file yang dipakai ulang.
+func TrackPathInUse(db *sql.DB, path string) (bool, error) {
+	if db == nil {
+		return false, errors.New("store: TrackPathInUse: db nil")
+	}
+	if strings.TrimSpace(path) == "" {
+		return false, nil
+	}
+	var exists int
+	err := db.QueryRow(`SELECT 1 FROM tracks WHERE path = ? LIMIT 1`, path).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
 }
 
 // UserIDRemap menyimpan pemetaan ID lama sebelum migrasi v10 ke ID acak baru

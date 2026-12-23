@@ -701,6 +701,15 @@ export const api = {
   patchUser: (id: number, input: { disabled?: boolean; password?: string }) =>
     request<{ user: ApiUserDetail }>('PATCH', `/api/v1/users/${id}`, input),
 
+  deleteUser: (id: number) =>
+    request<{
+      deleted: boolean;
+      username: string;
+      cleanup_incomplete?: boolean;
+      cleanup_retryable?: boolean;
+      failed_blob_paths?: string[];
+    }>('DELETE', `/api/v1/users/${id}`),
+
   getSettings: () => request<ApiSettingsResponse>('GET', '/api/v1/settings'),
 
   putSettings: (values: ApiSettingsValues) =>

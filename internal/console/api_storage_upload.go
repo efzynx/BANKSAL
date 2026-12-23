@@ -48,6 +48,7 @@ type uploadSession struct {
 	createdAt    time.Time
 	updatedAt    time.Time
 	busy         bool
+	canceled     bool
 }
 
 type uploadManager struct {
@@ -150,6 +151,26 @@ func (m *uploadManager) release(id string, newReceived int64) {
 		u.busy = false
 		u.received = newReceived
 		u.updatedAt = m.now()
+		if u.canceled {
+			_ = os.Remove(u.tmpPath)
+			delete(m.sessions, id)
+		}
+	}
+}
+
+func (m *uploadManager) isCanceled(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.sessions[id]
+	return !ok || u.canceled
+}
+
+func (m *uploadManager) finish(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if u, ok := m.sessions[id]; ok {
+		_ = os.Remove(u.tmpPath)
+		delete(m.sessions, id)
 	}
 }
 
@@ -168,6 +189,26 @@ func (m *uploadManager) detach(id, sessToken string) (*uploadSession, error) {
 	}
 	delete(m.sessions, id)
 	return u, nil
+}
+
+// purgeUser menandai sesi unggahan busy milik userID agar dihapus saat selesai
+// dan langsung menghapus seluruh sesi non-busy beserta file sementaranya.
+func (m *uploadManager) purgeUser(userID int64) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []string
+	for id, u := range m.sessions {
+		if u.userID == userID {
+			if u.busy {
+				u.canceled = true
+				continue
+			}
+			_ = os.Remove(u.tmpPath)
+			delete(m.sessions, id)
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // handleAPIStorageUploadInit memulai sesi unggahan berkas audio ber-chunk.

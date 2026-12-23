@@ -749,7 +749,12 @@ func TestAPILibraryTrackStreamEnforcesDailyQuotaAndExemptsVaultAndVVIP(t *testin
 	noRedirect := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	subGlobalResp, err := noRedirect.Get(h.srv.URL + "/rest/stream.view?u=alice&p=" + subTok.AppPassword + "&id=tr-lim-g2&f=json")
+	subGlobalReq, err := http.NewRequest(http.MethodGet, h.srv.URL+"/rest/stream.view?u=alice&p="+subTok.AppPassword+"&id=tr-lim-g2&f=json", nil)
+	if err != nil {
+		t.Fatalf("new req subsonic global #2: %v", err)
+	}
+	subGlobalReq.Header.Set("Range", "bytes=0-3")
+	subGlobalResp, err := noRedirect.Do(subGlobalReq)
 	if err != nil {
 		t.Fatalf("subsonic global #2: %v", err)
 	}

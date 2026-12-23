@@ -1,13 +1,16 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/storage"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -310,6 +313,123 @@ func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, ses
 	})
 }
 
+// handleAPIUsersDelete menghapus akun secara permanen beserta seluruh data
+// Vault pribadi, playlist, favorit, riwayat, token API, dan mencabut key miliknya.
+func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, sess auth.Session, _ *store.User) {
+	id := atoi64(r.PathValue("id"))
+	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	if id == sess.Identity.UserID {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "cannot delete self",
+			Detail: "Akun sendiri tidak bisa dihapus permanen dari halaman ini.",
+		})
+		return
+	}
+
+	actorID := sess.Identity.UserID
+	cleanup, err := store.DeleteUserPermanent(s.db, id, &actorID)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrUserNotFound):
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		case errors.Is(err, store.ErrLastOwner):
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "last owner",
+				Detail: "Tidak dapat menghapus owner aktif terakhir.",
+			})
+		default:
+			slogError(r, fmt.Errorf("console: api hapus user permanen: %w", err))
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to delete user"})
+		}
+		return
+	}
+
+	s.sess.DestroyUser(id)
+	if s.vaultJobs != nil {
+		s.vaultJobs.cancelAllForUser(id)
+	}
+	if s.jobs != nil {
+		s.jobs.cancelAllForUser(id)
+	}
+	if s.vaultUploads != nil {
+		removed := s.vaultUploads.purgeUser(id)
+		if len(removed) > 0 {
+			s.vaultUploadMetaMu.Lock()
+			for _, upID := range removed {
+				delete(s.vaultUploadMeta, upID)
+			}
+			s.vaultUploadMetaMu.Unlock()
+		}
+	}
+	if s.uploads != nil {
+		_ = s.uploads.purgeUser(id)
+	}
+	if s.byoClients != nil {
+		for _, sid := range cleanup.StorageIDs {
+			s.byoClients.invalidate(sid)
+		}
+	}
+	var failedPaths []string
+	cleanupRetryable := false
+	if len(cleanup.PrimaryVaultPaths) > 0 {
+		del, ok := s.blob.(storage.Deleter)
+		if s.blob == nil || !ok {
+			reason := "storage deleter unavailable"
+			for _, objPath := range cleanup.PrimaryVaultPaths {
+				if inUse, ierr := store.TrackPathInUse(s.db, objPath); ierr == nil && inUse {
+					_ = store.DeletePendingBlobDeleteByPath(s.db, objPath)
+					continue
+				}
+				if qerr := store.TouchPendingBlobDeleteErrorByPath(s.db, objPath, reason); qerr != nil {
+					slogError(r, fmt.Errorf("console: update antrean blob vault %s: %w", objPath, qerr))
+				}
+				failedPaths = append(failedPaths, objPath)
+			}
+		} else {
+			baseCtx := context.WithoutCancel(r.Context())
+			for _, objPath := range cleanup.PrimaryVaultPaths {
+				if inUse, ierr := store.TrackPathInUse(s.db, objPath); ierr != nil {
+					failedPaths = append(failedPaths, objPath)
+					cleanupRetryable = true
+					continue
+				} else if inUse {
+					_ = store.DeletePendingBlobDeleteByPath(s.db, objPath)
+					continue
+				}
+				delCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+				derr := del.Delete(delCtx, objPath)
+				cancel()
+				if derr != nil {
+					slogError(r, fmt.Errorf("console: hapus blob vault %s: %w", objPath, derr))
+					if qerr := store.TouchPendingBlobDeleteErrorByPath(s.db, objPath, derr.Error()); qerr != nil {
+						slogError(r, fmt.Errorf("console: update antrean blob vault %s: %w", objPath, qerr))
+					}
+					failedPaths = append(failedPaths, objPath)
+					cleanupRetryable = true
+					continue
+				}
+				if cerr := store.DeletePendingBlobDeleteByPath(s.db, objPath); cerr != nil {
+					slogError(r, fmt.Errorf("console: bersihkan antrean blob vault %s: %w", objPath, cerr))
+				}
+			}
+		}
+	}
+
+	resp := map[string]any{
+		"deleted":  true,
+		"username": cleanup.Username,
+	}
+	if len(failedPaths) > 0 {
+		resp["cleanup_incomplete"] = true
+		resp["cleanup_retryable"] = cleanupRetryable
+		resp["failed_blob_paths"] = failedPaths
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *server) writeAPIUserUpdateErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrUserNotFound):
@@ -597,7 +717,7 @@ func (s *server) handleAPIEvents(w http.ResponseWriter, r *http.Request, _ auth.
 			detail = *e.Detail
 		}
 		actor := ""
-		if e.UserID != nil && !strings.HasPrefix(e.Kind, "user_") {
+		if e.UserID != nil && (!strings.HasPrefix(e.Kind, "user_") || e.Kind == "user_delete") {
 			name, ok := names[*e.UserID]
 			if !ok {
 				if u, err := store.UserByID(s.db, *e.UserID); err == nil {
@@ -606,6 +726,14 @@ func (s *server) handleAPIEvents(w http.ResponseWriter, r *http.Request, _ auth.
 				names[*e.UserID] = name
 			}
 			actor = name
+		}
+		if e.Kind == "user_delete" {
+			if target, savedActor, ok := parseDeleteAuditDetail(detail); ok {
+				detail = target
+				if actor == "" {
+					actor = savedActor
+				}
+			}
 		}
 		if e.KeyID != nil && detail == "" {
 			detail = fmt.Sprintf("key #%d", *e.KeyID)

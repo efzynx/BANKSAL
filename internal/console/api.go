@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,12 @@ type apiUser struct {
 
 // apiUserFor menyusun payload user + kapabilitas tier sesuai kebijakan admin.
 func (s *server) apiUserFor(u *store.User) *apiUser {
+	return s.apiUserForAccess(u, u.IsOwner())
+}
+
+// apiUserForAccess sama seperti apiUserFor namun menerima status hak admin yang
+// sudah disesuaikan dengan scope Bearer token (mis. token player milik owner).
+func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 	if u == nil {
 		return nil
 	}
@@ -72,8 +79,8 @@ func (s *server) apiUserFor(u *store.User) *apiUser {
 		AvatarURL:         avatarURL,
 		Role:              string(u.Role),
 		Tier:              string(u.Tier),
-		CanStream:         u.IsOwner() || st.StreamAllowed(u.Tier),
-		CanDownload:       u.IsOwner() || st.DownloadAllowed(u.Tier),
+		CanStream:         isAdmin || st.StreamAllowed(u.Tier),
+		CanDownload:       isAdmin || st.DownloadAllowed(u.Tier),
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
 		BYOStorageEnabled: u.BYOStorageEnabled,
@@ -217,8 +224,22 @@ func (s *server) handleAPISessionPost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.sessionPayloadFor(sess, true))
 }
 
-// handleAPISessionDelete mengakhiri sesi.
+// handleAPISessionDelete mengakhiri sesi cookie dan mencabut Bearer token aktif bila ada.
 func (s *server) handleAPISessionDelete(w http.ResponseWriter, r *http.Request) {
+	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+		plain := strings.TrimSpace(rawAuth[7:])
+		if tok, err := store.FindAPIToken(s.db, plain); err == nil {
+			if rerr := store.RevokeAPIToken(s.db, tok.UserID, tok.ID); rerr != nil && !errors.Is(rerr, store.ErrTokenNotFound) {
+				slogError(r, rerr)
+				writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to revoke token"})
+				return
+			}
+		} else if !errors.Is(err, store.ErrTokenNotFound) {
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to revoke token"})
+			return
+		}
+	}
 	s.sess.Destroy(w, r)
 	writeJSON(w, http.StatusOK, apiSession{Authenticated: false, Server: apiServer{
 		Version:          Version,
@@ -244,12 +265,78 @@ const apiMaxJSONBytes int64 = 64 << 10
 
 type apiAuthHandler func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User)
 
-// apiUserGET mewajibkan sesi aktif (owner maupun member) tanpa pemeriksaan CSRF.
-func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
+type apiTokenCtxKey struct{}
+
+func apiTokenFromContext(ctx context.Context) *store.APIToken {
+	tok, _ := ctx.Value(apiTokenCtxKey{}).(*store.APIToken)
+	return tok
+}
+
+// hasAdminAccess melaporkan apakah pemanggil berperan owner dan — jika memakai
+// Bearer token — token tersebut memiliki scope "admin".
+func hasAdminAccess(r *http.Request, u *store.User) bool {
+	if !u.IsOwner() {
+		return false
+	}
+	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") {
+		return false
+	}
+	return true
+}
+
+// apiPlayerGET mewajibkan sesi aktif atau Bearer token (scope "player" maupun "admin")
+// untuk endpoint katalog, playback, lirik, playlist, favorit, riwayat, statistik,
+// dan pembacaan read-only profil/kuota Vault.
+func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess, u, ok := s.apiAuthenticate(w, r)
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
 		if !ok {
 			return
+		}
+		if tok != nil {
+			if !tok.HasScope("player") && !tok.HasScope("admin") {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "insufficient scope",
+					Detail: "Token ini tidak memiliki izin untuk mengakses endpoint player.",
+				})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiPlayerMutate mewajibkan sesi aktif (+ CSRF untuk cookie) atau Bearer token
+// (scope "player" maupun "admin").
+func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
+	return s.apiPlayerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		h(w, r, sess, u)
+	})
+}
+
+// apiUserGET mewajibkan sesi cookie aktif atau Bearer token dengan scope "admin".
+// Token "player" saja ditolak 403 agar tidak bisa mengakses manajemen akun, API key,
+// token Subsonic/native, mutasi profil/email/sandi, maupun mutasi Vault/BYO R2.
+func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
+		if !ok {
+			return
+		}
+		if tok != nil {
+			if !tok.HasScope("admin") {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "insufficient scope",
+					Detail: "Endpoint ini memerlukan sesi konsol atau token dengan izin admin.",
+				})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
 		}
 		h(w, r, sess, u)
 	})
@@ -267,20 +354,32 @@ func (s *server) apiUserMutate(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiOwnerGET mewajibkan sesi aktif berperan owner.
+// apiOwnerGET mewajibkan sesi aktif berperan owner. Bila autentikasi memakai
+// Bearer token, token tersebut wajib memiliki scope "admin".
 func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
-	return s.apiUserGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, u, tok, ok := s.apiAuthenticate(w, r)
+		if !ok {
+			return
+		}
 		if !u.IsOwner() {
 			slogWarn(r, errNotOwner)
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
+			return
+		}
+		if tok != nil && !tok.HasScope("admin") {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "insufficient scope",
+				Detail: "Token ini tidak memiliki izin admin.",
+			})
 			return
 		}
 		h(w, r, sess, u)
 	})
 }
 
-// apiOwnerMutate mewajibkan sesi aktif berperan owner + header X-CSRF-Token
-// (atau Bearer token milik owner).
+// apiOwnerMutate mewajibkan sesi aktif berperan owner (dan scope "admin" bila
+// memakai Bearer token) + header X-CSRF-Token untuk sesi cookie.
 func (s *server) apiOwnerMutate(h apiAuthHandler) http.Handler {
 	return s.apiOwnerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
@@ -298,18 +397,18 @@ func isBearerRequest(r *http.Request) bool {
 
 // apiAuthenticate memeriksa Bearer token (untuk klien native Rust) atau cookie
 // sesi, lalu memverifikasi status aktif akun di DB. Gagal selalu 401 JSON.
-func (s *server) apiAuthenticate(w http.ResponseWriter, r *http.Request) (auth.Session, *store.User, bool) {
+func (s *server) apiAuthenticate(w http.ResponseWriter, r *http.Request) (auth.Session, *store.User, *store.APIToken, bool) {
 	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
 		plain := strings.TrimSpace(rawAuth[7:])
 		tok, err := store.FindAPIToken(s.db, plain)
 		if err != nil {
 			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
-			return auth.Session{}, nil, false
+			return auth.Session{}, nil, nil, false
 		}
 		u, err := store.UserByID(s.db, tok.UserID)
 		if err != nil || !u.Active() {
 			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
-			return auth.Session{}, nil, false
+			return auth.Session{}, nil, nil, false
 		}
 		store.TouchAPIToken(s.db, tok.ID)
 		return auth.Session{
@@ -318,21 +417,21 @@ func (s *server) apiAuthenticate(w http.ResponseWriter, r *http.Request) (auth.S
 				Username: u.Username,
 				Role:     string(u.Role),
 			},
-		}, u, true
+		}, u, tok, true
 	}
 
 	sess, ok := s.apiIdentity(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
-		return auth.Session{}, nil, false
+		return auth.Session{}, nil, nil, false
 	}
 	u, err := store.UserByID(s.db, sess.Identity.UserID)
 	if err != nil || !u.Active() {
 		s.sess.Destroy(w, r)
 		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
-		return auth.Session{}, nil, false
+		return auth.Session{}, nil, nil, false
 	}
-	return sess, u, true
+	return sess, u, nil, true
 }
 
 // apiCheckCSRF membandingkan header X-CSRF-Token dengan token milik sesi secara

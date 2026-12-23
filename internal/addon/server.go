@@ -231,6 +231,12 @@ func (s *Server) authorize(r *http.Request) (key *store.Key, raw, ipHash string,
 	if !store.Live(found, s.now().Unix()) {
 		return nil, "", "", false
 	}
+	if found.UserID != nil {
+		owner, err := store.UserByID(s.db, *found.UserID)
+		if err != nil || !owner.Active() {
+			return nil, "", "", false
+		}
+	}
 	ipHash = s.ipHash(r)
 	if !store.MatchesIP(found, ipHash) {
 		return nil, "", "", false

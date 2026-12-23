@@ -102,8 +102,9 @@ func (s *server) handleAPITracksLocal(w http.ResponseWriter, r *http.Request, q 
 	writeJSON(w, http.StatusOK, apiTracksResponse{Tracks: out})
 }
 
-// handleAPICover menyajikan sampul album dari SQLite untuk sesi konsol aktif.
-func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+// handleAPICover menyajikan sampul album dari SQLite hanya bila sampul dirujuk
+// oleh minimal satu track yang terlihat oleh akun pemanggil.
+func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	hash := strings.TrimSpace(r.PathValue("hash"))
 	if len(hash) != 64 {
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
@@ -115,6 +116,16 @@ func (s *server) handleAPICover(w http.ResponseWriter, r *http.Request, _ auth.S
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 			return
 		}
+	}
+	visible, err := store.CoverVisibleTo(s.db, u.ID, hash)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "library unavailable"})
+		return
+	}
+	if !visible {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
 	}
 	cover, err := store.GetCover(s.db, hash)
 	if err != nil {
@@ -266,7 +277,7 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 	query := strings.TrimSpace(q.Get("q"))
 	status := normalStatus(q.Get("status"))
 	sortBy := normalSort(q.Get("sort"))
-	mineOnly := !u.IsOwner() || strings.TrimSpace(q.Get("scope")) == "mine"
+	mineOnly := !hasAdminAccess(r, u) || strings.TrimSpace(q.Get("scope")) == "mine"
 
 	if mineOnly {
 		keys, err := store.KeysByUser(s.db, u.ID)
@@ -400,7 +411,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		UserID: &userID,
 	}
 
-	if !u.IsOwner() {
+	if !hasAdminAccess(r, u) {
 		if body.Unlimited || body.Days != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden", Detail: "Override kuota hanya untuk owner."})
 			return
@@ -494,7 +505,7 @@ func (s *server) handleAPIKeysRevoke(w http.ResponseWriter, r *http.Request, _ a
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
 		return
 	}
-	if !u.IsOwner() && (k.UserID == nil || *k.UserID != u.ID) {
+	if !hasAdminAccess(r, u) && (k.UserID == nil || *k.UserID != u.ID) {
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 		return
 	}

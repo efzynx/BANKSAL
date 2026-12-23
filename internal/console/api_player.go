@@ -151,27 +151,27 @@ func (s *server) attachPublicVaultOwner(out *apiPlayerTrack, t store.Track, cach
 	}
 }
 
-func (s *server) userCanDownloadByTier(u *store.User) bool {
+func (s *server) userCanDownloadByTier(r *http.Request, u *store.User) bool {
 	if u == nil {
 		return false
 	}
-	if u.IsOwner() {
+	if hasAdminAccess(r, u) {
 		return true
 	}
 	return s.settings().DownloadAllowed(u.Tier)
 }
 
-func (s *server) toAPIPlayerTrack(u *store.User, t store.Track, fav bool) apiPlayerTrack {
+func (s *server) toAPIPlayerTrack(r *http.Request, u *store.User, t store.Track, fav bool) apiPlayerTrack {
 	uid := int64(0)
 	if u != nil {
 		uid = u.ID
 	}
-	out := toAPIPlayerTrackBase(t, fav, uid, s.userCanDownloadByTier(u))
+	out := toAPIPlayerTrackBase(t, fav, uid, s.userCanDownloadByTier(r, u))
 	s.attachPublicVaultOwner(&out, t, make(map[int64]*store.User))
 	return out
 }
 
-func (s *server) toAPIPlayerTracks(u *store.User, tracks []store.Track) []apiPlayerTrack {
+func (s *server) toAPIPlayerTracks(r *http.Request, u *store.User, tracks []store.Track) []apiPlayerTrack {
 	uid := int64(0)
 	if u != nil {
 		uid = u.ID
@@ -181,7 +181,7 @@ func (s *server) toAPIPlayerTracks(u *store.User, tracks []store.Track) []apiPla
 		ids[i] = t.ID
 	}
 	favs, _ := store.FavoriteIDSet(s.db, uid, ids)
-	tierCanDL := s.userCanDownloadByTier(u)
+	tierCanDL := s.userCanDownloadByTier(r, u)
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
 	for i, t := range tracks {
@@ -305,7 +305,7 @@ func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tracks": s.toAPIPlayerTracks(u, tracks),
+			"tracks": s.toAPIPlayerTracks(r, u, tracks),
 			"total":  len(tracks),
 			"limit":  limit,
 			"offset": 0,
@@ -328,7 +328,7 @@ func (s *server) handleAPILibraryTracks(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tracks": s.toAPIPlayerTracks(u, tracks),
+		"tracks": s.toAPIPlayerTracks(r, u, tracks),
 		"total":  total,
 		"limit":  limit,
 		"offset": offset,
@@ -351,7 +351,7 @@ func (s *server) handleAPILibraryTrackGet(w http.ResponseWriter, r *http.Request
 	}
 	favs, _ := store.FavoriteIDSet(s.db, u.ID, []string{t.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"track": s.toAPIPlayerTrack(u, *t, favs[t.ID]),
+		"track": s.toAPIPlayerTrack(r, u, *t, favs[t.ID]),
 	})
 }
 
@@ -400,13 +400,13 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
-	if !s.streamAllowedFor(u, t) {
+	if !s.streamAllowedFor(r, u, t) {
 		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
 		return
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExempt(u, t)
+	exempt := limits.TrackExemptFor(u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		writeStreamLimitDenied(w, reason, retry)
 		return
@@ -427,7 +427,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	ttlSec := s.presignTTLSeconds()
 	streamURL := ""
 	direct := false
-	streamOnly := s.downloadDenyReason(u, t) != ""
+	streamOnly := s.downloadDenyReason(r, u, t) != ""
 	if streamOnly {
 		// Stream-only pemilik lagu atau akun tanpa izin unduh (tier Free) tidak
 		// boleh mendapat URL R2 langsung agar tidak bisa mengunduh penuh langsung dari R2.
@@ -482,11 +482,11 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load track"})
 		return
 	}
-	if !s.streamAllowedFor(u, t) {
+	if !s.streamAllowedFor(r, u, t) {
 		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
 		return
 	}
-	denyReason := s.downloadDenyReason(u, t)
+	denyReason := s.downloadDenyReason(r, u, t)
 	if r.URL.Query().Get("download") == "1" && denyReason != "" {
 		writeDownloadDenied(w, denyReason)
 		return
@@ -498,7 +498,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExempt(u, t)
+	exempt := limits.TrackExemptFor(u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		writeStreamLimitDenied(w, reason, retry)
 		return
@@ -718,7 +718,7 @@ func (s *server) handleAPIPlaylistGet(w http.ResponseWriter, r *http.Request, _ 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"playlist": toAPIPlaylist(*pl),
-		"tracks":   s.toAPIPlayerTracks(u, tracks),
+		"tracks":   s.toAPIPlayerTracks(r, u, tracks),
 	})
 }
 
@@ -822,7 +822,7 @@ func (s *server) handleAPIFavoritesList(w http.ResponseWriter, r *http.Request, 
 	}
 	out := make([]apiPlayerTrack, len(tracks))
 	ownerCache := make(map[int64]*store.User)
-	tierCanDL := s.userCanDownloadByTier(u)
+	tierCanDL := s.userCanDownloadByTier(r, u)
 	for i, t := range tracks {
 		out[i] = toAPIPlayerTrackBase(t, true, u.ID, tierCanDL)
 		s.attachPublicVaultOwner(&out[i], t, ownerCache)
@@ -881,7 +881,7 @@ func (s *server) handleAPIHistoryList(w http.ResponseWriter, r *http.Request, _ 
 			PlayedAt:         e.PlayedAt,
 			DurationPlayedMS: e.DurationPlayedMS,
 			SourceClient:     e.SourceClient,
-			Track:            s.toAPIPlayerTrack(u, e.Track, favs[e.Track.ID]),
+			Track:            s.toAPIPlayerTrack(r, u, e.Track, favs[e.Track.ID]),
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"history": out})
@@ -932,7 +932,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	topSongs := make([]apiTopSong, len(stats.TopSongs))
 	for i, it := range stats.TopSongs {
 		topSongs[i] = apiTopSong{
-			Track: s.toAPIPlayerTrack(u, it.Track, favs[it.Track.ID]),
+			Track: s.toAPIPlayerTrack(r, u, it.Track, favs[it.Track.ID]),
 			Plays: it.Plays,
 		}
 	}
@@ -1065,6 +1065,7 @@ func (s *server) handleAPITokensList(w http.ResponseWriter, r *http.Request, _ a
 		Name       string `json:"name"`
 		Scopes     string `json:"scopes"`
 		CreatedAt  int64  `json:"created_at"`
+		ExpiresAt  *int64 `json:"expires_at,omitempty"`
 		LastUsedAt *int64 `json:"last_used_at,omitempty"`
 		RevokedAt  *int64 `json:"revoked_at,omitempty"`
 	}
@@ -1075,6 +1076,7 @@ func (s *server) handleAPITokensList(w http.ResponseWriter, r *http.Request, _ a
 			Name:       t.Name,
 			Scopes:     t.Scopes,
 			CreatedAt:  t.CreatedAt,
+			ExpiresAt:  t.ExpiresAt,
 			LastUsedAt: t.LastUsedAt,
 			RevokedAt:  t.RevokedAt,
 		}
@@ -1084,14 +1086,38 @@ func (s *server) handleAPITokensList(w http.ResponseWriter, r *http.Request, _ a
 
 func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	var body struct {
-		Name   string `json:"name"`
-		Scopes string `json:"scopes"`
+		Name     string `json:"name"`
+		Scopes   string `json:"scopes"`
+		Password string `json:"password"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	tok, plain, err := store.CreateAPIToken(s.db, u.ID, body.Name, body.Scopes)
+	normScopes, err := store.NormalizeAPITokenScopes(body.Scopes)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Field: "scopes", Detail: err.Error()})
+		return
+	}
+	// Token player hanya diizinkan melakukan step-up ke scope "admin" tunggal
+	// oleh owner dengan verifikasi kata sandi; tidak boleh mencetak token player baru.
+	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") && normScopes != "admin" {
+		writeJSON(w, http.StatusForbidden, apiError{
+			Error:  "insufficient scope",
+			Detail: "Token player tidak dapat menerbitkan token player baru.",
+		})
+		return
+	}
+	if (&store.APIToken{Scopes: normScopes}).HasScope("admin") {
+		if !u.IsOwner() {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
+			return
+		}
+		if !s.verifyCurrentPasswordWithLimit(w, u, body.Password) {
+			return
+		}
+	}
+	tok, plain, err := store.CreateAPIToken(s.db, u.ID, body.Name, normScopes)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid token", Detail: err.Error()})
@@ -1107,6 +1133,7 @@ func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _
 			"name":       tok.Name,
 			"scopes":     tok.Scopes,
 			"created_at": tok.CreatedAt,
+			"expires_at": tok.ExpiresAt,
 		},
 		"plain": plain,
 	})
@@ -1147,26 +1174,14 @@ func (s *server) isOwnVaultTrack(u *store.User, t *store.Track) bool {
 }
 
 // streamAllowedFor menerapkan kebijakan tier untuk streaming katalog global.
-// Vault pribadi milik sendiri dan owner selalu diizinkan.
-func (s *server) streamAllowedFor(u *store.User, t *store.Track) bool {
-	if u == nil || t == nil {
-		return false
-	}
-	if s.isOwnVaultTrack(u, t) || u.IsOwner() {
-		return true
-	}
-	return s.settings().StreamAllowed(u.Tier)
-}
-
-// isStreamOnly melaporkan track Vault yang dipublikasikan untuk stream saja
-// bagi pengguna selain pemilik Vault.
-func isStreamOnly(t *store.Track) bool {
-	return t != nil && t.Scope == store.TrackScopePersonal && t.Visibility == store.TrackVisibilityPublicStream
+// Vault pribadi milik sendiri dan hak admin (sesi atau token scope admin) selalu diizinkan.
+func (s *server) streamAllowedFor(r *http.Request, u *store.User, t *store.Track) bool {
+	return limits.StreamAllowed(s.settings(), u, t, hasAdminAccess(r, u))
 }
 
 const (
-	downloadDenyOwnerStreamOnly = "owner_stream_only"
-	downloadDenyTierUpgrade     = "tier_upgrade_required"
+	downloadDenyOwnerStreamOnly = limits.DownloadDenyOwnerStreamOnly
+	downloadDenyTierUpgrade     = limits.DownloadDenyTierUpgrade
 )
 
 func writeDownloadDenied(w http.ResponseWriter, reason string) {
@@ -1186,32 +1201,12 @@ func writeDownloadDenied(w http.ResponseWriter, reason string) {
 // downloadDenyReason mengembalikan alasan penolakan unduhan yang eksplisit:
 // "" bila diizinkan, "owner_stream_only" bila dibatasi oleh pemilik lagu,
 // atau "tier_upgrade_required" bila dibatasi oleh tier akun (mis. Free).
-func (s *server) downloadDenyReason(u *store.User, t *store.Track) string {
-	if u == nil || t == nil {
-		return downloadDenyOwnerStreamOnly
-	}
-	if s.isOwnVaultTrack(u, t) {
-		return ""
-	}
-	if isStreamOnly(t) {
-		return downloadDenyOwnerStreamOnly
-	}
-	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
-		return downloadDenyOwnerStreamOnly
-	}
-	if u.IsOwner() {
-		return ""
-	}
-	if !s.settings().DownloadAllowed(u.Tier) {
-		return downloadDenyTierUpgrade
-	}
-	return ""
+func (s *server) downloadDenyReason(r *http.Request, u *store.User, t *store.Track) string {
+	return limits.DownloadDenyReason(s.settings(), u, t, hasAdminAccess(r, u))
 }
 
 // downloadAllowedFor menerapkan visibilitas Vault (stream-only vs download)
-// dan kebijakan tier unduhan. Pemilik Vault selalu boleh mengunduh track
-// miliknya sendiri (termasuk saat diset public_stream); pengguna lain—bahkan
-// owner server—dilarang mengunduh track public_stream milik orang lain.
-func (s *server) downloadAllowedFor(u *store.User, t *store.Track) bool {
-	return s.downloadDenyReason(u, t) == ""
+// dan kebijakan tier unduhan.
+func (s *server) downloadAllowedFor(r *http.Request, u *store.User, t *store.Track) bool {
+	return s.downloadDenyReason(r, u, t) == ""
 }

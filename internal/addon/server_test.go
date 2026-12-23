@@ -899,6 +899,40 @@ func TestMediaSameTrackRangeFreeUnderSlotCap(t *testing.T) {
 	<-done
 }
 
+func TestAuthorizeRejectsInactiveOwnerKey(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AddonAuthMode = "enforce" })
+	pw := strings.Join([]string{"addon", "inactive", "pw"}, "-")
+	u, err := store.CreateUser(env.db, store.CreateUserInput{
+		Username: "nonaktif",
+		Password: pw,
+		Role:     store.RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	cred, err := store.CreateKey(env.db, store.CreateOpts{
+		Note:   "milik member",
+		Days:   1,
+		UserID: &u.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
+	userKey := cred.Plain
+	// Sebelum dinonaktifkan, key aktif.
+	if rec := env.do(t, http.MethodGet, "/"+userKey+"/manifest.json"); rec.Code != http.StatusOK {
+		t.Fatalf("manifest aktif = %d, mau 200", rec.Code)
+	}
+	// Setelah user dinonaktifkan langsung lewat SQL (bypassing key revocation),
+	// authorize tetap wajib menolak key karena status owner tidak aktif.
+	if _, err := env.db.Exec(`UPDATE users SET disabled_at = ? WHERE id = ?`, time.Now().Unix(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do(t, http.MethodGet, "/"+userKey+"/manifest.json"); rec.Code != http.StatusNotFound {
+		t.Fatalf("manifest user nonaktif = %d, mau 404", rec.Code)
+	}
+}
+
 func parseURL(raw string) (*url.URL, error) {
 	return url.Parse(raw)
 }

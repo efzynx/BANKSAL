@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,6 +43,10 @@ const (
 	shutdownTimeout = 15 * time.Second
 	// eventRetention adalah umur maksimum baris audit `events`.
 	eventRetention = 90 * 24 * time.Hour
+	// revokedTokenRetention adalah umur maksimum `api_tokens` yang sudah dicabut.
+	revokedTokenRetention = 7 * 24 * time.Hour
+	// pruneInterval adalah jeda pemangkasan berkala saat server berjalan lama.
+	pruneInterval = 24 * time.Hour
 )
 
 func main() {
@@ -246,6 +251,11 @@ func run() (err error) {
 	} else if n > 0 {
 		logger.Info("events lama dipangkas", "rows", n, "retention", eventRetention.String())
 	}
+	if n, err := store.PruneRevokedAPITokens(db, time.Now().Add(-revokedTokenRetention).Unix()); err != nil {
+		logger.Warn("prune api_tokens gagal", "error", err.Error())
+	} else if n > 0 {
+		logger.Info("api_tokens dicabut lama dipangkas", "rows", n, "retention", revokedTokenRetention.String())
+	}
 
 	// Satu objek limits dipakai listener konsol dan addon: dua objek berarti
 	// dua counter, dan angka di layar tidak akan cocok dengan penegakan limit.
@@ -265,6 +275,24 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
+	go func() {
+		retryPendingBlobDeletes(baseCtx, db, st, logger)
+		ticker := time.NewTicker(pruneInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-baseCtx.Done():
+				return
+			case now := <-ticker.C:
+				if n, err := store.PruneRevokedAPITokens(db, now.Add(-revokedTokenRetention).Unix()); err != nil {
+					logger.Warn("prune api_tokens berkala gagal", "error", err.Error())
+				} else if n > 0 {
+					logger.Info("api_tokens dicabut lama dipangkas", "rows", n, "retention", revokedTokenRetention.String())
+				}
+				retryPendingBlobDeletes(baseCtx, db, st, logger)
+			}
+		}
+	}()
 	lib := library.New(db, st)
 	logger.Info("pustaka aktif",
 		"storage", storageName(cfg),
@@ -312,6 +340,49 @@ func run() (err error) {
 	}
 	logger.Info("server berhenti")
 	return exitErr
+}
+
+// retryPendingBlobDeletes mencoba ulang penghapusan objek Vault utama yang gagal
+// saat penghapusan permanen user. Berhenti lebih awal bila konteks dibatalkan.
+func retryPendingBlobDeletes(ctx context.Context, db *sql.DB, st storage.Store, logger *slog.Logger) {
+	del, ok := st.(storage.Deleter)
+	if !ok || db == nil {
+		return
+	}
+	items, err := store.ListPendingBlobDeletes(db, 100)
+	if err != nil {
+		logger.Warn("baca antrean pending_blob_deletes gagal", "error", err.Error())
+		return
+	}
+	for _, item := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		// Jangan hapus objek yang path-nya sedang dipakai ulang oleh track aktif.
+		if inUse, ierr := store.TrackPathInUse(db, item.Path); ierr != nil {
+			logger.Warn("cek pemakaian path pending_blob_deletes gagal", "path", item.Path, "error", ierr.Error())
+			continue
+		} else if inUse {
+			logger.Info("batalkan hapus blob vault karena path dipakai track aktif", "path", item.Path)
+			_ = store.DeletePendingBlobDelete(db, item.ID)
+			continue
+		}
+		delCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		derr := del.Delete(delCtx, item.Path)
+		cancel()
+		if derr != nil {
+			if item.Attempts+1 >= 10 {
+				logger.Error("retry hapus blob vault gagal berulang", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			} else {
+				logger.Warn("retry hapus blob vault gagal", "path", item.Path, "attempts", item.Attempts+1, "error", derr.Error())
+			}
+			_ = store.TouchPendingBlobDeleteError(db, item.ID, derr.Error())
+			continue
+		}
+		if cerr := store.DeletePendingBlobDelete(db, item.ID); cerr != nil {
+			logger.Warn("hapus baris pending_blob_deletes gagal", "id", item.ID, "error", cerr.Error())
+		}
+	}
 }
 
 // buildStorage memilih tempat byte audio: R2 bila kredensialnya lengkap,

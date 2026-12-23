@@ -26,7 +26,7 @@ func (c *countingResponseWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User) {
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User, isAdmin bool) {
 	id := strings.TrimSpace(params.get("id"))
 	if id == "" {
 		s.writeError(w, params, ErrMissingParam, "Required parameter 'id' is missing")
@@ -41,10 +41,28 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, params par
 		s.writeError(w, params, ErrGeneric, "Failed to load song")
 		return
 	}
-	s.serveTrackMedia(w, r, params, u, t, false)
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		s.writeError(w, params, ErrGeneric, "Failed to load server policy")
+		return
+	}
+	if !limits.StreamAllowed(st, u, t, isAdmin) {
+		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to stream this track")
+		return
+	}
+	denyReason := limits.DownloadDenyReason(st, u, t, isAdmin)
+	if denyReason != "" && strings.TrimSpace(r.Header.Get("Range")) == "" {
+		msg := "Downloads are disabled for this track; Range streaming is required"
+		if denyReason == limits.DownloadDenyTierUpgrade {
+			msg = "Full track download requires a Pro or Premium tier; Range streaming is required"
+		}
+		s.writeError(w, params, ErrNotAuthorized, msg)
+		return
+	}
+	s.serveTrackMedia(w, r, params, u, t, isAdmin, denyReason, false)
 }
 
-func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User) {
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User, isAdmin bool) {
 	id := strings.TrimSpace(params.get("id"))
 	if id == "" {
 		s.writeError(w, params, ErrMissingParam, "Required parameter 'id' is missing")
@@ -59,24 +77,37 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, params p
 		s.writeError(w, params, ErrGeneric, "Failed to load song")
 		return
 	}
-	// Kebijakan keamanan BANKSAL v2: unduhan file penuh hanya diizinkan untuk
-	// track milik Vault Pribadi user sendiri atau akun owner.
-	isOwnPersonal := t.Scope == store.TrackScopePersonal && t.OwnerUserID != nil && *t.OwnerUserID == u.ID
-	if !isOwnPersonal && !u.IsOwner() {
-		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to download this track")
+	st, err := store.LoadSettings(s.db, s.cfg)
+	if err != nil {
+		s.writeError(w, params, ErrGeneric, "Failed to load server policy")
 		return
 	}
-	s.serveTrackMedia(w, r, params, u, t, true)
+	if !limits.StreamAllowed(st, u, t, isAdmin) {
+		s.writeError(w, params, ErrNotAuthorized, "User is not authorized to access this track")
+		return
+	}
+	denyReason := limits.DownloadDenyReason(st, u, t, isAdmin)
+	if denyReason != "" {
+		msg := "User is not authorized to download this track"
+		if denyReason == limits.DownloadDenyOwnerStreamOnly {
+			msg = "Track owner allows streaming only"
+		} else if denyReason == limits.DownloadDenyTierUpgrade {
+			msg = "Downloads are disabled for this account tier"
+		}
+		s.writeError(w, params, ErrNotAuthorized, msg)
+		return
+	}
+	s.serveTrackMedia(w, r, params, u, t, isAdmin, denyReason, true)
 }
 
-func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User, t *store.Track, asAttachment bool) {
+func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params paramBag, u *store.User, t *store.Track, isAdmin bool, denyReason string, asAttachment bool) {
 	if s.resolveStore == nil {
 		s.writeError(w, params, ErrGeneric, "Storage is not configured")
 		return
 	}
 
 	actor := limits.UserActorKey(u.ID)
-	exempt := limits.TrackExempt(u, t)
+	exempt := limits.TrackExemptFor(u, t, isAdmin)
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
 		if retry > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
@@ -104,18 +135,20 @@ func (s *Server) serveTrackMedia(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
-	// Prioritaskan direct 302 redirect ke presigned URL R2 (utama maupun BYO)
-	// agar bandwidth audio tidak melewati VPS.
-	if presigned, ok, perr := st.Presign(r.Context(), t.Path, s.presignTTL()); perr != nil {
-		s.writeError(w, params, ErrGeneric, "Storage unavailable")
-		return
-	} else if ok {
-		if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
-			s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
+	// Prioritaskan direct 302 redirect ke presigned URL R2 hanya bila unduhan diizinkan;
+	// untuk track stream-only atau tier tanpa izin unduh, paksa proxy server.
+	if denyReason == "" {
+		if presigned, ok, perr := st.Presign(r.Context(), t.Path, s.presignTTL()); perr != nil {
+			s.writeError(w, params, ErrGeneric, "Storage unavailable")
+			return
+		} else if ok {
+			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
+				s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, presigned, http.StatusFound)
+			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, presigned, http.StatusFound)
-		return
 	}
 
 	f, err := st.Open(r.Context(), t.Path, t.SizeBytes)
