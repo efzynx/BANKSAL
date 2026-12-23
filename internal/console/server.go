@@ -234,10 +234,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("POST /api/v1/me/tokens", s.apiPlayerMutate(s.handleAPITokensCreate))
 	api.Handle("DELETE /api/v1/me/tokens/{id}", s.apiUserMutate(s.handleAPITokensRevoke))
 
-	// Vault Pribadi & BYO R2 milik user (read-only quota/tracks terbuka untuk scope player;
-	// seluruh mutasi membutuhkan sesi konsol atau token step-up scope account/admin).
-	api.Handle("GET /api/v1/me/vault/quota", s.apiPlayerGET(s.handleAPIVaultQuota))
-	api.Handle("GET /api/v1/me/vault/tracks", s.apiPlayerGET(s.handleAPIVaultTracks))
+	// Vault Pribadi milik user: terbuka untuk sesi konsol dan scope player/account/admin.
+	api.Handle("GET /api/v1/me/vault/quota", s.apiAccountGET(s.handleAPIVaultQuota))
+	api.Handle("GET /api/v1/me/vault/tracks", s.apiAccountGET(s.handleAPIVaultTracks))
 	api.Handle("POST /api/v1/me/vault/uploads", s.apiAccountMutate(s.handleAPIVaultUploadInit))
 	api.Handle("PUT /api/v1/me/vault/uploads/{id}", s.apiAccountMutate(s.handleAPIVaultUploadChunk))
 	api.Handle("POST /api/v1/me/vault/uploads/{id}/complete", s.apiAccountMutate(s.handleAPIVaultUploadComplete))
@@ -246,9 +245,10 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("PATCH /api/v1/me/vault/visibility", s.apiAccountMutate(s.handleAPIVaultVisibility))
 	api.Handle("PATCH /api/v1/me/vault/tracks/{id}", s.apiAccountMutate(s.handleAPIVaultTrackPatch))
 
-	// Profil akun: GET /me/profile terbuka read-only untuk scope player;
-	// seluruh mutasi profil/username/email/sandi/avatar/BYO membutuhkan sesi atau scope account/admin.
-	api.Handle("GET /api/v1/me/profile", s.apiPlayerGET(s.handleAPIMeProfileGet))
+	// Profil akun: terbuka untuk sesi konsol dan scope player/account/admin.
+	// Operasi sensitif (ganti sandi, ubah/hapus email terverifikasi, ubah username)
+	// memvalidasi kata sandi saat ini / OTP langsung di handler masing-masing.
+	api.Handle("GET /api/v1/me/profile", s.apiAccountGET(s.handleAPIMeProfileGet))
 	api.Handle("PATCH /api/v1/me/profile", s.apiAccountMutate(s.handleAPIMeProfilePatch))
 	api.Handle("GET /api/v1/me/username/check", s.apiAccountGET(s.handleAPIMeUsernameCheck))
 	api.Handle("PATCH /api/v1/me/username", s.apiAccountMutate(s.handleAPIMeUsernamePatch))
@@ -260,13 +260,14 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("PUT /api/v1/me/avatar", s.apiAccountMutate(s.handleAPIMeAvatarPut))
 	api.Handle("DELETE /api/v1/me/avatar", s.apiAccountMutate(s.handleAPIMeAvatarDelete))
 	api.HandleFunc("GET /api/v1/users/{id}/avatar", s.handleAPIUserAvatarGet)
-	api.Handle("GET /api/v1/me/byo-storage", s.apiAccountGET(s.handleAPIBYOList))
-	api.Handle("PUT /api/v1/me/byo-storage", s.apiAccountMutate(s.handleAPIBYOPut))
-	api.Handle("DELETE /api/v1/me/byo-storage/{id}", s.apiAccountMutate(s.handleAPIBYODelete))
-	api.Handle("POST /api/v1/me/byo-storage/{id}/test", s.apiAccountMutate(s.handleAPIBYOTest))
-	api.Handle("POST /api/v1/me/byo-storage/{id}/sync", s.apiAccountMutate(s.handleAPIBYOSync))
-	api.Handle("GET /api/v1/me/byo-storage/jobs/{id}", s.apiAccountGET(s.handleAPIBYOJobGet))
-	api.Handle("POST /api/v1/me/byo-storage/jobs/{id}/cancel", s.apiAccountMutate(s.handleAPIBYOJobCancel))
+	// BYO R2 menyimpan kredensial penyimpanan eksternal sehingga tetap khusus sesi konsol / scope admin.
+	api.Handle("GET /api/v1/me/byo-storage", s.apiUserGET(s.handleAPIBYOList))
+	api.Handle("PUT /api/v1/me/byo-storage", s.apiUserMutate(s.handleAPIBYOPut))
+	api.Handle("DELETE /api/v1/me/byo-storage/{id}", s.apiUserMutate(s.handleAPIBYODelete))
+	api.Handle("POST /api/v1/me/byo-storage/{id}/test", s.apiUserMutate(s.handleAPIBYOTest))
+	api.Handle("POST /api/v1/me/byo-storage/{id}/sync", s.apiUserMutate(s.handleAPIBYOSync))
+	api.Handle("GET /api/v1/me/byo-storage/jobs/{id}", s.apiUserGET(s.handleAPIBYOJobGet))
+	api.Handle("POST /api/v1/me/byo-storage/jobs/{id}/cancel", s.apiUserMutate(s.handleAPIBYOJobCancel))
 
 	// Pengguna, pengaturan, statistik, & event (owner-only)
 	api.Handle("GET /api/v1/users", s.apiOwnerGET(s.handleAPIUsersList))

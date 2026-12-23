@@ -320,9 +320,10 @@ func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
 }
 
 // apiAccountGET mewajibkan sesi cookie aktif atau Bearer token dengan scope
-// "account" (step-up dengan kata sandi) atau "admin". Token "player" saja
-// ditolak 403 agar token playback tidak bisa mengubah profil, email, sandi,
-// avatar, Vault, atau konfigurasi BYO R2.
+// "player", "account", atau "admin" untuk membaca/mengelola profil dan Vault
+// pribadi. Operasi sensitif (ganti sandi, email terverifikasi, username) tetap
+// memvalidasi kata sandi/OTP di handler, sedangkan manajemen key, token,
+// BYO R2, dan admin tetap dibatasi pada apiUser*/apiOwner*.
 func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, u, tok, ok := s.apiAuthenticate(w, r)
@@ -330,10 +331,10 @@ func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 			return
 		}
 		if tok != nil {
-			if !tok.HasScope("account") && !tok.HasScope("admin") {
+			if !tok.HasScope("player") && !tok.HasScope("account") && !tok.HasScope("admin") {
 				writeJSON(w, http.StatusForbidden, apiError{
 					Error:  "insufficient scope",
-					Detail: "Buka kunci edit akun dengan kata sandi Anda terlebih dahulu.",
+					Detail: "Token ini tidak memiliki izin untuk mengakses data akun.",
 				})
 				return
 			}
@@ -344,7 +345,7 @@ func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 }
 
 // apiAccountMutate mewajibkan sesi cookie (+ CSRF) atau Bearer token berscope
-// "account" atau "admin".
+// "player", "account", atau "admin".
 func (s *server) apiAccountMutate(h apiAuthHandler) http.Handler {
 	return s.apiAccountGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
