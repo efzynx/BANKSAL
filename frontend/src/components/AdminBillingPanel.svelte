@@ -30,6 +30,7 @@
   let qrisPayload = $state('');
   let qrisUniqueCode = $state(true);
   let qrisTTL = $state(15);
+  let qrisInjectMeta = $state(false);
 
   let transactions = $state<ApiAdminBillingOrder[]>([]);
   let txFilter = $state<'review' | 'all'>('review');
@@ -89,6 +90,7 @@
     qrisPayload = next.qris_static_payload ?? '';
     qrisUniqueCode = next.qris_unique_code;
     qrisTTL = next.qris_ttl_minutes || 15;
+    qrisInjectMeta = Boolean(next.qris_inject_meta);
     pendingReviewCount = next.pending_review_count ?? 0;
     onPendingCountChange?.(pendingReviewCount);
   }
@@ -149,6 +151,7 @@
         qris_static_payload: qrisPayload.trim(),
         qris_unique_code: qrisUniqueCode,
         qris_ttl_minutes: Number(qrisTTL),
+        qris_inject_meta: qrisInjectMeta,
       });
       applyConfig(res);
       savedMsg = 'Konfigurasi pembayaran disimpan dan langsung aktif.';
@@ -391,6 +394,27 @@
               <input id="bp-qris-ttl" type="number" min={5} max={120} bind:value={qrisTTL} />
               <span class="number-box__unit">mnt</span>
             </div>
+          </div>
+
+          <div class="set-row">
+            <div class="set-row__text">
+              <span class="setting__label">Sisipkan metadata order (EMVCo tag 62)</span>
+              <p class="setting__hint">
+                Menambahkan referensi order (<code>62.05</code>) dan label <code>BKS &lt;userid&gt; &lt;tier&gt;</code> (<code>62.08</code>) tanpa menghapus tag 62 asli.
+                <strong>Opsional:</strong> tidak semua aplikasi merchant menampilkannya di notifikasi dan teks tag 62 tetap dapat diedit pembeli — sumber kebenaran selalu data server.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={qrisInjectMeta}
+              class="set-switch"
+              class:is-on={qrisInjectMeta}
+              onclick={() => (qrisInjectMeta = !qrisInjectMeta)}
+            >
+              <span class="set-switch__thumb"></span>
+              <span class="set-switch__txt">{qrisInjectMeta ? 'Aktif' : 'Mati'}</span>
+            </button>
           </div>
         </div>
 

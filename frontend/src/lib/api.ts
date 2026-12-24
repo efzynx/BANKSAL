@@ -1390,6 +1390,13 @@ export const api = {
       { payer_note: payerNote ?? '' },
     ),
 
+  cancelBillingOrder: (id: string) =>
+    request<{ order: ApiBillingOrder }>(
+      'POST',
+      `/api/v1/billing/orders/${encodeURIComponent(id)}/cancel`,
+      {},
+    ),
+
   getBillingSubscription: () =>
     request<ApiBillingSubscriptionResponse>('GET', '/api/v1/billing/subscription'),
 
@@ -1456,6 +1463,7 @@ export interface ApiAdminBillingConfigResponse {
   qris_error?: string;
   qris_unique_code: boolean;
   qris_ttl_minutes: number;
+  qris_inject_meta: boolean;
   pending_review_count: number;
 }
 
@@ -1465,12 +1473,14 @@ export interface ApiAdminBillingConfigInput {
   qris_static_payload?: string;
   qris_unique_code?: boolean;
   qris_ttl_minutes?: number;
+  qris_inject_meta?: boolean;
 }
 
 export interface ApiBillingPlan {
   slug: string;
   name: string;
   badge_color: TierBadgeColor;
+  sort_order?: number;
   description: string;
   price_monthly_idr: number;
   price_yearly_idr: number;
@@ -1579,6 +1589,7 @@ export interface ApiBillingSubscriptionResponse {
   tier: string;
   tier_name: string;
   tier_color: TierBadgeColor;
+  tier_sort_order?: number;
   tier_source: 'manual' | 'subscription';
   access_active: boolean;
   in_grace: boolean;

@@ -180,9 +180,99 @@ func ParseQRIS(raw string) (*QRISInfo, []qrisTLV, error) {
 	return info, tags, nil
 }
 
+// QRISMeta memuat metadata opsional untuk EMVCo tag 62 (masing-masing maks 25 karakter ASCII).
+// Nilai ini hanya penanda bantu pembacaan notifikasi; tidak bertanda tangan kriptografis.
+type QRISMeta struct {
+	ReferenceLabel string // sub-tag 62.05
+	Purpose        string // sub-tag 62.08
+}
+
+// sanitizeQRISMetaValue mempertahankan hanya karakter ASCII aman dan memotong hingga maks 25 karakter.
+func sanitizeQRISMetaValue(raw string) string {
+	var b strings.Builder
+	prevSpace := true
+	for i := 0; i < len(raw) && b.Len() < 25; i++ {
+		c := raw[i]
+		isAlphaNum := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlphaNum || c == '-' || c == '_' {
+			b.WriteByte(c)
+			prevSpace = false
+		} else if c == ' ' && !prevSpace {
+			b.WriteByte(' ')
+			prevSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// FormatQRISPurpose membentuk label singkat (<= 25 char) untuk sub-tag 62.08.
+func FormatQRISPurpose(userID int64, kind, tierSlug string) string {
+	tag := "DON"
+	if kind == "subscription" {
+		if t := strings.ToUpper(strings.TrimSpace(tierSlug)); t != "" {
+			tag = t
+		} else {
+			tag = "SUB"
+		}
+	}
+	return sanitizeQRISMetaValue(fmt.Sprintf("BKS %d %s", userID, tag))
+}
+
+func mergeTag62(existing string, meta *QRISMeta) (string, bool) {
+	if meta == nil {
+		return existing, false
+	}
+	ref := sanitizeQRISMetaValue(meta.ReferenceLabel)
+	purp := sanitizeQRISMetaValue(meta.Purpose)
+	if ref == "" && purp == "" {
+		return existing, false
+	}
+	var subs []qrisTLV
+	if existing != "" {
+		parsed, err := parseEMVSubTags(existing)
+		if err != nil {
+			// Jangan timpa tag 62 asli jika format internalnya bukan TLV standar.
+			return existing, false
+		}
+		for _, st := range parsed {
+			if (st.tag == "05" && ref != "") || (st.tag == "08" && purp != "") {
+				continue
+			}
+			subs = append(subs, st)
+		}
+	}
+	if ref != "" {
+		subs = append(subs, qrisTLV{tag: "05", value: ref})
+	}
+	if purp != "" {
+		subs = append(subs, qrisTLV{tag: "08", value: purp})
+	}
+	var b strings.Builder
+	for _, st := range subs {
+		if len(st.value) > 99 {
+			return existing, false
+		}
+		b.WriteString(st.tag)
+		fmt.Fprintf(&b, "%02d", len(st.value))
+		b.WriteString(st.value)
+	}
+	if b.Len() > 99 {
+		return existing, false
+	}
+	return b.String(), true
+}
+
 // BuildDynamicQRIS mengonversi QRIS statis menjadi QRIS dinamis dengan nominal
 // tetap (tag 01=12, tag 54=nominal, CRC-16 baru di tag 63).
 func BuildDynamicQRIS(staticRaw string, amountIDR int64) (string, error) {
+	return BuildDynamicQRISWithMeta(staticRaw, amountIDR, nil)
+}
+
+// BuildDynamicQRISWithMeta sama seperti BuildDynamicQRIS dengan opsi menyisipkan
+// sub-tag 62.05 (Reference Label) dan 62.08 (Purpose) sambil mempertahankan
+// sub-tag 62 asli (mis. 07 Terminal Label). Jika penyisipan membuat payload > 512 byte,
+// fallback otomatis ke versi tanpa metadata tambahan.
+func BuildDynamicQRISWithMeta(staticRaw string, amountIDR int64, meta *QRISMeta) (string, error) {
 	if amountIDR <= 0 {
 		return "", fmt.Errorf("%w: nominal harus > 0", ErrInvalidQRIS)
 	}
@@ -195,63 +285,96 @@ func BuildDynamicQRIS(staticRaw string, amountIDR int64) (string, error) {
 		return "", fmt.Errorf("%w: nominal terlalu besar", ErrInvalidQRIS)
 	}
 
-	var (
-		out      strings.Builder
-		wrote01  bool
-		wrote54  bool
-		writeTag = func(tag, val string) error {
-			if len(val) > 99 {
-				return fmt.Errorf("%w: nilai tag %s melebihi 99 byte", ErrInvalidQRIS, tag)
+	build := func(useMeta *QRISMeta) (string, error) {
+		var (
+			out      strings.Builder
+			wrote01  bool
+			wrote54  bool
+			wrote62  bool
+			writeTag = func(tag, val string) error {
+				if len(val) > 99 {
+					return fmt.Errorf("%w: nilai tag %s melebihi 99 byte", ErrInvalidQRIS, tag)
+				}
+				out.WriteString(tag)
+				fmt.Fprintf(&out, "%02d", len(val))
+				out.WriteString(val)
+				return nil
 			}
-			out.WriteString(tag)
-			fmt.Fprintf(&out, "%02d", len(val))
-			out.WriteString(val)
-			return nil
+		)
+		for _, t := range tags {
+			switch t.tag {
+			case "00":
+				if err := writeTag("00", t.value); err != nil {
+					return "", err
+				}
+			case "01":
+				if !wrote01 {
+					if err := writeTag("01", "12"); err != nil {
+						return "", err
+					}
+					wrote01 = true
+				}
+			case "54":
+				// Hapus nominal lama jika QR sumber sudah memiliki tag 54.
+				continue
+			case "58":
+				if !wrote01 {
+					if err := writeTag("01", "12"); err != nil {
+						return "", err
+					}
+					wrote01 = true
+				}
+				if !wrote54 {
+					if err := writeTag("54", amtStr); err != nil {
+						return "", err
+					}
+					wrote54 = true
+				}
+				if err := writeTag("58", t.value); err != nil {
+					return "", err
+				}
+			case "62":
+				val := t.value
+				if useMeta != nil {
+					if merged, ok := mergeTag62(val, useMeta); ok {
+						val = merged
+					}
+				}
+				if err := writeTag("62", val); err != nil {
+					return "", err
+				}
+				wrote62 = true
+			case "63":
+				continue
+			default:
+				if err := writeTag(t.tag, t.value); err != nil {
+					return "", err
+				}
+			}
 		}
-	)
-	for _, t := range tags {
-		switch t.tag {
-		case "00":
-			if err := writeTag("00", t.value); err != nil {
-				return "", err
-			}
-		case "01":
-			if !wrote01 {
-				if err := writeTag("01", "12"); err != nil {
+		if !wrote62 && useMeta != nil {
+			if merged, ok := mergeTag62("", useMeta); ok && merged != "" {
+				if err := writeTag("62", merged); err != nil {
 					return "", err
 				}
-				wrote01 = true
 			}
-		case "54":
-			// Hapus nominal lama jika QR sumber sudah memiliki tag 54.
-			continue
-		case "58":
-			if !wrote01 {
-				if err := writeTag("01", "12"); err != nil {
-					return "", err
-				}
-				wrote01 = true
-			}
-			if !wrote54 {
-				if err := writeTag("54", amtStr); err != nil {
-					return "", err
-				}
-				wrote54 = true
-			}
-			if err := writeTag("58", t.value); err != nil {
-				return "", err
-			}
-		case "63":
-			continue
-		default:
-			if err := writeTag(t.tag, t.value); err != nil {
-				return "", err
-			}
+		}
+		out.WriteString("6304")
+		body := out.String()
+		return body + CRC16CCITT(body), nil
+	}
+
+	result, err := build(meta)
+	if err != nil {
+		return "", err
+	}
+	if len(result) > maxQRISPayloadBytes && meta != nil {
+		// Fallback aman bila metadata tambahan melewati batas 512 byte EMVCo.
+		result, err = build(nil)
+		if err != nil {
+			return "", err
 		}
 	}
-	out.WriteString("6304")
-	body := out.String()
-	result := body + CRC16CCITT(body)
 	if len(result) > maxQRISPayloadBytes {
 		return "", fmt.Errorf("%w: payload QRIS dinamis melebihi %d byte", ErrInvalidQRIS, maxQRISPayloadBytes)
 	}

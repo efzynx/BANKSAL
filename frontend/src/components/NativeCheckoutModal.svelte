@@ -12,6 +12,7 @@
   } from '../lib/api';
   import { session, loadSession } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { downloadQRISPaymentCard, printBillingReceipt } from '../lib/billingReceipt';
 
   export interface CheckoutTarget {
     kind: 'subscription' | 'donation';
@@ -39,6 +40,9 @@
   let cashtag = $state('');
   let payerNote = $state('');
   let confirmingManual = $state(false);
+  let cancellingOrder = $state(false);
+  let confirmCancelOpen = $state(false);
+  let downloadingQr = $state(false);
   let submitting = $state(false);
   let errorMsg = $state('');
   let order = $state<ApiBillingOrder | null>(null);
@@ -139,6 +143,8 @@
       untrack(() => {
         errorMsg = '';
         confirmingManual = false;
+        cancellingOrder = false;
+        confirmCancelOpen = false;
         order = initOrd ? { ...initOrd } : null;
         payerNote = initOrd?.payer_note ?? '';
         if (!email && session.user?.email) {
@@ -251,6 +257,19 @@
         err instanceof ApiError
           ? err.detail || err.message
           : 'Gagal memulai checkout pembayaran.';
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const listRes = await api.listBillingOrders();
+          const active = listRes.orders.find(
+            (o) => o.status === 'pending' || o.status === 'awaiting_verification',
+          );
+          if (active) {
+            onUpdated?.(active);
+          }
+        } catch {
+          // biarkan pesan error tampil
+        }
+      }
     } finally {
       submitting = false;
     }
@@ -275,8 +294,42 @@
     }
   }
 
+  async function confirmCancelOrder() {
+    if (!order || cancellingOrder) return;
+    cancellingOrder = true;
+    errorMsg = '';
+    try {
+      const res = await api.cancelBillingOrder(order.id);
+      order = res.order;
+      confirmCancelOpen = false;
+      onUpdated?.(res.order);
+      showToast('Transaksi dibatalkan. Anda dapat membuat pesanan baru.', 'info');
+    } catch (err) {
+      errorMsg =
+        err instanceof ApiError
+          ? err.detail || err.message
+          : 'Gagal membatalkan transaksi.';
+    } finally {
+      cancellingOrder = false;
+    }
+  }
+
+  async function handleDownloadQR() {
+    if (!order || downloadingQr) return;
+    downloadingQr = true;
+    try {
+      await downloadQRISPaymentCard(order, safeUrl(order.instrument?.qr_image_url) || undefined);
+      showToast('Gambar QRIS berhasil diunduh.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengunduh gambar QRIS.', 'error');
+    } finally {
+      downloadingQr = false;
+    }
+  }
+
   function printReceipt() {
-    window.print();
+    if (!order) return;
+    printBillingReceipt(order, session.user);
   }
 
   async function copyText(text: string, label: string) {
@@ -329,7 +382,7 @@
         <h3 class="t-title-lg">Terima kasih! Pembayaran terverifikasi.</h3>
         <div class="co-summary co-receipt">
           <div><span class="muted">Nominal</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
-          <div><span class="muted">ID Transaksi</span><code class="mono">{order.mayar_transaction_id || order.id}</code></div>
+          <div><span class="muted">ID Transaksi</span><code class="mono co-id-val">{order.mayar_transaction_id || order.id}</code></div>
           <div><span class="muted">Metode</span><strong>{isManualOrder ? 'QRIS Mandiri' : order.channel_code.toUpperCase()}</strong></div>
           <div><span class="muted">Tanggal</span><strong>{fmtDate(order.updated_at || order.created_at)}</strong></div>
           {#if order.kind === 'subscription'}
@@ -346,7 +399,7 @@
         </p>
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" onclick={printReceipt}>
-            Cetak Bukti
+            Cetak Struk
           </button>
           <button type="button" class="btn btn--primary" onclick={onClose}>
             Selesai
@@ -425,9 +478,6 @@
               {#if isManualOrder && order.unique_code && order.unique_code > 0}
                 <div class="co-code-row">
                   <span class="t-body-sm muted">Transfer tepat <strong>{fmtIDR(order.amount_idr)}</strong> agar mudah diverifikasi.</span>
-                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(String(order!.amount_idr), 'Nominal')}>
-                    Salin Nominal
-                  </button>
                 </div>
               {/if}
               {#if safeUrl(order.instrument.qr_image_url)}
@@ -435,15 +485,24 @@
               {:else if generatedQrDataUrl}
                 <img class="co-qr" src={generatedQrDataUrl} alt="Kode QRIS pembayaran" />
               {/if}
-              {#if order.instrument.qr_string}
-                <p class="t-body-sm muted">Payload QRIS:</p>
-                <div class="co-code-row">
-                  <code class="co-code-trunc">{order.instrument.qr_string}</code>
-                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.qr_string!, 'Payload QRIS')}>
-                    Salin
-                  </button>
-                </div>
-              {/if}
+              <div class="co-qr-actions">
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--sm"
+                  disabled={downloadingQr || (!order.instrument.qr_string && !safeUrl(order.instrument.qr_image_url))}
+                  onclick={handleDownloadQR}
+                >
+                  <Icon name="download" size={14} />
+                  <span>{downloadingQr ? 'Menyiapkan...' : 'Unduh QRIS'}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--sm"
+                  onclick={() => copyText(String(order!.amount_idr), 'Nominal')}
+                >
+                  Salin Nominal
+                </button>
+              </div>
             </div>
             {#if isManualOrder}
               <label class="field">
@@ -482,13 +541,15 @@
                 {#if generatedQrDataUrl}
                   <img class="co-qr" src={generatedQrDataUrl} alt="Kode QR pembayaran e-wallet" />
                 {/if}
-                <p class="t-body-sm muted">Payload QR E-Wallet:</p>
-                <div class="co-code-row">
-                  <code class="co-code-trunc">{order.instrument.qr_string}</code>
-                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.qr_string!, 'Payload QR')}>
-                    Salin
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--sm"
+                  disabled={downloadingQr}
+                  onclick={handleDownloadQR}
+                >
+                  <Icon name="download" size={14} />
+                  <span>{downloadingQr ? 'Menyiapkan...' : 'Unduh QR'}</span>
+                </button>
               {/if}
             </div>
           {/if}
@@ -505,10 +566,29 @@
           </a>
         {/if}
 
-        <div class="modal__footer">
+        {#if order.status === 'pending' && confirmCancelOpen}
+          <div class="co-cancel-box">
+            <span class="t-body-sm">Batalkan transaksi ini agar Anda bisa membuat pesanan lain?</span>
+            <div class="co-qr-actions">
+              <button type="button" class="btn btn--secondary btn--sm" disabled={cancellingOrder} onclick={() => (confirmCancelOpen = false)}>
+                Kembali
+              </button>
+              <button type="button" class="btn btn--danger btn--sm" disabled={cancellingOrder} onclick={confirmCancelOrder}>
+                {cancellingOrder ? 'Membatalkan...' : 'Ya, Batalkan'}
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <div class="modal__footer co-footer-wrap">
+          {#if order.status === 'pending' && !confirmCancelOpen}
+            <button type="button" class="btn btn--secondary" onclick={() => (confirmCancelOpen = true)}>
+              Batalkan Transaksi
+            </button>
+          {/if}
           <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
           {#if isManualOrder && order.status === 'pending'}
-            <button type="button" class="btn btn--primary" disabled={confirmingManual} onclick={confirmManualPaid}>
+            <button type="button" class="btn btn--primary" disabled={confirmingManual || cancellingOrder} onclick={confirmManualPaid}>
               <Icon name="check" size={14} />
               <span>{confirmingManual ? 'Mengirim...' : 'Saya Sudah Bayar'}</span>
             </button>
@@ -598,7 +678,43 @@
     border-radius: 12px;
     background: var(--surface-2, rgba(255,255,255,0.03));
   }
-  .co-summary > div { display: flex; flex-direction: column; gap: 2px; font-size: 0.9rem; }
+  .co-summary > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.9rem;
+    min-width: 0;
+  }
+  .co-summary strong,
+  .co-summary span,
+  .co-summary code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .co-id-val {
+    font-size: 0.78rem;
+    word-break: break-all;
+    line-height: 1.35;
+  }
+  .co-qr-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+  }
+  .co-cancel-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    background: rgba(248, 113, 113, 0.08);
+    text-align: center;
+  }
+  .co-footer-wrap {
+    flex-wrap: wrap;
+  }
   .co-channels { display: flex; flex-wrap: wrap; gap: 8px; }
   .co-channel-btn {
     padding: 8px 12px;
@@ -625,7 +741,6 @@
   }
   .co-qr { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 10px; object-fit: contain; }
   .co-code-row { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: space-between; }
-  .co-code-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; }
   .co-va { font-size: 1.15rem; letter-spacing: 0.06em; }
   .co-total-highlight { color: var(--accent, #e4b467); font-size: 1.05rem; }
   .co-success { align-items: center; text-align: center; }

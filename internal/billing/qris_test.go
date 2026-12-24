@@ -190,4 +190,29 @@ func TestParseQRISRejectsInvalidInputs(t *testing.T) {
 	if _, _, err := ParseQRIS(oversized); !errors.Is(err, ErrInvalidQRIS) {
 		t.Fatalf("payload oversized (%d byte) harus ditolak, got %v", len(oversized), err)
 	}
+
+	// Tag 62 injection mempertahankan sub-tag 07 asli dan menambahkan 05 + 08 dengan CRC valid.
+	withTerm := sampleStaticQRIS(t, qrisTLV{tag: "62", value: "0703A01"})
+	dynMeta, err := BuildDynamicQRISWithMeta(withTerm, 25137, &QRISMeta{
+		ReferenceLabel: "bf04d78b6cc66494e060d450",
+		Purpose:        FormatQRISPurpose(123456789, "subscription", "pro"),
+	})
+	if err != nil {
+		t.Fatalf("BuildDynamicQRISWithMeta gagal: %v", err)
+	}
+	_, metaTags, err := ParseQRIS(dynMeta)
+	if err != nil {
+		t.Fatalf("ParseQRIS dynMeta gagal: %v", err)
+	}
+	found62 := ""
+	for _, tg := range metaTags {
+		if tg.tag == "62" {
+			found62 = tg.value
+		}
+	}
+	if !strings.Contains(found62, "0703A01") ||
+		!strings.Contains(found62, "0524bf04d78b6cc66494e060d450") ||
+		!strings.Contains(found62, "0817BKS 123456789 PRO") {
+		t.Fatalf("tag 62 merge tidak lengkap: %q", found62)
+	}
 }
