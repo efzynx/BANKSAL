@@ -316,6 +316,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/billing/orders", s.apiAccountGET(s.handleAPIBillingOrdersList))
 	api.Handle("GET /api/v1/billing/orders/{id}", s.apiAccountGET(s.handleAPIBillingOrderGet))
 	api.Handle("POST /api/v1/billing/orders/{id}/confirm", s.apiAccountMutate(s.handleAPIBillingOrderConfirm))
+	api.Handle("POST /api/v1/billing/orders/{id}/cancel", s.apiAccountMutate(s.handleAPIBillingOrderCancel))
 	api.Handle("GET /api/v1/billing/subscription", s.apiAccountGET(s.handleAPIBillingSubscriptionGet))
 	api.HandleFunc("POST /api/v1/webhooks/mayar", s.handleAPIMayarWebhook)
 	api.Handle("GET /api/v1/admin/billing/config", s.apiOwnerGET(s.handleAPIAdminBillingConfigGet))

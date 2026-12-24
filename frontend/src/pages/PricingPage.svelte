@@ -13,6 +13,7 @@
   } from '../lib/api';
   import { session } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
+  import { showToast } from '../lib/toast.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -29,6 +30,37 @@
   let checkoutOpen = $state(false);
   let checkoutTarget = $state<CheckoutTarget | null>(null);
   let checkoutOrder = $state<ApiBillingOrder | null>(null);
+  let cancellingOrderId = $state('');
+
+  let activeOrder = $derived(
+    orders.find((o) => o.status === 'creating' || o.status === 'pending' || o.status === 'awaiting_verification') ?? null,
+  );
+
+  let activePaidSub = $derived.by(() => {
+    if (!subInfo || subInfo.is_owner || !subInfo.subscription) return null;
+    const s = subInfo.subscription;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if ((s.status === 'active' || s.status === 'grace') && s.grace_until > nowSec) {
+      return s;
+    }
+    return null;
+  });
+
+  function planRelation(plan: ApiBillingPlan): 'new' | 'renew' | 'upgrade' | 'blocked_downgrade' {
+    if (!activePaidSub || !subInfo) return 'new';
+    const curSlug = activePaidSub.tier_slug.toLowerCase();
+    const targetSlug = plan.slug.toLowerCase();
+    if (curSlug === targetSlug) return 'renew';
+    const curSort = subInfo.tier_sort_order ?? 0;
+    const targetSort = plan.sort_order ?? 0;
+    const curMonthlyPrice =
+      subInfo.tier_price_monthly_idr ??
+      plans.find((p) => p.slug.toLowerCase() === curSlug)?.price_monthly_idr;
+    const isLower =
+      targetSort < curSort ||
+      (targetSort === curSort && curMonthlyPrice !== undefined && plan.price_monthly_idr < curMonthlyPrice);
+    return isLower ? 'blocked_downgrade' : 'upgrade';
+  }
 
   const STATUS_LABEL: Record<string, string> = {
     creating: 'Membuat',
@@ -97,6 +129,14 @@
       navigate(`/masuk?next=${encodeURIComponent('/paket')}`);
       return;
     }
+    if (planRelation(plan) === 'blocked_downgrade') {
+      return;
+    }
+    if (activeOrder) {
+      reopenOrder(activeOrder);
+      showToast('Selesaikan atau batalkan transaksi aktif terlebih dahulu.', 'info');
+      return;
+    }
     const amt = period === 'yearly' ? plan.price_yearly_idr : plan.price_monthly_idr;
     if (!amt || amt <= 0) return;
     checkoutOrder = null;
@@ -115,6 +155,11 @@
       navigate(`/masuk?next=${encodeURIComponent('/paket')}`);
       return;
     }
+    if (activeOrder) {
+      reopenOrder(activeOrder);
+      showToast('Selesaikan atau batalkan transaksi aktif terlebih dahulu.', 'info');
+      return;
+    }
     const amt = Number(donationAmount);
     if (!Number.isFinite(amt) || amt < donationMin || amt > donationMax) {
       errorMsg = `Nominal donasi harus antara ${fmtIDR(donationMin)} dan ${fmtIDR(donationMax)}.`;
@@ -129,6 +174,20 @@
       amount_idr: Math.round(amt),
     };
     checkoutOpen = true;
+  }
+
+  async function cancelPendingOrder(ord: ApiBillingOrder) {
+    if (ord.status !== 'pending' || cancellingOrderId) return;
+    cancellingOrderId = ord.id;
+    try {
+      const res = await api.cancelBillingOrder(ord.id);
+      orders = orders.map((o) => (o.id === res.order.id ? res.order : o));
+      showToast('Transaksi dibatalkan.', 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan transaksi.', 'error');
+    } finally {
+      cancellingOrderId = '';
+    }
   }
 
   function reopenOrder(ord: ApiBillingOrder) {
@@ -185,6 +244,34 @@
     </section>
   {/if}
 
+  {#if activeOrder}
+    <section class="card pr-active-banner">
+      <div>
+        <span class="t-label-sm muted">Transaksi Aktif</span>
+        <p class="t-body-sm">
+          Order <code class="mono">{activeOrder.id}</code> ({fmtIDR(activeOrder.amount_idr)}) berstatus
+          <strong>{STATUS_LABEL[activeOrder.status] || activeOrder.status}</strong>.
+          Selesaikan{activeOrder.status === 'pending' ? ' atau batalkan' : ''} sebelum membuat pesanan baru.
+        </p>
+      </div>
+      <div class="pr-active-actions">
+        {#if activeOrder.provider === 'qris_manual' && activeOrder.status === 'pending'}
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm"
+            disabled={cancellingOrderId === activeOrder.id}
+            onclick={() => void cancelPendingOrder(activeOrder!)}
+          >
+            {cancellingOrderId === activeOrder.id ? 'Membatalkan...' : 'Batalkan'}
+          </button>
+        {/if}
+        <button type="button" class="btn btn--primary btn--sm" onclick={() => reopenOrder(activeOrder!)}>
+          Lanjutkan
+        </button>
+      </div>
+    </section>
+  {/if}
+
   <div class="pr-toggle" role="tablist" aria-label="Pilih periode langganan">
     <button type="button" role="tab" aria-selected={period === 'monthly'} class:is-active={period === 'monthly'} onclick={() => (period = 'monthly')}>
       Bulanan
@@ -200,6 +287,7 @@
     <div class="pr-grid">
       {#each plans as plan (plan.slug)}
         {@const price = period === 'yearly' ? plan.price_yearly_idr : plan.price_monthly_idr}
+        {@const rel = planRelation(plan)}
         <article class="card pr-card">
           <div class="pr-card__head">
             <span class={`tier-chip tier-chip--${plan.badge_color}`}>{plan.name}</span>
@@ -221,10 +309,18 @@
           <button
             type="button"
             class="btn btn--primary btn--block"
-            disabled={!billingEnabled || price <= 0}
+            disabled={!billingEnabled || price <= 0 || rel === 'blocked_downgrade'}
             onclick={() => startPlanCheckout(plan)}
           >
-            Pilih {plan.name}
+            {#if rel === 'blocked_downgrade'}
+              Hanya Bisa Upgrade
+            {:else if rel === 'renew'}
+              Perpanjang {plan.name}
+            {:else if rel === 'upgrade'}
+              Upgrade ke {plan.name}
+            {:else}
+              Pilih {plan.name}
+            {/if}
           </button>
         </article>
       {:else}
@@ -292,10 +388,20 @@
                   <td>{fmtIDR(ord.amount_idr)}</td>
                   <td>{STATUS_LABEL[ord.status] || ord.status}</td>
                   <td>{fmtDate(ord.created_at)}</td>
-                  <td>
+                  <td class="pr-row-actions">
                     <button type="button" class="btn btn--secondary btn--sm" onclick={() => reopenOrder(ord)}>
-                      {ord.status === 'paid' ? 'Bukti' : 'Detail'}
+                      {ord.status === 'paid' ? 'Struk' : 'Detail'}
                     </button>
+                    {#if ord.provider === 'qris_manual' && ord.status === 'pending'}
+                      <button
+                        type="button"
+                        class="btn btn--secondary btn--sm"
+                        disabled={cancellingOrderId === ord.id}
+                        onclick={() => void cancelPendingOrder(ord)}
+                      >
+                        Batalkan
+                      </button>
+                    {/if}
                   </td>
                 </tr>
               {/each}
@@ -338,6 +444,16 @@
 <style>
   .pr-status { margin-bottom: 18px; }
   .pr-status__row { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
+  .pr-active-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+    border-color: color-mix(in srgb, var(--accent, #e4b467) 45%, transparent);
+  }
+  .pr-active-actions, .pr-row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .pr-toggle {
     display: inline-flex;
     gap: 6px;

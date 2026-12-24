@@ -483,6 +483,25 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		if terr != nil || !tier.IsPurchasable {
 			return nil, fmt.Errorf("%w: paket tier tidak tersedia untuk pembelian", ErrInvalidCheckout)
 		}
+		// Selama langganan berbayar masih aktif (active/grace), user hanya boleh
+		// memperpanjang tier yang sama atau upgrade ke tier yang lebih tinggi (tidak bisa downgrade).
+		if !u.IsOwner() {
+			if sub, serr := store.SubscriptionByUser(s.db, u.ID); serr == nil && sub != nil {
+				nowSec := s.now().Unix()
+				subLive := (sub.Status == store.SubStatusActive && sub.GraceUntil > nowSec) ||
+					(sub.Status == store.SubStatusGrace && sub.GraceUntil > nowSec)
+				curSlug := store.NormalizeTierSlug(sub.TierSlug)
+				if subLive && curSlug != "" && curSlug != tierSlug {
+					if curTier, cerr := store.TierBySlug(s.db, curSlug); cerr == nil && curTier != nil {
+						isDowngrade := tier.SortOrder < curTier.SortOrder ||
+							(tier.SortOrder == curTier.SortOrder && tier.PriceMonthlyIDR < curTier.PriceMonthlyIDR)
+						if isDowngrade {
+							return nil, fmt.Errorf("%w: langganan %s masih aktif; Anda hanya dapat memperpanjang atau upgrade ke paket yang lebih tinggi", ErrInvalidCheckout, curTier.Name)
+						}
+					}
+				}
+			}
+		}
 		period = strings.ToLower(strings.TrimSpace(req.BillingPeriod))
 		switch period {
 		case store.BillingPeriodMonthly:
@@ -543,12 +562,19 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 			CreatedAt:           now.Unix(),
 			UpdatedAt:           now.Unix(),
 		}
+		var qrisMeta *QRISMeta
+		if rt.QRISInjectMeta {
+			qrisMeta = &QRISMeta{
+				ReferenceLabel: strings.TrimPrefix(orderID, "ord_"),
+				Purpose:        FormatQRISPurpose(u.ID, kind, tierSlug),
+			}
+		}
 		reused, rerr := store.ReserveQRISManualOrder(
 			s.db,
 			order,
 			rt.QRISUniqueCode,
 			func(payable int64) (string, error) {
-				dynQR, derr := BuildDynamicQRIS(staticPayload, payable)
+				dynQR, derr := BuildDynamicQRISWithMeta(staticPayload, payable, qrisMeta)
 				if derr != nil {
 					return "", derr
 				}
@@ -570,6 +596,10 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 			now.UnixMilli(),
 		)
 		if rerr != nil {
+			if errors.Is(rerr, store.ErrUserHasActiveOrder) && reused != nil {
+				v := ToOrderView(reused, true)
+				return &v, rerr
+			}
 			return nil, rerr
 		}
 		if reused != nil {
@@ -597,6 +627,10 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	// Reservasi atomik sebelum memanggil API Mayar untuk mencegah tagihan duplikat.
 	reused, err := store.ReserveBillingOrder(s.db, order, now.Unix(), now.UnixMilli())
 	if err != nil {
+		if errors.Is(err, store.ErrUserHasActiveOrder) && reused != nil {
+			v := ToOrderView(reused, true)
+			return &v, err
+		}
 		return nil, err
 	}
 	if reused != nil {
@@ -716,6 +750,9 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		}
 	}
 	if persistErr != nil {
+		if errors.Is(persistErr, store.ErrBillingOrderNotFound) {
+			slog.Warn("billing: reservasi order telah dilepas sebelum respons provider tersimpan", "order_id", orderID, "mayar_tx", mayarTxID)
+		}
 		return nil, fmt.Errorf("billing: order %s dibuat di provider (tx=%s) namun gagal disimpan lokal: %w", orderID, mayarTxID, persistErr)
 	}
 
@@ -761,7 +798,7 @@ func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (
 		return nil, store.ErrBillingOrderNotFound
 	}
 	nowUnix := s.now().Unix()
-	if order.Provider == store.BillingProviderMayar && s.MayarConfigured() && shouldPoll(order, nowUnix) {
+	if order.Provider == store.BillingProviderMayar && order.MayarTransactionID != "" && order.Status != store.BillingStatusPaid && s.MayarConfigured() && (shouldPoll(order, nowUnix) || order.Status == store.BillingStatusExpired) {
 		_ = store.TouchBillingTransactionPoll(s.db, order.ID, nowUnix)
 		if settled, serr := s.SettleTransaction(ctx, order.MayarTransactionID, "poll"); serr == nil && settled != nil {
 			order = settled
@@ -775,6 +812,16 @@ func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (
 func (s *Service) ConfirmManualPayment(userID int64, orderID, payerNote string) (*OrderView, error) {
 	now := s.now()
 	updated, err := store.MarkManualOrderAwaitingVerification(s.db, orderID, userID, payerNote, now.Unix(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	v := ToOrderView(updated, false)
+	return &v, nil
+}
+
+// CancelOrder membatalkan order milik userID yang masih berstatus pending.
+func (s *Service) CancelOrder(userID int64, orderID string) (*OrderView, error) {
+	updated, err := store.CancelPendingBillingOrder(s.db, orderID, userID, s.now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -909,14 +956,14 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSec
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
-	if ord.Status != store.BillingStatusPending {
+	if ord.Status != store.BillingStatusPending && ord.Status != store.BillingStatusExpired {
 		return "ignored", nil
 	}
 	if !s.MayarConfigured() {
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
-	if !shouldPoll(ord, nowUnix) {
+	if ord.Status == store.BillingStatusPending && !shouldPoll(ord, nowUnix) {
 		return "throttled", nil
 	}
 	_ = store.TouchBillingTransactionPoll(s.db, ord.ID, nowUnix)

@@ -19,6 +19,7 @@ type apiBillingPlan struct {
 	Slug              string `json:"slug"`
 	Name              string `json:"name"`
 	BadgeColor        string `json:"badge_color"`
+	SortOrder         int    `json:"sort_order"`
 	Description       string `json:"description"`
 	PriceMonthlyIDR   int64  `json:"price_monthly_idr"`
 	PriceYearlyIDR    int64  `json:"price_yearly_idr"`
@@ -43,6 +44,7 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 			Slug:              t.Slug,
 			Name:              t.Name,
 			BadgeColor:        t.BadgeColor,
+			SortOrder:         t.SortOrder,
 			Description:       t.Description,
 			PriceMonthlyIDR:   t.PriceMonthlyIDR,
 			PriceYearlyIDR:    t.PriceYearlyIDR,
@@ -140,6 +142,15 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 				Error:  "billing disabled",
 				Detail: "Pembayaran belum diaktifkan pada server ini.",
 			})
+		case errors.Is(err, store.ErrUserHasActiveOrder):
+			payload := map[string]any{
+				"error":  "active order exists",
+				"detail": "Anda masih memiliki transaksi aktif. Selesaikan atau batalkan transaksi sebelumnya terlebih dahulu sebelum membuat pesanan baru.",
+			}
+			if order != nil {
+				payload["active_order"] = order
+			}
+			writeJSON(w, http.StatusConflict, payload)
 		case errors.Is(err, store.ErrCheckoutInProgress):
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "checkout in progress",
@@ -280,16 +291,48 @@ func (s *server) handleAPIBillingSubscriptionGet(w http.ResponseWriter, r *http.
 	subActive := sub != nil && ((sub.Status == store.SubStatusActive && nowUnix < sub.CurrentPeriodEnd) || inGrace)
 	accessActive := u.IsOwner() || u.TierSource == "manual" || subActive
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled": s.billing != nil && s.billing.Enabled(),
-		"is_owner":        u.IsOwner(),
-		"tier":            string(u.Tier),
-		"tier_name":       tierDef.Name,
-		"tier_color":      tierDef.BadgeColor,
-		"tier_source":     u.TierSource,
-		"access_active":   accessActive,
-		"in_grace":        inGrace,
-		"subscription":    sub,
+		"billing_enabled":        s.billing != nil && s.billing.Enabled(),
+		"is_owner":               u.IsOwner(),
+		"tier":                   string(u.Tier),
+		"tier_name":              tierDef.Name,
+		"tier_color":             tierDef.BadgeColor,
+		"tier_sort_order":        tierDef.SortOrder,
+		"tier_price_monthly_idr": tierDef.PriceMonthlyIDR,
+		"tier_source":            u.TierSource,
+		"access_active":          accessActive,
+		"in_grace":               inGrace,
+		"subscription":           sub,
 	})
+}
+
+func (s *server) handleAPIBillingOrderCancel(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if s.billing == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "billing unavailable"})
+		return
+	}
+	orderID := strings.TrimSpace(r.PathValue("id"))
+	if orderID == "" {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+		return
+	}
+	order, err := s.billing.CancelOrder(u.ID, orderID)
+	if err != nil {
+		if errors.Is(err, store.ErrBillingOrderNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+			return
+		}
+		if errors.Is(err, store.ErrCannotCancelOrder) {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "cannot cancel",
+				Detail: "Hanya transaksi QRIS Mandiri yang belum dibayar atau dikonfirmasi yang dapat dibatalkan.",
+			})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to cancel order"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"order": order})
 }
 
 func (s *server) handleAPIMayarWebhook(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +469,7 @@ func (s *server) adminBillingConfigPayload() map[string]any {
 		"qris_error":           qrisErr,
 		"qris_unique_code":     rt.QRISUniqueCode,
 		"qris_ttl_minutes":     rt.QRISTTLMinutes,
+		"qris_inject_meta":     rt.QRISInjectMeta,
 		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
 	}
 }
@@ -441,6 +485,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 		QRISStaticPayload *string `json:"qris_static_payload"`
 		QRISUniqueCode    *bool   `json:"qris_unique_code"`
 		QRISTTLMinutes    *int    `json:"qris_ttl_minutes"`
+		QRISInjectMeta    *bool   `json:"qris_inject_meta"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -463,6 +508,9 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 	}
 	if body.QRISUniqueCode != nil {
 		cur.QRISUniqueCode = *body.QRISUniqueCode
+	}
+	if body.QRISInjectMeta != nil {
+		cur.QRISInjectMeta = *body.QRISInjectMeta
 	}
 	if body.QRISTTLMinutes != nil {
 		if *body.QRISTTLMinutes < store.MinQRISTTLMinutes || *body.QRISTTLMinutes > store.MaxQRISTTLMinutes {

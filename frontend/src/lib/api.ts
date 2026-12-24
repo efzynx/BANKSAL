@@ -583,6 +583,7 @@ export class ApiError extends Error {
   detail?: string;
   retryAfter?: number;
   jobId?: string;
+  activeOrder?: ApiBillingOrder;
 
   constructor(opts: {
     status: number;
@@ -591,6 +592,7 @@ export class ApiError extends Error {
     detail?: string;
     retryAfter?: number;
     jobId?: string;
+    activeOrder?: ApiBillingOrder;
   }) {
     super(opts.detail || opts.code || `HTTP ${opts.status}`);
     this.name = 'ApiError';
@@ -600,6 +602,7 @@ export class ApiError extends Error {
     this.detail = opts.detail;
     this.retryAfter = opts.retryAfter;
     this.jobId = opts.jobId;
+    this.activeOrder = opts.activeOrder;
   }
 }
 
@@ -678,6 +681,14 @@ export async function request<T>(
     if (resp.status === 401 && !opts?.skipUnauthorizedHook && unauthorizedHandler) {
       unauthorizedHandler();
     }
+    const rawActive = data.active_order;
+    const activeOrder =
+      rawActive &&
+      typeof rawActive === 'object' &&
+      typeof (rawActive as Record<string, unknown>).id === 'string' &&
+      typeof (rawActive as Record<string, unknown>).status === 'string'
+        ? (rawActive as unknown as ApiBillingOrder)
+        : undefined;
     throw new ApiError({
       status: resp.status,
       code: typeof data.error === 'string' ? data.error : `http_${resp.status}`,
@@ -685,6 +696,7 @@ export async function request<T>(
       detail: typeof data.detail === 'string' ? data.detail : undefined,
       retryAfter: Number.isFinite(retryNum) && retryNum > 0 ? retryNum : undefined,
       jobId: typeof data.job_id === 'string' ? data.job_id : undefined,
+      activeOrder,
     });
   }
 
@@ -1390,6 +1402,13 @@ export const api = {
       { payer_note: payerNote ?? '' },
     ),
 
+  cancelBillingOrder: (id: string) =>
+    request<{ order: ApiBillingOrder }>(
+      'POST',
+      `/api/v1/billing/orders/${encodeURIComponent(id)}/cancel`,
+      {},
+    ),
+
   getBillingSubscription: () =>
     request<ApiBillingSubscriptionResponse>('GET', '/api/v1/billing/subscription'),
 
@@ -1456,6 +1475,7 @@ export interface ApiAdminBillingConfigResponse {
   qris_error?: string;
   qris_unique_code: boolean;
   qris_ttl_minutes: number;
+  qris_inject_meta: boolean;
   pending_review_count: number;
 }
 
@@ -1465,12 +1485,14 @@ export interface ApiAdminBillingConfigInput {
   qris_static_payload?: string;
   qris_unique_code?: boolean;
   qris_ttl_minutes?: number;
+  qris_inject_meta?: boolean;
 }
 
 export interface ApiBillingPlan {
   slug: string;
   name: string;
   badge_color: TierBadgeColor;
+  sort_order?: number;
   description: string;
   price_monthly_idr: number;
   price_yearly_idr: number;
@@ -1579,6 +1601,8 @@ export interface ApiBillingSubscriptionResponse {
   tier: string;
   tier_name: string;
   tier_color: TierBadgeColor;
+  tier_sort_order?: number;
+  tier_price_monthly_idr?: number;
   tier_source: 'manual' | 'subscription';
   access_active: boolean;
   in_grace: boolean;

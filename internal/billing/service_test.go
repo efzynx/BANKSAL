@@ -473,6 +473,9 @@ func TestTierSwitchManualProtectionMissingTxIDAndWebhookRecovery(t *testing.T) {
 	if err != nil || attached.MayarTransactionID != "tx-recovered-1" || attached.Status != "pending" {
 		t.Fatalf("AttachMayarTxToOrder failed: %v %+v", err, attached)
 	}
+	if err := store.MarkBillingTransactionStatus(db, "ord_orphan1", store.BillingStatusCancelled, "test cleanup", now+6); err != nil {
+		t.Fatalf("cancel recovered orphan before next checkout: %v", err)
+	}
 
 	// 4. Missing transactionId & malformed 2xx envelope ditolak eksplisit.
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

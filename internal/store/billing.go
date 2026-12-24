@@ -72,6 +72,8 @@ const (
 var (
 	ErrNoUniqueCodeAvailable = errors.New("store: seluruh kode unik QRIS sedang terpakai, coba lagi sebentar")
 	ErrTooManyActiveOrders   = errors.New("store: batas maksimum order QRIS aktif tercapai")
+	ErrUserHasActiveOrder    = errors.New("store: masih ada transaksi aktif yang belum selesai")
+	ErrCannotCancelOrder     = errors.New("store: transaksi tidak dapat dibatalkan")
 	ErrAmountInUse           = errors.New("store: nominal sedang dipakai transaksi QRIS aktif lain")
 	ErrOrderExpired          = errors.New("store: order QRIS sudah melewati batas waktu")
 )
@@ -235,6 +237,8 @@ func CreateBillingTransaction(db *sql.DB, tx *BillingTransaction) error {
 }
 
 // UpdateBillingTransactionProvider memperbarui metadata Mayar setelah create berhasil.
+// Hanya memperbarui baris yang masih berstatus 'creating' agar respons lambat tidak
+// menghidupkan kembali reservasi yang sudah dilepas.
 func UpdateBillingTransactionProvider(
 	db *sql.DB,
 	id string,
@@ -256,7 +260,7 @@ func UpdateBillingTransactionProvider(
 		    invoice_expires_at = ?,
 		    last_error = '',
 		    updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND status = 'creating'`,
 		status, invoiceID, mayarTxID, link, instrumentJSON,
 		instrumentExpMs, invoiceExpMs, nowUnix, id,
 	)
@@ -512,33 +516,66 @@ func ReserveBillingOrder(db *sql.DB, order *BillingTransaction, nowUnix, nowMs i
 		nowUnix, order.UserID, order.Provider, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.BaseAmountIDR,
 		nowMs, nowMs,
 	)
+	// Bersihkan reservasi QRIS Mandiri kedaluwarsa & creating stale milik user ini.
+	// Order Mayar pending tidak dilepas paksa sebelum reconciler memeriksa status providernya.
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'reservasi kedaluwarsa', updated_at = ?
+		WHERE user_id = ?
+		  AND provider = 'qris_manual'
+		  AND status = 'pending'
+		  AND invoice_expires_at > 0
+		  AND invoice_expires_at + ? <= ?`,
+		nowUnix, order.UserID, QRISConfirmGraceMs, nowMs,
+	)
+	awaitCutoff := nowUnix - QRISAwaitingTimeoutSeconds
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'batas waktu verifikasi admin (72 jam) terlewati', updated_at = ?
+		WHERE user_id = ?
+		  AND provider = 'qris_manual'
+		  AND status = 'awaiting_verification'
+		  AND updated_at <= ?`,
+		nowUnix, order.UserID, awaitCutoff,
+	)
 	staleCutoff := nowUnix - CreatingReservationTTLSeconds
 	_, _ = tx.Exec(`
 		UPDATE billing_transactions
 		SET status = 'failed', last_error = 'reservasi creating kedaluwarsa', updated_at = ?
-		WHERE user_id = ? AND provider = ? AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND base_amount_idr = ?
+		WHERE user_id = ?
 		  AND status = 'creating' AND updated_at <= ?`,
-		nowUnix, order.UserID, order.Provider, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.BaseAmountIDR,
-		staleCutoff,
+		nowUnix, order.UserID, staleCutoff,
 	)
 
 	cur, serr := scanBillingTx(tx.QueryRow(`
 		SELECT `+billingTxColumns+`
 		FROM billing_transactions
-		WHERE user_id = ? AND provider = ? AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND base_amount_idr = ?
+		WHERE user_id = ?
 		  AND status IN ('creating', 'pending', 'awaiting_verification')
 		ORDER BY created_at DESC
 		LIMIT 1`,
-		order.UserID, order.Provider, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.BaseAmountIDR,
+		order.UserID,
 	))
 	if serr == nil {
-		if cur.Status == BillingStatusPending && cur.MayarTransactionID != "" {
-			if cerr := tx.Commit(); cerr != nil {
-				return nil, cerr
+		sameOrder := cur.Provider == order.Provider &&
+			cur.Kind == order.Kind &&
+			cur.TierSlug == order.TierSlug &&
+			cur.BillingPeriod == order.BillingPeriod &&
+			cur.ChannelCode == order.ChannelCode &&
+			cur.BaseAmountIDR == order.BaseAmountIDR
+		if sameOrder {
+			if cur.Status == BillingStatusPending && cur.MayarTransactionID != "" {
+				if cerr := tx.Commit(); cerr != nil {
+					return nil, cerr
+				}
+				return cur, nil
 			}
-			return cur, nil
+			return nil, ErrCheckoutInProgress
 		}
-		return nil, ErrCheckoutInProgress
+		if cerr := tx.Commit(); cerr != nil {
+			return nil, cerr
+		}
+		return cur, ErrUserHasActiveOrder
 	}
 	if !errors.Is(serr, sql.ErrNoRows) {
 		return nil, serr
@@ -621,34 +658,43 @@ func ReserveQRISManualOrder(
 		nowUnix, awaitCutoff,
 	)
 
+	// Hanya bersihkan creating stale milik user ini; jangan melepas order pending Mayar
+	// tanpa verifikasi status provider terlebih dahulu.
+	staleCutoff := nowUnix - CreatingReservationTTLSeconds
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'failed', last_error = 'reservasi creating kedaluwarsa', updated_at = ?
+		WHERE user_id = ? AND status = 'creating' AND updated_at <= ?`,
+		nowUnix, order.UserID, staleCutoff,
+	)
+
+	// Satu user hanya boleh memiliki 1 transaksi aktif (anti double order).
 	cur, serr := scanBillingTx(tx.QueryRow(`
 		SELECT `+billingTxColumns+`
 		FROM billing_transactions
-		WHERE user_id = ? AND provider = 'qris_manual' AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND base_amount_idr = ?
-		  AND status IN ('pending', 'awaiting_verification')
+		WHERE user_id = ?
+		  AND status IN ('creating', 'pending', 'awaiting_verification')
 		ORDER BY created_at DESC
 		LIMIT 1`,
-		order.UserID, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.BaseAmountIDR,
+		order.UserID,
 	))
 	if serr == nil {
+		sameOrder := cur.Provider == BillingProviderQRISManual &&
+			cur.Kind == order.Kind &&
+			cur.TierSlug == order.TierSlug &&
+			cur.BillingPeriod == order.BillingPeriod &&
+			cur.ChannelCode == order.ChannelCode &&
+			cur.BaseAmountIDR == order.BaseAmountIDR
 		if cerr := tx.Commit(); cerr != nil {
 			return nil, cerr
 		}
-		return cur, nil
+		if sameOrder && cur.Status != BillingStatusCreating {
+			return cur, nil
+		}
+		return cur, ErrUserHasActiveOrder
 	}
 	if !errors.Is(serr, sql.ErrNoRows) {
 		return nil, serr
-	}
-
-	var userActive int
-	if cerr := tx.QueryRow(`
-		SELECT COUNT(*) FROM billing_transactions
-		WHERE user_id = ? AND provider = 'qris_manual'
-		  AND status IN ('creating', 'pending', 'awaiting_verification')`, order.UserID).Scan(&userActive); cerr != nil {
-		return nil, cerr
-	}
-	if userActive >= MaxActiveQRISOrdersPerUser {
-		return nil, ErrTooManyActiveOrders
 	}
 
 	used := make(map[int64]bool)
@@ -788,6 +834,56 @@ func MarkManualOrderAwaitingVerification(db *sql.DB, orderID string, userID int6
 	}
 	order.Status = BillingStatusAwaitingVerification
 	order.PayerNote = note
+	order.UpdatedAt = nowUnix
+	return order, nil
+}
+
+// CancelPendingBillingOrder membatalkan order QRIS Mandiri milik userID yang masih berstatus pending.
+// Order Mayar otomatis, paid, atau awaiting_verification tidak dapat dibatalkan manual oleh pengguna.
+func CancelPendingBillingOrder(db *sql.DB, orderID string, userID int64, nowUnix int64) (*BillingTransaction, error) {
+	if db == nil {
+		return nil, errors.New("store: CancelPendingBillingOrder: db nil")
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	order, err := scanBillingTx(tx.QueryRow(`SELECT `+billingTxColumns+` FROM billing_transactions WHERE id = ?`, orderID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrBillingOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if order.UserID != userID {
+		return nil, ErrBillingOrderNotFound
+	}
+	if order.Provider != BillingProviderQRISManual || order.Status != BillingStatusPending {
+		return nil, ErrCannotCancelOrder
+	}
+	const reason = "dibatalkan oleh pengguna"
+	if _, err := tx.Exec(`
+		UPDATE billing_transactions
+		SET status = ?, last_error = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'`,
+		BillingStatusCancelled, reason, nowUnix, orderID,
+	); err != nil {
+		return nil, err
+	}
+	_, _ = tx.Exec(
+		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, 'billing_cancelled', NULL, ?, NULL, ?)`,
+		nowUnix, userID, truncateStr(fmt.Sprintf("%s %s", order.Provider, order.ID), 200),
+	)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	order.Status = BillingStatusCancelled
+	order.LastError = reason
 	order.UpdatedAt = nowUnix
 	return order, nil
 }
@@ -1190,7 +1286,7 @@ func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount 
 			if !allowExpired && order.InvoiceExpiresAt > 0 && order.InvoiceExpiresAt <= nowMs {
 				return nil, ErrOrderExpired
 			}
-		case BillingStatusExpired:
+		case BillingStatusExpired, BillingStatusCancelled:
 			if !allowExpired {
 				return nil, ErrOrderExpired
 			}

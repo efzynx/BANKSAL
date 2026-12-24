@@ -225,9 +225,10 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save no-unique config: %v", err)
 	}
-	if _, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+	ordD, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
 		Kind: store.BillingKindDonation, AmountIDR: 25_000, ChannelCode: store.BillingProviderQRISManual,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("alice donation no-unique: %v", err)
 	}
 	if _, err := svc.CreateCheckout(context.Background(), bob, CheckoutRequest{
@@ -236,7 +237,20 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 		t.Fatalf("bob same amount no-unique seharusnya ErrAmountInUse, got %v", err)
 	}
 
-	// Timeout 72 jam melepaskan reservasi awaiting_verification.
+	// Satu user hanya boleh memiliki 1 transaksi aktif: Alice tidak bisa buat order baru sebelum batalkan ordD.
+	if activeOrd, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindDonation, AmountIDR: 35_000, ChannelCode: store.BillingProviderQRISManual,
+	}); !errors.Is(err, store.ErrUserHasActiveOrder) || activeOrd == nil || activeOrd.ID != ordD.ID {
+		t.Fatalf("alice seharusnya kena ErrUserHasActiveOrder (%s), got %+v %v", ordD.ID, activeOrd, err)
+	}
+	if _, err := svc.CancelOrder(bob.ID, ordD.ID); !errors.Is(err, store.ErrBillingOrderNotFound) {
+		t.Fatalf("bob tidak boleh membatalkan order alice, got %v", err)
+	}
+	if cancelled, err := svc.CancelOrder(alice.ID, ordD.ID); err != nil || cancelled.Status != store.BillingStatusCancelled {
+		t.Fatalf("cancel pending alice gagal: %+v %v", cancelled, err)
+	}
+
+	// Timeout 72 jam melepaskan reservasi awaiting_verification; user juga tak boleh membatalkan order awaiting_verification.
 	ordWait, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
 		Kind: store.BillingKindDonation, AmountIDR: 35_000, ChannelCode: store.BillingProviderQRISManual,
 	})
@@ -246,11 +260,73 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 	if _, err := svc.ConfirmManualPayment(alice.ID, ordWait.ID, "cek"); err != nil {
 		t.Fatalf("confirm ordWait: %v", err)
 	}
+	if _, err := svc.CancelOrder(alice.ID, ordWait.ID); !errors.Is(err, store.ErrCannotCancelOrder) {
+		t.Fatalf("order awaiting_verification tidak boleh dibatalkan user, got %v", err)
+	}
 	now = now.Add(73 * time.Hour)
 	svc.RunReconciler(context.Background())
 	afterWait, _ := store.BillingTransactionByID(db, ordWait.ID)
 	if afterWait.Status != store.BillingStatusExpired {
 		t.Fatalf("awaiting_verification > 72 jam seharusnya expired, got %s", afterWait.Status)
+	}
+
+	// Upgrade-only rule: Alice (aktif pada tier premium sort 30) tidak bisa downgrade ke pro (sort 20).
+	_, err = store.UpdateTier(db, "premium", store.TierInput{
+		Name: "Premium", BadgeColor: "gold", SortOrder: 30, CanStream: true, CanDownload: true,
+		VaultQuotaGB: 20, KeyDays: 30, PriceMonthlyIDR: 60_000, PriceYearlyIDR: 600_000, IsPurchasable: true,
+	})
+	if err != nil {
+		t.Fatalf("update premium tier: %v", err)
+	}
+	ordUp, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindSubscription, TierSlug: "premium", BillingPeriod: store.BillingPeriodMonthly,
+		ChannelCode: store.BillingProviderQRISManual,
+	})
+	if err != nil {
+		t.Fatalf("alice upgrade to premium gagal: %v", err)
+	}
+	if _, err := svc.ApproveManualOrder(ordUp.ID, owner.ID, false); err != nil {
+		t.Fatalf("approve premium gagal: %v", err)
+	}
+	if _, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindSubscription, TierSlug: "pro", BillingPeriod: store.BillingPeriodMonthly,
+		ChannelCode: store.BillingProviderQRISManual,
+	}); !errors.Is(err, ErrInvalidCheckout) {
+		t.Fatalf("downgrade dari premium ke pro seharusnya ditolak ErrInvalidCheckout, got %v", err)
+	}
+
+	// Bug #1: UpdateBillingTransactionProvider tidak boleh menghidupkan kembali reservasi 'failed'.
+	staleOrd := &store.BillingTransaction{
+		ID: "ord_stale_revive", UserID: bob.ID, Provider: store.BillingProviderMayar,
+		Kind: store.BillingKindDonation, BillingPeriod: store.BillingPeriodOnce,
+		BaseAmountIDR: 15_000, AmountIDR: 15_000, ChannelCode: "va/bni",
+		Status: store.BillingStatusFailed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+	}
+	if err := store.CreateBillingTransaction(db, staleOrd); err != nil {
+		t.Fatalf("create staleOrd: %v", err)
+	}
+	if err := store.UpdateBillingTransactionProvider(db, staleOrd.ID, store.BillingStatusPending, "inv-s", "tx-s", "https://example.com", "", 0, 0, now.Unix()); !errors.Is(err, store.ErrBillingOrderNotFound) {
+		t.Fatalf("UpdateBillingTransactionProvider pada row failed harus ditolak, got %v", err)
+	}
+
+	// Bug #3: CancelOrder menolak order Mayar; order qris_manual cancelled tetap bisa disetujui terlambat via allowExpired=true.
+	mayarPending := &store.BillingTransaction{
+		ID: "ord_mayar_nocancel", UserID: bob.ID, Provider: store.BillingProviderMayar,
+		Kind: store.BillingKindDonation, BillingPeriod: store.BillingPeriodOnce,
+		BaseAmountIDR: 30_000, AmountIDR: 30_000, ChannelCode: "va/bni",
+		Status: store.BillingStatusPending, MayarTransactionID: "tx-m1",
+		CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+	}
+	// Reset tx-m1 unik dulu pada ordM atau gunakan id terpisah untuk cek reject cancel.
+	mayarPending.MayarTransactionID = "tx-m-nocancel"
+	if err := store.CreateBillingTransaction(db, mayarPending); err != nil {
+		t.Fatalf("create mayarPending: %v", err)
+	}
+	if _, err := svc.CancelOrder(bob.ID, mayarPending.ID); !errors.Is(err, store.ErrCannotCancelOrder) {
+		t.Fatalf("order Mayar tidak boleh dibatalkan manual, got %v", err)
+	}
+	if appLate, err := svc.ApproveManualOrder(ordC.ID, owner.ID, true); err != nil || appLate.Status != store.BillingStatusPaid {
+		t.Fatalf("approve terlambat order QRIS cancelled gagal: %+v %v", appLate, err)
 	}
 
 	// RuntimeConfig fail-closed bila DB ditutup.

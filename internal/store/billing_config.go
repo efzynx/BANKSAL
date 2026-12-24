@@ -14,6 +14,7 @@ const (
 	SettingBillingQRISStaticPayload = "billing_qris_static_payload"
 	SettingBillingQRISUniqueCode    = "billing_qris_unique_code"
 	SettingBillingQRISTTLMinutes    = "billing_qris_ttl_minutes"
+	SettingBillingQRISInjectMeta    = "billing_qris_inject_meta"
 
 	DefaultQRISTTLMinutes = 15
 	MinQRISTTLMinutes     = 5
@@ -28,6 +29,7 @@ type BillingRuntimeConfig struct {
 	QRISStaticPayload string
 	QRISUniqueCode    bool
 	QRISTTLMinutes    int
+	QRISInjectMeta    bool
 }
 
 // DefaultBillingRuntimeConfig mengembalikan default aman: Mayar aktif bila env tersedia,
@@ -39,6 +41,7 @@ func DefaultBillingRuntimeConfig() BillingRuntimeConfig {
 		QRISStaticPayload: "",
 		QRISUniqueCode:    true,
 		QRISTTLMinutes:    DefaultQRISTTLMinutes,
+		QRISInjectMeta:    false,
 	}
 }
 
@@ -50,12 +53,13 @@ func LoadBillingConfig(db *sql.DB) (BillingRuntimeConfig, error) {
 	}
 	rows, err := db.Query(`
 		SELECT k, v FROM settings
-		WHERE k IN (?, ?, ?, ?, ?)`,
+		WHERE k IN (?, ?, ?, ?, ?, ?)`,
 		SettingBillingMayarEnabled,
 		SettingBillingQRISManualEnabled,
 		SettingBillingQRISStaticPayload,
 		SettingBillingQRISUniqueCode,
 		SettingBillingQRISTTLMinutes,
+		SettingBillingQRISInjectMeta,
 	)
 	if err != nil {
 		return cfg, err
@@ -80,6 +84,8 @@ func LoadBillingConfig(db *sql.DB) (BillingRuntimeConfig, error) {
 			if n, aerr := strconv.Atoi(v); aerr == nil {
 				cfg.QRISTTLMinutes = clampQRISTTL(n)
 			}
+		case SettingBillingQRISInjectMeta:
+			cfg.QRISInjectMeta = v == "1" || strings.EqualFold(v, "true")
 		}
 	}
 	return cfg, rows.Err()
@@ -102,6 +108,7 @@ func SaveBillingConfig(db *sql.DB, cfg BillingRuntimeConfig) error {
 		{SettingBillingQRISStaticPayload, strings.TrimSpace(cfg.QRISStaticPayload)},
 		{SettingBillingQRISUniqueCode, strconv.Itoa(boolInt(cfg.QRISUniqueCode))},
 		{SettingBillingQRISTTLMinutes, strconv.Itoa(ttl)},
+		{SettingBillingQRISInjectMeta, strconv.Itoa(boolInt(cfg.QRISInjectMeta))},
 	}
 	for _, p := range pairs {
 		if _, err := tx.Exec(`
