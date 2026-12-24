@@ -285,7 +285,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
 	}
 	if cfg.AddonPublicBaseURL != "" {
-		problems = append(problems, checkURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
+		problems = append(problems, checkAddonBaseURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
 	}
 	if cfg.EncryptionKey != "" {
 		if _, err := secretbox.ParseKey(cfg.EncryptionKey); err != nil {
@@ -646,6 +646,32 @@ func checkURL(name, v string) []string {
 		return []string{fmt.Sprintf("%s: %q tidak punya host", name, v)}
 	}
 	return nil
+}
+
+// checkAddonBaseURL memastikan v adalah base URL http(s) yang aman untuk
+// konkatenasi route addon: tanpa userinfo, query string, atau fragment.
+func checkAddonBaseURL(name, v string) []string {
+	if errs := checkURL(name, v); len(errs) > 0 {
+		return errs
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %q bukan URL valid (%v)", name, v, err)}
+	}
+	var errs []string
+	if u.Hostname() == "" {
+		errs = append(errs, fmt.Sprintf("%s: %q tidak punya hostname valid", name, v))
+	}
+	if u.User != nil {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat kredensial userinfo", name))
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat query string", name))
+	}
+	if u.Fragment != "" || strings.Contains(v, "#") {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat fragment (#)", name))
+	}
+	return errs
 }
 
 func validChoice(v string, allowed ...string) bool {

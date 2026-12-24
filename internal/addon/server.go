@@ -335,20 +335,23 @@ func (s *Server) settings() store.Settings {
 //  4. Skema + r.Host (mode dev lokal).
 func (s *Server) publicBase(r *http.Request) string {
 	proto := "http"
-	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-		cand := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
-		if cand == "https" || cand == "http" {
-			proto = cand
-		}
-	} else if r.TLS != nil {
+	if r.TLS != nil {
 		proto = "https"
+	}
+	if httpx.IsTrustedProxy(r, s.trusted) {
+		if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
+			cand := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+			if cand == "https" || cand == "http" {
+				proto = cand
+			}
+		}
 	}
 	if s.cfg != nil {
 		if v := strings.TrimSpace(s.cfg.AddonPublicBaseURL); v != "" {
 			return strings.TrimRight(v, "/")
 		}
-		if hostMatchesAddonHosts(r.Host, s.cfg.AddonHosts) {
-			return proto + "://" + r.Host
+		if authority, ok := matchAddonHost(r.Host, s.cfg.AddonHosts, proto); ok {
+			return proto + "://" + authority
 		}
 		if v := strings.TrimSpace(s.cfg.PublicBaseURL); v != "" {
 			return strings.TrimRight(v, "/")
@@ -357,18 +360,61 @@ func (s *Server) publicBase(r *http.Request) string {
 	return proto + "://" + r.Host
 }
 
-func hostMatchesAddonHosts(rawHost string, allowed []string) bool {
-	if rawHost == "" || len(allowed) == 0 {
-		return false
+func defaultPortForProto(proto string) string {
+	if proto == "https" {
+		return "443"
 	}
-	host := rawHost
-	if h, _, err := net.SplitHostPort(rawHost); err == nil {
-		host = h
+	return "80"
+}
+
+func parseAuthority(raw string) (host, port string, ok bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.ContainsAny(v, " \t\r\n/@?#") {
+		return "", "", false
 	}
-	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if host == "" {
-		return false
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", false
+		}
+		h = strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]"))
+		if h == "" {
+			return "", "", false
+		}
+		return h, strconv.Itoa(n), true
 	}
+	if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+		h := strings.ToLower(strings.TrimSpace(v[1 : len(v)-1]))
+		if net.ParseIP(h) == nil {
+			return "", "", false
+		}
+		return h, "", true
+	}
+	if strings.Contains(v, ":") {
+		if net.ParseIP(v) == nil {
+			return "", "", false
+		}
+		return strings.ToLower(v), "", true
+	}
+	return strings.ToLower(v), "", true
+}
+
+func formatAuthority(host, port string) string {
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func matchAddonHost(rawHost string, allowed []string, proto string) (string, bool) {
+	reqHost, reqPort, ok := parseAuthority(rawHost)
+	if !ok || len(allowed) == 0 {
+		return "", false
+	}
+	defPort := defaultPortForProto(proto)
 	for _, entry := range allowed {
 		cand := strings.ToLower(strings.TrimSpace(entry))
 		if cand == "" {
@@ -379,15 +425,21 @@ func hostMatchesAddonHosts(rawHost string, allowed []string) bool {
 		if idx := strings.IndexByte(cand, '/'); idx >= 0 {
 			cand = cand[:idx]
 		}
-		if h, _, err := net.SplitHostPort(cand); err == nil {
-			cand = h
+		allowedHost, allowedPort, ok := parseAuthority(cand)
+		if !ok || reqHost != allowedHost {
+			continue
 		}
-		cand = strings.Trim(cand, "[]")
-		if cand != "" && host == cand {
-			return true
+		if allowedPort == "" {
+			if reqPort == "" || reqPort == defPort {
+				return formatAuthority(allowedHost, ""), true
+			}
+			continue
+		}
+		if reqPort == allowedPort {
+			return formatAuthority(allowedHost, allowedPort), true
 		}
 	}
-	return false
+	return "", false
 }
 
 // signMedia menghitung exp + sig untuk satu path media (§8.4).

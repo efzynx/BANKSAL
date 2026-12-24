@@ -3,6 +3,7 @@ package addon
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"image"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/httpx"
 	"github.com/efzynx/banksal/internal/library"
 	"github.com/efzynx/banksal/internal/store"
 )
@@ -414,33 +416,94 @@ func TestSearchLocalArtworkAndCoverEndpoint(t *testing.T) {
 }
 
 func TestPublicBasePrefersAddonHostAndOverride(t *testing.T) {
-	// 1) Host cocok ADDON_HOSTS → memakai host addon, bukan PublicBaseURL konsol.
+	trusted, err := httpx.ParseTrustedProxies([]string{"127.0.0.1/32"})
+	if err != nil {
+		t.Fatalf("ParseTrustedProxies: %v", err)
+	}
+
+	// 1) Host cocok ADDON_HOSTS dari proxy tepercaya → memakai host addon + X-Forwarded-Proto.
 	env := newTestEnv(t, func(cfg *config.Config) {
 		cfg.PublicBaseURL = "https://api.banksal.example"
-		cfg.AddonHosts = []string{"addon1.banksal.example"}
+		cfg.AddonHosts = []string{"addon1.banksal.example", "addon2.banksal.example:8443"}
+		cfg.TrustedNets = trusted
 	})
 	reqAddon := httptest.NewRequest(http.MethodGet, "http://addon1.banksal.example/test", nil)
 	reqAddon.Host = "addon1.banksal.example"
+	reqAddon.RemoteAddr = "127.0.0.1:54321"
 	reqAddon.Header.Set("X-Forwarded-Proto", "https")
 	if got := env.srv.publicBase(reqAddon); got != "https://addon1.banksal.example" {
 		t.Fatalf("publicBase addon host = %q, mau https://addon1.banksal.example", got)
 	}
 
+	// Direct HTTPS dengan X-Forwarded-Proto: http palsu dari client tidak tepercaya harus tetap https.
+	reqForgedHTTP := httptest.NewRequest(http.MethodGet, "https://addon1.banksal.example/test", nil)
+	reqForgedHTTP.Host = "addon1.banksal.example"
+	reqForgedHTTP.RemoteAddr = "203.0.113.10:54321"
+	reqForgedHTTP.TLS = &tls.ConnectionState{}
+	reqForgedHTTP.Header.Set("X-Forwarded-Proto", "http")
+	if got := env.srv.publicBase(reqForgedHTTP); got != "https://addon1.banksal.example" {
+		t.Fatalf("publicBase forged http downgrade = %q, mau https://addon1.banksal.example", got)
+	}
+
+	// Direct plain HTTP dengan X-Forwarded-Proto: https palsu dari client tidak tepercaya harus tetap http.
+	reqForgedHTTPS := httptest.NewRequest(http.MethodGet, "http://addon1.banksal.example/test", nil)
+	reqForgedHTTPS.Host = "addon1.banksal.example"
+	reqForgedHTTPS.RemoteAddr = "203.0.113.10:54321"
+	reqForgedHTTPS.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqForgedHTTPS); got != "http://addon1.banksal.example" {
+		t.Fatalf("publicBase forged https = %q, mau http://addon1.banksal.example", got)
+	}
+
+	// Port default 443 di HTTPS dinormalisasi ke otoritas kanonik tanpa port.
+	reqDefaultPort := httptest.NewRequest(http.MethodGet, "https://addon1.banksal.example:443/test", nil)
+	reqDefaultPort.Host = "addon1.banksal.example:443"
+	reqDefaultPort.RemoteAddr = "127.0.0.1:54321"
+	reqDefaultPort.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqDefaultPort); got != "https://addon1.banksal.example" {
+		t.Fatalf("publicBase default port = %q, mau https://addon1.banksal.example", got)
+	}
+
+	// Port tidak terdaftar di ADDON_HOSTS ditolak dan fallback ke PublicBaseURL.
+	reqBadPort := httptest.NewRequest(http.MethodGet, "http://addon1.banksal.example:1234/test", nil)
+	reqBadPort.Host = "addon1.banksal.example:1234"
+	reqBadPort.RemoteAddr = "127.0.0.1:54321"
+	reqBadPort.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqBadPort); got != "https://api.banksal.example" {
+		t.Fatalf("publicBase unvalidated port = %q, mau https://api.banksal.example", got)
+	}
+
+	// Port eksplisit yang terdaftar di ADDON_HOSTS diterima; port lain atau tanpa port ditolak.
+	reqExplicitPort := httptest.NewRequest(http.MethodGet, "http://addon2.banksal.example:8443/test", nil)
+	reqExplicitPort.Host = "addon2.banksal.example:8443"
+	reqExplicitPort.RemoteAddr = "127.0.0.1:54321"
+	reqExplicitPort.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqExplicitPort); got != "https://addon2.banksal.example:8443" {
+		t.Fatalf("publicBase explicit port = %q, mau https://addon2.banksal.example:8443", got)
+	}
+	reqMissingExplicitPort := httptest.NewRequest(http.MethodGet, "http://addon2.banksal.example/test", nil)
+	reqMissingExplicitPort.Host = "addon2.banksal.example"
+	reqMissingExplicitPort.RemoteAddr = "127.0.0.1:54321"
+	reqMissingExplicitPort.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqMissingExplicitPort); got != "https://api.banksal.example" {
+		t.Fatalf("publicBase missing explicit port = %q, mau https://api.banksal.example", got)
+	}
+
 	// Host tidak ada di ADDON_HOSTS (mencegah spoof Host header) → fallback ke PublicBaseURL.
 	reqSpoof := httptest.NewRequest(http.MethodGet, "http://evil.example/test", nil)
 	reqSpoof.Host = "evil.example"
+	reqSpoof.RemoteAddr = "127.0.0.1:54321"
 	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
 	if got := env.srv.publicBase(reqSpoof); got != "https://api.banksal.example" {
 		t.Fatalf("publicBase spoofed host = %q, mau https://api.banksal.example", got)
 	}
 
-	// 2) BANKSAL_ADDON_PUBLIC_BASE_URL eksplisit selalu menang.
+	// 2) BANKSAL_ADDON_PUBLIC_BASE_URL eksplisit selalu menang (termasuk path prefix).
 	env2 := newTestEnv(t, func(cfg *config.Config) {
 		cfg.PublicBaseURL = "https://api.banksal.example"
-		cfg.AddonPublicBaseURL = "https://cdn-addon.banksal.example/"
+		cfg.AddonPublicBaseURL = "https://cdn-addon.banksal.example/addon/"
 		cfg.AddonHosts = []string{"addon1.banksal.example"}
 	})
-	if got := env2.srv.publicBase(reqAddon); got != "https://cdn-addon.banksal.example" {
-		t.Fatalf("publicBase override = %q, mau https://cdn-addon.banksal.example", got)
+	if got := env2.srv.publicBase(reqAddon); got != "https://cdn-addon.banksal.example/addon" {
+		t.Fatalf("publicBase override = %q, mau https://cdn-addon.banksal.example/addon", got)
 	}
 }

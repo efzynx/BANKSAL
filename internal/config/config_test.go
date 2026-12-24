@@ -417,3 +417,43 @@ func TestEnvExampleBoots(t *testing.T) {
 		t.Fatal("R2 terdeteksi terkonfigurasi dari contoh kosong")
 	}
 }
+
+func TestAddonPublicBaseURLValidation(t *testing.T) {
+	lookup := func(addonURL string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			switch k {
+			case "BANKSAL_ADMIN_PASSWORD":
+				return "sandi-uji", true
+			case "BANKSAL_LIBRARY_DIR":
+				return "/music", true
+			case "BANKSAL_ADDON_PUBLIC_BASE_URL":
+				return addonURL, true
+			}
+			return "", false
+		}
+	}
+
+	for _, valid := range []string{
+		"https://addon1.banksal.example",
+		"https://addon1.banksal.example:8443",
+		"https://cdn.banksal.example/addon/",
+	} {
+		if _, err := load(lookup(valid)); err != nil {
+			t.Errorf("valid URL %q ditolak: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []string{
+		"https://addon1.banksal.example?tenant=x",
+		"https://addon1.banksal.example?",
+		"https://addon1.banksal.example#section",
+		"https://addon1.banksal.example#",
+		"https://user:pass@addon1.banksal.example",
+		"https://:443",
+		"ftp://addon1.banksal.example",
+	} {
+		if _, err := load(lookup(invalid)); err == nil {
+			t.Errorf("invalid URL %q seharusnya ditolak", invalid)
+		}
+	}
+}
