@@ -54,8 +54,13 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 			VaultUnlimited:    t.VaultUnlimited,
 		})
 	}
+	activeProviders := []string{}
+	if s.billing != nil {
+		activeProviders = s.billing.ActiveProviders()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"billing_enabled":  s.billing != nil && s.billing.Enabled(),
+		"active_providers": activeProviders,
 		"donation_min_idr": billing.MinDonationIDR,
 		"donation_max_idr": billing.MaxDonationIDR,
 		"plans":            plans,
@@ -65,8 +70,9 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request) {
 	if s.billing == nil || !s.billing.Enabled() {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"billing_enabled": false,
-			"channels":        []billing.PaymentChannel{},
+			"billing_enabled":  false,
+			"active_providers": []string{},
+			"channels":         []billing.PaymentChannel{},
 		})
 		return
 	}
@@ -89,8 +95,9 @@ func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled": true,
-		"channels":        channels,
+		"billing_enabled":  true,
+		"active_providers": s.billing.ActiveProviders(),
+		"channels":         channels,
 	})
 }
 
@@ -138,11 +145,22 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 				Error:  "checkout in progress",
 				Detail: "Transaksi yang sama sedang diproses. Mohon tunggu sebentar.",
 			})
+		case errors.Is(err, store.ErrNoUniqueCodeAvailable):
+			writeJSON(w, http.StatusServiceUnavailable, apiError{
+				Error:  "unique code exhausted",
+				Detail: "Slot kode unik QRIS sedang penuh. Mohon coba lagi beberapa menit lagi.",
+			})
+		case errors.Is(err, billing.ErrInvalidQRIS):
+			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidQRIS.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid qris",
+				Detail: "Konfigurasi QRIS belum valid: " + msg,
+			})
 		case errors.Is(err, billing.ErrInvalidProvider):
 			slogWarn(r, err)
 			writeJSON(w, http.StatusBadGateway, apiError{
 				Error:  "invalid provider response",
-				Detail: "Respons dari Mayar tidak lengkap. Periksa riwayat transaksi sebelum mencoba ulang.",
+				Detail: "Respons dari provider pembayaran tidak lengkap. Periksa riwayat transaksi sebelum mencoba ulang.",
 			})
 		case errors.Is(err, billing.ErrInvalidCheckout):
 			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidCheckout.Error()+": ")
@@ -311,8 +329,246 @@ func (s *server) handleAPIMayarWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"received": true, "outcome": outcome})
 }
 
+func (s *server) handleAPIBillingOrderConfirm(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	if s.billing == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "billing unavailable"})
+		return
+	}
+	orderID := strings.TrimSpace(r.PathValue("id"))
+	if orderID == "" {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+		return
+	}
+	var body struct {
+		PayerNote string `json:"payer_note"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeAPIJSON(w, r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+			return
+		}
+	}
+	order, err := s.billing.ConfirmManualPayment(u.ID, orderID, body.PayerNote)
+	if err != nil {
+		if errors.Is(err, store.ErrBillingOrderNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "cannot confirm",
+			Detail: "Order tidak dapat dikonfirmasi (mungkin sudah kedaluwarsa atau bukan QRIS Mandiri).",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"order": order})
+}
+
+func (s *server) adminBillingConfigPayload() map[string]any {
+	rt := store.DefaultBillingRuntimeConfig()
+	var (
+		effectiveQRIS string
+		qrisSource    = "none"
+		mayarConf     bool
+		activeProvs   = []string{}
+	)
+	if s.billing != nil {
+		rt = s.billing.RuntimeConfig()
+		effectiveQRIS, qrisSource = s.billing.EffectiveQRISPayload(rt)
+		mayarConf = s.billing.MayarConfigured()
+		activeProvs = s.billing.ActiveProviders()
+	}
+	var qrisInfo *billing.QRISInfo
+	qrisErr := ""
+	if effectiveQRIS != "" {
+		info, _, err := billing.ParseQRIS(effectiveQRIS)
+		if err != nil {
+			qrisErr = strings.TrimPrefix(err.Error(), billing.ErrInvalidQRIS.Error()+": ")
+		} else {
+			qrisInfo = info
+		}
+	}
+	webhookURL := "/api/v1/webhooks/mayar"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.AppURL) != "" {
+		webhookURL = strings.TrimRight(strings.TrimSpace(s.cfg.AppURL), "/") + "/api/v1/webhooks/mayar"
+	}
+	mayarEnv := "sandbox"
+	if s.cfg != nil && s.cfg.MayarEnv != "" {
+		mayarEnv = s.cfg.MayarEnv
+	}
+	return map[string]any{
+		"billing_enabled":      s.billing != nil && s.billing.Enabled(),
+		"active_providers":     activeProvs,
+		"mayar_configured":     mayarConf,
+		"mayar_env":            mayarEnv,
+		"mayar_enabled":        rt.MayarEnabled,
+		"webhook_url_mayar":    webhookURL,
+		"qris_manual_enabled":  rt.QRISManualEnabled,
+		"qris_static_payload":  rt.QRISStaticPayload,
+		"qris_source":          qrisSource,
+		"qris_info":            qrisInfo,
+		"qris_error":           qrisErr,
+		"qris_unique_code":     rt.QRISUniqueCode,
+		"qris_ttl_minutes":     rt.QRISTTLMinutes,
+		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
+	}
+}
+
+func (s *server) handleAPIAdminBillingConfigGet(w http.ResponseWriter, _ *http.Request, _ auth.Session, _ *store.User) {
+	writeJSON(w, http.StatusOK, s.adminBillingConfigPayload())
+}
+
+func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	var body struct {
+		MayarEnabled      *bool   `json:"mayar_enabled"`
+		QRISManualEnabled *bool   `json:"qris_manual_enabled"`
+		QRISStaticPayload *string `json:"qris_static_payload"`
+		QRISUniqueCode    *bool   `json:"qris_unique_code"`
+		QRISTTLMinutes    *int    `json:"qris_ttl_minutes"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	cur, err := store.LoadBillingConfig(s.db)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load billing config"})
+		return
+	}
+	if body.MayarEnabled != nil {
+		cur.MayarEnabled = *body.MayarEnabled
+	}
+	if body.QRISManualEnabled != nil {
+		cur.QRISManualEnabled = *body.QRISManualEnabled
+	}
+	if body.QRISStaticPayload != nil {
+		cur.QRISStaticPayload = strings.TrimSpace(*body.QRISStaticPayload)
+	}
+	if body.QRISUniqueCode != nil {
+		cur.QRISUniqueCode = *body.QRISUniqueCode
+	}
+	if body.QRISTTLMinutes != nil {
+		if *body.QRISTTLMinutes < store.MinQRISTTLMinutes || *body.QRISTTLMinutes > store.MaxQRISTTLMinutes {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid ttl",
+				Field:  "qris_ttl_minutes",
+				Detail: "Durasi timer QRIS harus antara 5 sampai 120 menit.",
+			})
+			return
+		}
+		cur.QRISTTLMinutes = *body.QRISTTLMinutes
+	}
+
+	effectiveQRIS := cur.QRISStaticPayload
+	if effectiveQRIS == "" && s.billing != nil {
+		effectiveQRIS, _ = s.billing.EffectiveQRISPayload(cur)
+	}
+	if cur.QRISStaticPayload != "" {
+		if _, _, qerr := billing.ParseQRIS(cur.QRISStaticPayload); qerr != nil {
+			msg := strings.TrimPrefix(qerr.Error(), billing.ErrInvalidQRIS.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid qris",
+				Field:  "qris_static_payload",
+				Detail: "Payload QRIS tidak valid: " + msg,
+			})
+			return
+		}
+	}
+	if cur.QRISManualEnabled {
+		if effectiveQRIS == "" {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "missing qris",
+				Field:  "qris_static_payload",
+				Detail: "Upload foto QRIS atau tempel string QRIS statis sebelum mengaktifkan QRIS Mandiri.",
+			})
+			return
+		}
+		if _, _, qerr := billing.ParseQRIS(effectiveQRIS); qerr != nil {
+			msg := strings.TrimPrefix(qerr.Error(), billing.ErrInvalidQRIS.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid qris",
+				Field:  "qris_static_payload",
+				Detail: "Payload QRIS tidak valid: " + msg,
+			})
+			return
+		}
+	}
+
+	if err := store.SaveBillingConfig(s.db, cur); err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save billing config"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.adminBillingConfigPayload())
+}
+
+func (s *server) handleAPIAdminBillingApprove(w http.ResponseWriter, r *http.Request, _ auth.Session, owner *store.User) {
+	if s.billing == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "billing unavailable"})
+		return
+	}
+	orderID := strings.TrimSpace(r.PathValue("id"))
+	if orderID == "" {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+		return
+	}
+	order, err := s.billing.ApproveManualOrder(orderID, owner.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrBillingOrderNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "cannot approve",
+			Detail: err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"order":                order,
+		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
+	})
+}
+
+func (s *server) handleAPIAdminBillingReject(w http.ResponseWriter, r *http.Request, _ auth.Session, owner *store.User) {
+	if s.billing == nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "billing unavailable"})
+		return
+	}
+	orderID := strings.TrimSpace(r.PathValue("id"))
+	if orderID == "" {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeAPIJSON(w, r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+			return
+		}
+	}
+	order, err := s.billing.RejectManualOrder(orderID, owner.ID, body.Reason)
+	if err != nil {
+		if errors.Is(err, store.ErrBillingOrderNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "cannot reject",
+			Detail: err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"order":                order,
+		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
+	})
+}
+
 func (s *server) handleAPIAdminBillingList(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
-	txs, err := store.ListAllBillingTransactions(s.db, 50)
+	txs, err := store.ListAllAdminBillingTransactions(s.db, 100)
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list transactions"})
@@ -324,9 +580,15 @@ func (s *server) handleAPIAdminBillingList(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list webhook deliveries"})
 		return
 	}
+	activeProviders := []string{}
+	if s.billing != nil {
+		activeProviders = s.billing.ActiveProviders()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled":    s.billing != nil && s.billing.Enabled(),
-		"transactions":       txs,
-		"webhook_deliveries": deliveries,
+		"billing_enabled":      s.billing != nil && s.billing.Enabled(),
+		"active_providers":     activeProviders,
+		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
+		"transactions":         txs,
+		"webhook_deliveries":   deliveries,
 	})
 }

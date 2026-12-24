@@ -34,6 +34,7 @@ func IsSupportedMethod(code string) bool {
 // PaymentChannel adalah representasi aman kanal pembayaran untuk klien.
 type PaymentChannel struct {
 	Code     string `json:"code"`
+	Provider string `json:"provider,omitempty"`
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	ImageURL string `json:"image_url,omitempty"`
@@ -75,6 +76,7 @@ func MapProviderChannel(typ, code, name, img string, active bool) (PaymentChanne
 	}
 	return PaymentChannel{
 		Code:     apiCode,
+		Provider: "mayar",
 		Name:     strings.TrimSpace(name),
 		Type:     t,
 		ImageURL: safeHTTPSURL(img),
@@ -82,17 +84,20 @@ func MapProviderChannel(typ, code, name, img string, active bool) (PaymentChanne
 }
 
 // PaymentInstrument adalah hasil normalisasi fail-closed dari paymentDetail
-// Mayar V2. Semua field opsional; UI selalu wajib menyediakan fallback link.
+// provider pembayaran atau generator QRIS Mandiri. Semua field opsional; UI
+// selalu menyediakan fallback link bila tersedia.
 type PaymentInstrument struct {
-	Kind        string `json:"kind"` // qris | va | ewallet | retail
-	ChannelCode string `json:"channel_code"`
-	QRString    string `json:"qr_string,omitempty"`
-	QRImageURL  string `json:"qr_image_url,omitempty"`
-	BankCode    string `json:"bank_code,omitempty"`
-	VANumber    string `json:"va_number,omitempty"`
-	PaymentCode string `json:"payment_code,omitempty"`
-	ActionURL   string `json:"action_url,omitempty"`
-	ExpiresAtMs int64  `json:"expires_at_ms,omitempty"`
+	Kind         string `json:"kind"` // qris | va | ewallet | retail
+	ChannelCode  string `json:"channel_code"`
+	QRString     string `json:"qr_string,omitempty"`
+	QRImageURL   string `json:"qr_image_url,omitempty"`
+	MerchantName string `json:"merchant_name,omitempty"`
+	MerchantCity string `json:"merchant_city,omitempty"`
+	BankCode     string `json:"bank_code,omitempty"`
+	VANumber     string `json:"va_number,omitempty"`
+	PaymentCode  string `json:"payment_code,omitempty"`
+	ActionURL    string `json:"action_url,omitempty"`
+	ExpiresAtMs  int64  `json:"expires_at_ms,omitempty"`
 }
 
 var allowedWalletSchemes = map[string]bool{

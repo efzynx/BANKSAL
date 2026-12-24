@@ -588,8 +588,9 @@ func (s *server) settingsPayload() map[string]any {
 			}
 			return list
 		}(),
-		"budget_used":  used,
-		"budget_total": lim.BudgetBytes,
+		"budget_used":            used,
+		"budget_total":           lim.BudgetBytes,
+		"pending_billing_review": store.CountPendingManualBillingOrders(s.db),
 	}
 }
 

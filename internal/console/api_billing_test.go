@@ -130,4 +130,36 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 	if resAdm.StatusCode != http.StatusForbidden {
 		t.Fatalf("member GET admin billing = %d, mau 403", resAdm.StatusCode)
 	}
+
+	// Uji alur konfigurasi QRIS Mandiri + penolakan payload tidak valid + review owner.
+	owner2 := newAPIClient(t, h)
+	owner2.login(testOwnerUsername, testAdminPassword)
+	badCfgResp, badCfgBody := owner2.do(http.MethodPut, "/api/v1/admin/billing/config",
+		map[string]any{"qris_manual_enabled": true, "qris_static_payload": "invalid-qr"}, owner2.csrfHeader())
+	if badCfgResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad QRIS config = %d %s, mau 400", badCfgResp.StatusCode, badCfgBody)
+	}
+	merchant := "0014ID.CO.QRIS.WWW01189360091800000000010303UMI"
+	var validQRBody strings.Builder
+	validQRBody.WriteString("0002010102112647")
+	validQRBody.WriteString(merchant)
+	validQRBody.WriteString("5204541153033605802ID5913BANKSAL AUDIO6007JAKARTA6304")
+	validQR := validQRBody.String() + billing.CRC16CCITT(validQRBody.String())
+	okCfgResp, okCfgBody := owner2.do(http.MethodPut, "/api/v1/admin/billing/config",
+		map[string]any{"qris_manual_enabled": true, "qris_static_payload": validQR, "qris_unique_code": true, "qris_ttl_minutes": 15}, owner2.csrfHeader())
+	if okCfgResp.StatusCode != http.StatusOK || !strings.Contains(okCfgBody, `"BANKSAL AUDIO"`) {
+		t.Fatalf("valid QRIS config = %d %s", okCfgResp.StatusCode, okCfgBody)
+	}
+	// Member tidak boleh akses PUT admin billing config.
+	reqCfgM, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/admin/billing/config", strings.NewReader(`{"qris_manual_enabled":false}`))
+	reqCfgM.Header.Set("Authorization", "Bearer "+plainA)
+	reqCfgM.Header.Set("Content-Type", "application/json")
+	resCfgM, err := http.DefaultClient.Do(reqCfgM)
+	if err != nil {
+		t.Fatalf("member config req: %v", err)
+	}
+	_ = resCfgM.Body.Close()
+	if resCfgM.StatusCode != http.StatusForbidden {
+		t.Fatalf("member PUT billing config = %d, mau 403", resCfgM.StatusCode)
+	}
 }

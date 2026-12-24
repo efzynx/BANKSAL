@@ -38,13 +38,14 @@ type channelFlight struct {
 	err      error
 }
 
-// Service mengoordinasikan checkout, verifikasi transaksi, polling, reconciler,
-// webhook fail-closed, dan sweep kedaluwarsa langganan.
+// Service mengoordinasikan checkout multi-provider (Mayar V2 + QRIS Mandiri),
+// verifikasi transaksi, polling, reconciler, webhook fail-closed, dan sweep kedaluwarsa.
 type Service struct {
-	db            *sql.DB
-	client        *Client
-	webhookSecret string
-	now           func() time.Time
+	db                 *sql.DB
+	client             *Client
+	webhookSecret      string
+	fallbackQRISStatic string
+	now                func() time.Time
 
 	chanMu       sync.Mutex
 	chanAt       time.Time
@@ -54,10 +55,11 @@ type Service struct {
 
 // ServiceConfig mengatur dependensi Service.
 type ServiceConfig struct {
-	DB            *sql.DB
-	Client        *Client
-	WebhookSecret string
-	Now           func() time.Time
+	DB                 *sql.DB
+	Client             *Client
+	WebhookSecret      string
+	FallbackQRISStatic string
+	Now                func() time.Time
 }
 
 func NewService(cfg ServiceConfig) *Service {
@@ -66,21 +68,112 @@ func NewService(cfg ServiceConfig) *Service {
 		now = time.Now
 	}
 	return &Service{
-		db:            cfg.DB,
-		client:        cfg.Client,
-		webhookSecret: strings.TrimSpace(cfg.WebhookSecret),
-		now:           now,
+		db:                 cfg.DB,
+		client:             cfg.Client,
+		webhookSecret:      strings.TrimSpace(cfg.WebhookSecret),
+		fallbackQRISStatic: strings.TrimSpace(cfg.FallbackQRISStatic),
+		now:                now,
 	}
 }
 
-func (s *Service) Enabled() bool {
+// RuntimeConfig membaca toggle provider dan setelan QRIS Mandiri terbaru dari DB.
+func (s *Service) RuntimeConfig() store.BillingRuntimeConfig {
+	if s == nil || s.db == nil {
+		return store.DefaultBillingRuntimeConfig()
+	}
+	cfg, err := store.LoadBillingConfig(s.db)
+	if err != nil {
+		return store.DefaultBillingRuntimeConfig()
+	}
+	return cfg
+}
+
+// EffectiveQRISPayload mengembalikan payload QRIS statis efektif beserta sumbernya ("db"|"env"|"none").
+func (s *Service) EffectiveQRISPayload(rt store.BillingRuntimeConfig) (payload string, source string) {
+	if v := strings.TrimSpace(rt.QRISStaticPayload); v != "" {
+		return v, "db"
+	}
+	if s != nil && strings.TrimSpace(s.fallbackQRISStatic) != "" {
+		return strings.TrimSpace(s.fallbackQRISStatic), "env"
+	}
+	return "", "none"
+}
+
+// MayarConfigured melaporkan apakah kredensial MAYAR_API_KEY tersedia di env server.
+func (s *Service) MayarConfigured() bool {
 	return s != nil && s.client != nil && s.client.Configured()
 }
 
-// ListChannels mengambil daftar kanal aktif dari Mayar V2 dengan cache 5 menit
-// dan single-flight agar burst request publik tidak menguras kuota 50 req/menit.
+// MayarActive melaporkan apakah Mayar V2 siap sekaligus diaktifkan admin.
+func (s *Service) MayarActive() bool {
+	return s.MayarConfigured() && s.RuntimeConfig().MayarEnabled
+}
+
+// QRISManualActive melaporkan apakah QRIS Mandiri diaktifkan admin dan memiliki QRIS statis valid.
+func (s *Service) QRISManualActive() bool {
+	if s == nil {
+		return false
+	}
+	rt := s.RuntimeConfig()
+	if !rt.QRISManualEnabled {
+		return false
+	}
+	raw, _ := s.EffectiveQRISPayload(rt)
+	if raw == "" {
+		return false
+	}
+	_, _, err := ParseQRIS(raw)
+	return err == nil
+}
+
+// ActiveProviders mengembalikan daftar provider yang sedang aktif untuk checkout baru.
+func (s *Service) ActiveProviders() []string {
+	var out []string
+	if s.QRISManualActive() {
+		out = append(out, store.BillingProviderQRISManual)
+	}
+	if s.MayarActive() {
+		out = append(out, store.BillingProviderMayar)
+	}
+	return out
+}
+
+// Enabled melaporkan apakah minimal satu provider pembayaran sedang aktif.
+func (s *Service) Enabled() bool {
+	return s.QRISManualActive() || s.MayarActive()
+}
+
+// ListChannels menggabungkan kanal aktif dari seluruh provider yang sedang dihidupkan.
+// Daftar kanal Mayar di-cache 5 menit dengan single-flight.
 func (s *Service) ListChannels(ctx context.Context) ([]PaymentChannel, error) {
 	if !s.Enabled() {
+		return nil, ErrNotConfigured
+	}
+	var out []PaymentChannel
+	if s.QRISManualActive() {
+		out = append(out, PaymentChannel{
+			Code:     store.BillingProviderQRISManual,
+			Provider: store.BillingProviderQRISManual,
+			Name:     "QRIS Mandiri (Verifikasi Manual)",
+			Type:     "qris",
+		})
+	}
+	if s.MayarActive() {
+		mayarChans, err := s.listMayarChannels(ctx)
+		if err != nil {
+			// Bila QRIS Mandiri tetap aktif, jangan gagalkan seluruh halaman checkout hanya karena Mayar gangguan.
+			if len(out) == 0 {
+				return nil, err
+			}
+		} else {
+			out = append(out, mayarChans...)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) listMayarChannels(ctx context.Context) ([]PaymentChannel, error) {
+	if !s.MayarConfigured() {
 		return nil, ErrNotConfigured
 	}
 	s.chanMu.Lock()
@@ -170,9 +263,12 @@ type CheckoutRequest struct {
 // OrderView adalah representasi order yang aman dikirim ke klien.
 type OrderView struct {
 	ID                  string             `json:"id"`
+	Provider            string             `json:"provider"`
 	Kind                string             `json:"kind"`
 	TierSlug            string             `json:"tier_slug,omitempty"`
 	BillingPeriod       string             `json:"billing_period,omitempty"`
+	BaseAmountIDR       int64              `json:"base_amount_idr"`
+	UniqueCode          int                `json:"unique_code,omitempty"`
 	AmountIDR           int64              `json:"amount_idr"`
 	ChannelCode         string             `json:"channel_code"`
 	Status              string             `json:"status"`
@@ -183,6 +279,9 @@ type OrderView struct {
 	InvoiceExpiresAt    int64              `json:"invoice_expires_at,omitempty"`
 	PeriodStart         int64              `json:"period_start,omitempty"`
 	PeriodEnd           int64              `json:"period_end,omitempty"`
+	PayerNote           string             `json:"payer_note,omitempty"`
+	ReviewedAt          int64              `json:"reviewed_at,omitempty"`
+	LastError           string             `json:"last_error,omitempty"`
 	Reused              bool               `json:"reused,omitempty"`
 	CreatedAt           int64              `json:"created_at"`
 	UpdatedAt           int64              `json:"updated_at"`
@@ -196,11 +295,22 @@ func ToOrderView(tx *store.BillingTransaction, reused bool) OrderView {
 			inst = &parsed
 		}
 	}
+	baseAmt := tx.BaseAmountIDR
+	if baseAmt == 0 {
+		baseAmt = tx.AmountIDR
+	}
+	provider := tx.Provider
+	if provider == "" {
+		provider = store.BillingProviderMayar
+	}
 	return OrderView{
 		ID:                  tx.ID,
+		Provider:            provider,
 		Kind:                tx.Kind,
 		TierSlug:            tx.TierSlug,
 		BillingPeriod:       tx.BillingPeriod,
+		BaseAmountIDR:       baseAmt,
+		UniqueCode:          tx.UniqueCode,
 		AmountIDR:           tx.AmountIDR,
 		ChannelCode:         tx.ChannelCode,
 		Status:              tx.Status,
@@ -211,6 +321,9 @@ func ToOrderView(tx *store.BillingTransaction, reused bool) OrderView {
 		InvoiceExpiresAt:    tx.InvoiceExpiresAt,
 		PeriodStart:         tx.PeriodStart,
 		PeriodEnd:           tx.PeriodEnd,
+		PayerNote:           tx.PayerNote,
+		ReviewedAt:          tx.ReviewedAt,
+		LastError:           tx.LastError,
 		Reused:              reused,
 		CreatedAt:           tx.CreatedAt,
 		UpdatedAt:           tx.UpdatedAt,
@@ -246,8 +359,8 @@ func newOrderID() (string, error) {
 }
 
 // CreateCheckout memvalidasi order, menggunakan ulang order pending identik
-// (produk + periode + kanal + nominal), atau membuat invoice/payment request
-// baru di Mayar V2.
+// (produk + periode + kanal + nominal dasar), atau membuat transaksi baru melalui
+// QRIS Mandiri (dinamis, verifikasi manual) maupun Mayar V2.
 func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req CheckoutRequest) (*OrderView, error) {
 	if !s.Enabled() {
 		return nil, ErrNotConfigured
@@ -257,39 +370,72 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	}
 
 	channel := strings.ToLower(strings.TrimSpace(req.ChannelCode))
-	if !IsSupportedMethod(channel) {
+	isQRISManual := channel == store.BillingProviderQRISManual
+	if !isQRISManual && !IsSupportedMethod(channel) {
 		return nil, fmt.Errorf("%w: metode pembayaran tidak didukung", ErrInvalidCheckout)
 	}
-	mobile, err := normalizeMobile(req.Mobile)
-	if err != nil {
-		return nil, err
-	}
-	email := strings.TrimSpace(req.Email)
-	if email == "" {
-		email = strings.TrimSpace(u.Email)
-	}
-	if err := store.ValidateEmail(email); err != nil || email == "" {
-		return nil, fmt.Errorf("%w: alamat email valid wajib diisi", ErrInvalidCheckout)
-	}
-	cashtag := strings.TrimSpace(req.Cashtag)
-	if channel == "ewallet/jenius" && cashtag == "" {
-		return nil, fmt.Errorf("%w: cashtag wajib diisi untuk Jenius Pay", ErrInvalidCheckout)
-	}
 
-	// Validasi kanal terhadap konfigurasi aktif akun Mayar.
-	activeChannels, err := s.ListChannels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	channelEnabled := false
-	for _, ch := range activeChannels {
-		if ch.Code == channel {
-			channelEnabled = true
-			break
+	var (
+		mobile  string
+		email   string
+		cashtag string
+	)
+	if isQRISManual {
+		if !s.QRISManualActive() {
+			return nil, fmt.Errorf("%w: kanal QRIS Mandiri sedang tidak aktif", ErrInvalidCheckout)
 		}
-	}
-	if !channelEnabled {
-		return nil, fmt.Errorf("%w: kanal pembayaran %s sedang tidak aktif", ErrInvalidCheckout, channel)
+		if strings.TrimSpace(req.Mobile) != "" {
+			norm, err := normalizeMobile(req.Mobile)
+			if err != nil {
+				return nil, err
+			}
+			mobile = norm
+		}
+		email = strings.TrimSpace(req.Email)
+		if email == "" {
+			email = strings.TrimSpace(u.Email)
+		}
+		if email != "" {
+			if err := store.ValidateEmail(email); err != nil {
+				return nil, fmt.Errorf("%w: alamat email tidak valid", ErrInvalidCheckout)
+			}
+		}
+	} else {
+		if !s.MayarActive() {
+			return nil, fmt.Errorf("%w: provider Mayar V2 sedang tidak aktif", ErrInvalidCheckout)
+		}
+		var err error
+		mobile, err = normalizeMobile(req.Mobile)
+		if err != nil {
+			return nil, err
+		}
+		email = strings.TrimSpace(req.Email)
+		if email == "" {
+			email = strings.TrimSpace(u.Email)
+		}
+		if err := store.ValidateEmail(email); err != nil || email == "" {
+			return nil, fmt.Errorf("%w: alamat email valid wajib diisi", ErrInvalidCheckout)
+		}
+		cashtag = strings.TrimSpace(req.Cashtag)
+		if channel == "ewallet/jenius" && cashtag == "" {
+			return nil, fmt.Errorf("%w: cashtag wajib diisi untuk Jenius Pay", ErrInvalidCheckout)
+		}
+
+		// Validasi kanal terhadap konfigurasi aktif akun Mayar.
+		activeChannels, err := s.listMayarChannels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		channelEnabled := false
+		for _, ch := range activeChannels {
+			if ch.Code == channel {
+				channelEnabled = true
+				break
+			}
+		}
+		if !channelEnabled {
+			return nil, fmt.Errorf("%w: kanal pembayaran %s sedang tidak aktif", ErrInvalidCheckout, channel)
+		}
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
@@ -348,12 +494,79 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	if err != nil {
 		return nil, err
 	}
+	if isQRISManual {
+		rt := s.RuntimeConfig()
+		staticPayload, _ := s.EffectiveQRISPayload(rt)
+		info, _, qerr := ParseQRIS(staticPayload)
+		if qerr != nil {
+			return nil, qerr
+		}
+		ttlMin := rt.QRISTTLMinutes
+		if ttlMin < store.MinQRISTTLMinutes || ttlMin > store.MaxQRISTTLMinutes {
+			ttlMin = store.DefaultQRISTTLMinutes
+		}
+		expMs := now.Add(time.Duration(ttlMin) * time.Minute).UnixMilli()
+		order := &store.BillingTransaction{
+			ID:                  orderID,
+			UserID:              u.ID,
+			Provider:            store.BillingProviderQRISManual,
+			Kind:                kind,
+			TierSlug:            tierSlug,
+			BillingPeriod:       period,
+			BaseAmountIDR:       amountIDR,
+			AmountIDR:           amountIDR,
+			ChannelCode:         store.BillingProviderQRISManual,
+			Status:              store.BillingStatusPending,
+			InstrumentExpiresAt: expMs,
+			InvoiceExpiresAt:    expMs,
+			CreatedAt:           now.Unix(),
+			UpdatedAt:           now.Unix(),
+		}
+		reused, rerr := store.ReserveQRISManualOrder(
+			s.db,
+			order,
+			rt.QRISUniqueCode,
+			func(payable int64) (string, error) {
+				dynQR, derr := BuildDynamicQRIS(staticPayload, payable)
+				if derr != nil {
+					return "", derr
+				}
+				inst := PaymentInstrument{
+					Kind:         "qris",
+					ChannelCode:  store.BillingProviderQRISManual,
+					QRString:     dynQR,
+					MerchantName: info.MerchantName,
+					MerchantCity: info.MerchantCity,
+					ExpiresAtMs:  expMs,
+				}
+				b, merr := json.Marshal(inst)
+				if merr != nil {
+					return "", merr
+				}
+				return string(b), nil
+			},
+			now.Unix(),
+			now.UnixMilli(),
+		)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if reused != nil {
+			v := ToOrderView(reused, true)
+			return &v, nil
+		}
+		v := ToOrderView(order, false)
+		return &v, nil
+	}
+
 	order := &store.BillingTransaction{
 		ID:            orderID,
 		UserID:        u.ID,
+		Provider:      store.BillingProviderMayar,
 		Kind:          kind,
 		TierSlug:      tierSlug,
 		BillingPeriod: period,
+		BaseAmountIDR: amountIDR,
 		AmountIDR:     amountIDR,
 		ChannelCode:   channel,
 		Status:        store.BillingStatusCreating,
@@ -517,7 +730,7 @@ func shouldPoll(order *store.BillingTransaction, nowUnix int64) bool {
 }
 
 // PollOrder mengembalikan detail order milik userID dan memanggil SettleTransaction
-// jika interval polling sudah tercapai.
+// untuk order Mayar jika interval polling sudah tercapai.
 func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (*OrderView, error) {
 	order, err := store.BillingTransactionByID(s.db, orderID)
 	if err != nil {
@@ -527,7 +740,7 @@ func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (
 		return nil, store.ErrBillingOrderNotFound
 	}
 	nowUnix := s.now().Unix()
-	if s.Enabled() && shouldPoll(order, nowUnix) {
+	if order.Provider == store.BillingProviderMayar && s.MayarConfigured() && shouldPoll(order, nowUnix) {
 		_ = store.TouchBillingTransactionPoll(s.db, order.ID, nowUnix)
 		if settled, serr := s.SettleTransaction(ctx, order.MayarTransactionID, "poll"); serr == nil && settled != nil {
 			order = settled
@@ -537,20 +750,61 @@ func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (
 	return &v, nil
 }
 
+// ConfirmManualPayment menandai order QRIS Mandiri sebagai menunggu verifikasi admin.
+func (s *Service) ConfirmManualPayment(userID int64, orderID, payerNote string) (*OrderView, error) {
+	now := s.now()
+	updated, err := store.MarkManualOrderAwaitingVerification(s.db, orderID, userID, payerNote, now.Unix(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	v := ToOrderView(updated, false)
+	return &v, nil
+}
+
+// ApproveManualOrder menyetujui order QRIS Mandiri (owner-only) dan menjalankan fulfillment.
+func (s *Service) ApproveManualOrder(orderID string, reviewerID int64) (*OrderView, error) {
+	order, err := store.BillingTransactionByID(s.db, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.Provider != store.BillingProviderQRISManual {
+		return nil, errors.New("billing: hanya order QRIS Mandiri yang dapat disetujui manual")
+	}
+	updated, err := store.ApplyBillingFulfillmentByOrderID(s.db, order.ID, order.AmountIDR, reviewerID, s.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	v := ToOrderView(updated, false)
+	return &v, nil
+}
+
+// RejectManualOrder menolak/membatalkan order QRIS Mandiri (owner-only).
+func (s *Service) RejectManualOrder(orderID string, reviewerID int64, reason string) (*OrderView, error) {
+	updated, err := store.RejectManualBillingOrder(s.db, orderID, reviewerID, reason, s.now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	v := ToOrderView(updated, false)
+	return &v, nil
+}
+
 // SettleTransaction adalah satu-satunya fungsi settlement untuk webhook, polling,
-// dan background reconciler. Akses hanya diberikan jika GET /transactions/{id}
+// dan background reconciler Mayar. Akses hanya diberikan jika GET /transactions/{id}
 // mengembalikan status resmi "paid" dan nominal cocok dengan order lokal.
 func (s *Service) SettleTransaction(ctx context.Context, mayarTxID, source string) (*store.BillingTransaction, error) {
 	mayarTxID = strings.TrimSpace(mayarTxID)
 	if mayarTxID == "" {
 		return nil, errors.New("billing: mayarTxID kosong")
 	}
-	if !s.Enabled() {
+	if !s.MayarConfigured() {
 		return nil, ErrNotConfigured
 	}
 	order, err := store.BillingTransactionByMayarTxID(s.db, mayarTxID)
 	if err != nil {
 		return nil, err
+	}
+	if order.Provider != store.BillingProviderMayar {
+		return order, nil
 	}
 	if order.Status == store.BillingStatusPaid {
 		return order, nil
@@ -635,7 +889,7 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSec
 	if ord.Status != store.BillingStatusPending {
 		return "ignored", nil
 	}
-	if !s.Enabled() {
+	if !s.MayarConfigured() {
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
@@ -701,14 +955,14 @@ func sanitizeWebhookPayload(eventType, txID string, payload map[string]any) stri
 	return string(b)
 }
 
-// RunReconciler memeriksa maksimal 4 order pending per tick (hemat kuota 50 req/menit)
-// setelah terlebih dahulu menandai order melewati batas waktu sebagai expired.
+// RunReconciler memeriksa maksimal 4 order pending Mayar per tick (hemat kuota 50 req/menit)
+// setelah terlebih dahulu menandai order melewati batas waktu sebagai expired (baik Mayar maupun QRIS Mandiri).
 func (s *Service) RunReconciler(ctx context.Context) int {
 	now := s.now()
 	nowUnix := now.Unix()
 	nowMs := now.UnixMilli()
 	_, _ = store.ExpireAbandonedPendingOrders(s.db, nowUnix, nowMs)
-	if !s.Enabled() {
+	if !s.MayarConfigured() {
 		return 0
 	}
 	orders, err := store.ListPendingBillingTransactions(s.db, nowMs, 4)

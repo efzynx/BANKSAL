@@ -23,22 +23,29 @@
   interface Props {
     open: boolean;
     target: CheckoutTarget | null;
+    initialOrder?: ApiBillingOrder | null;
     channels: ApiBillingChannel[];
     onClose: () => void;
     onSettled?: (order: ApiBillingOrder) => void;
+    onUpdated?: (order: ApiBillingOrder) => void;
   }
 
-  let { open, target, channels, onClose, onSettled }: Props = $props();
+  let { open, target, initialOrder = null, channels, onClose, onSettled, onUpdated }: Props = $props();
 
   let selectedChannel = $state('');
   let mobile = $state('');
   let email = $state('');
   let cashtag = $state('');
+  let payerNote = $state('');
+  let confirmingManual = $state(false);
   let submitting = $state(false);
   let errorMsg = $state('');
   let order = $state<ApiBillingOrder | null>(null);
   let generatedQrDataUrl = $state('');
   let nowMs = $state(Date.now());
+
+  let isManualChannel = $derived(selectedChannel === 'qris_manual');
+  let isManualOrder = $derived(order?.provider === 'qris_manual' || order?.channel_code === 'qris_manual');
 
   const ALLOWED_SCHEMES = new Set([
     'https:',
@@ -116,23 +123,29 @@
     };
   });
 
-  // Reset saat modal dibuka untuk target baru.
+  // Reset saat modal dibuka untuk target/order baru.
   $effect(() => {
     if (open) {
       errorMsg = '';
-      order = null;
-      if (!selectedChannel && channels.length > 0) {
+      confirmingManual = false;
+      order = initialOrder ? { ...initialOrder } : null;
+      payerNote = initialOrder?.payer_note ?? '';
+      if (channels.length > 0 && !channels.some((c) => c.code === selectedChannel)) {
         selectedChannel = channels[0].code;
       }
       if (!email && session.user?.email) {
         email = session.user.email;
       }
+      nowMs = Date.now();
     }
   });
 
-  // Timer countdown & polling server hemat rate-limit (15s 2 menit pertama, lalu 60s).
+  // Timer countdown & polling server hemat rate-limit.
+  // - Mayar pending: 15s (2 mnt pertama), lalu 60s.
+  // - QRIS Mandiri awaiting_verification: cek setiap 30s hingga disetujui/ditolak admin.
   $effect(() => {
-    if (!open || !order || order.status !== 'pending') return;
+    if (!open || !order) return;
+    if (order.status !== 'pending' && order.status !== 'awaiting_verification') return;
     const currentId = order.id;
     const createdAtMs = order.created_at * 1000;
     const tick = setInterval(() => {
@@ -144,21 +157,27 @@
 
     const schedulePoll = () => {
       if (cancelled) return;
+      const isAwaiting = order?.status === 'awaiting_verification';
       const ageSec = (Date.now() - createdAtMs) / 1000;
-      const delayMs = ageSec < 120 ? 15_000 : 60_000;
+      const delayMs = isAwaiting ? 30_000 : ageSec < 120 ? 15_000 : 60_000;
       timer = setTimeout(async () => {
         if (cancelled) return;
         try {
           const res = await api.getBillingOrder(currentId);
           if (cancelled) return;
           order = res.order;
+          onUpdated?.(res.order);
           if (res.order.status === 'paid') {
             await loadSession();
             showToast('Pembayaran berhasil diverifikasi!', 'success');
             onSettled?.(res.order);
             return;
           }
-          if (res.order.status === 'expired' || res.order.status === 'failed') {
+          if (
+            res.order.status === 'expired' ||
+            res.order.status === 'failed' ||
+            res.order.status === 'cancelled'
+          ) {
             return;
           }
         } catch {
@@ -183,7 +202,7 @@
       errorMsg = 'Pilih salah satu metode pembayaran terlebih dahulu.';
       return;
     }
-    if (!mobile.trim()) {
+    if (!isManualChannel && !mobile.trim()) {
       errorMsg = 'Nomor telepon wajib diisi untuk membuat transaksi.';
       return;
     }
@@ -200,11 +219,13 @@
         billing_period: target.billing_period,
         amount_idr: target.amount_idr,
         channel_code: selectedChannel,
-        mobile: mobile.trim(),
+        mobile: mobile.trim() || undefined,
         email: email.trim() || undefined,
         cashtag: selectedChannel === 'ewallet/jenius' ? cashtag.trim() : undefined,
       });
       order = res.order;
+      payerNote = res.order.payer_note ?? '';
+      onUpdated?.(res.order);
       nowMs = Date.now();
     } catch (err) {
       errorMsg =
@@ -214,6 +235,29 @@
     } finally {
       submitting = false;
     }
+  }
+
+  async function confirmManualPaid() {
+    if (!order || confirmingManual) return;
+    confirmingManual = true;
+    errorMsg = '';
+    try {
+      const res = await api.confirmBillingOrder(order.id, payerNote.trim());
+      order = res.order;
+      onUpdated?.(res.order);
+      showToast('Konfirmasi dikirim. Menunggu verifikasi admin.', 'success');
+    } catch (err) {
+      errorMsg =
+        err instanceof ApiError
+          ? err.detail || err.message
+          : 'Gagal mengirim konfirmasi pembayaran.';
+    } finally {
+      confirmingManual = false;
+    }
+  }
+
+  function printReceipt() {
+    window.print();
   }
 
   async function copyText(text: string, label: string) {
@@ -245,23 +289,29 @@
 
 <ModalDialog
   {open}
-  title={order?.status === 'paid' ? 'Pembayaran Berhasil' : target?.title || 'Checkout Pembayaran'}
-  subtitle={order ? `Order ${order.id}` : 'Pilih kanal pembayaran aktif via Mayar V2.'}
+  title={order?.status === 'paid'
+    ? 'Bukti Pembayaran'
+    : order?.status === 'awaiting_verification'
+      ? 'Menunggu Verifikasi'
+      : target?.title || 'Checkout Pembayaran'}
+  subtitle={order ? `Order ${order.id}` : 'Pilih metode pembayaran yang tersedia.'}
   icon={order?.status === 'paid' ? 'check_circle' : 'verified_user'}
   size="md"
-  lightDismiss={!submitting}
+  lightDismiss={!submitting && !confirmingManual}
   onClose={onClose}
 >
   <div class="modal__body">
-    {#if !target}
+    {#if !target && !order}
       <p class="muted">Tidak ada paket yang dipilih.</p>
     {:else if order?.status === 'paid'}
       <div class="co-success">
         <div class="co-success__icon"><Icon name="check_circle" size={40} /></div>
         <h3 class="t-title-lg">Terima kasih! Pembayaran terverifikasi.</h3>
-        <div class="co-summary">
+        <div class="co-summary co-receipt">
           <div><span class="muted">Nominal</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
-          <div><span class="muted">ID Transaksi</span><code>{order.mayar_transaction_id || order.id}</code></div>
+          <div><span class="muted">ID Transaksi</span><code class="mono">{order.mayar_transaction_id || order.id}</code></div>
+          <div><span class="muted">Metode</span><strong>{isManualOrder ? 'QRIS Mandiri' : order.channel_code.toUpperCase()}</strong></div>
+          <div><span class="muted">Tanggal</span><strong>{fmtDate(order.updated_at || order.created_at)}</strong></div>
           {#if order.kind === 'subscription'}
             <div><span class="muted">Aktif Mulai</span><strong>{fmtDate(order.period_start)}</strong></div>
             <div><span class="muted">Berakhir</span><strong>{fmtDate(order.period_end)}</strong></div>
@@ -275,26 +325,91 @@
             : 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL!'}
         </p>
         <div class="modal__footer">
-          <button type="button" class="btn btn--primary btn--block" onclick={onClose}>
+          <button type="button" class="btn btn--secondary" onclick={printReceipt}>
+            Cetak Bukti
+          </button>
+          <button type="button" class="btn btn--primary" onclick={onClose}>
             Selesai
+          </button>
+        </div>
+      </div>
+    {:else if order?.status === 'awaiting_verification'}
+      <div class="co-pending">
+        <Alert
+          kind="info"
+          text="Konfirmasi pembayaran Anda sudah kami terima. Admin akan memeriksa mutasi dan mengaktifkan pesanan Anda segera."
+        />
+        <div class="co-summary">
+          <div><span class="muted">Nominal Dibayar</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
+          <div><span class="muted">Metode</span><strong>QRIS Mandiri</strong></div>
+          {#if order.unique_code && order.unique_code > 0}
+            <div><span class="muted">Harga Dasar</span><span>{fmtIDR(order.base_amount_idr || order.amount_idr - order.unique_code)}</span></div>
+            <div><span class="muted">Kode Unik</span><strong class="mono">+{order.unique_code}</strong></div>
+          {/if}
+          {#if order.payer_note}
+            <div style="grid-column: 1 / -1;"><span class="muted">Catatan Pengirim</span><span>{order.payer_note}</span></div>
+          {/if}
+        </div>
+        <div class="modal__footer">
+          <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
+          <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
+            <Icon name="refresh" size={14} />
+            <span>Cek Status</span>
           </button>
         </div>
       </div>
     {:else if order}
       <div class="co-pending">
+        {#if errorMsg}
+          <Alert kind="error" text={errorMsg} />
+        {/if}
+
         <div class="co-summary">
-          <div><span class="muted">Total Tagihan</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
-          <div><span class="muted">Metode</span><strong>{order.channel_code.toUpperCase()}</strong></div>
+          <div>
+            <span class="muted">Total Bayar Tepat</span>
+            <strong class="co-total-highlight">{fmtIDR(order.amount_idr)}</strong>
+          </div>
+          <div>
+            <span class="muted">Metode</span>
+            <strong>{isManualOrder ? 'QRIS Mandiri' : order.channel_code.toUpperCase()}</strong>
+          </div>
+          {#if isManualOrder && order.unique_code && order.unique_code > 0}
+            <div>
+              <span class="muted">Nominal Dasar</span>
+              <span>{fmtIDR(order.base_amount_idr || order.amount_idr - order.unique_code)}</span>
+            </div>
+            <div>
+              <span class="muted">Kode Unik</span>
+              <strong class="mono">+{order.unique_code}</strong>
+            </div>
+          {/if}
           {#if countdownText}
             <div><span class="muted">Batas Waktu</span><strong class="mono">{countdownText}</strong></div>
           {/if}
+          {#if isManualOrder && order.instrument?.merchant_name}
+            <div>
+              <span class="muted">Merchant</span>
+              <strong>{order.instrument.merchant_name}{order.instrument.merchant_city ? ` · ${order.instrument.merchant_city}` : ''}</strong>
+            </div>
+          {/if}
         </div>
 
-        {#if order.status === 'expired' || order.status === 'failed'}
-          <Alert kind="error" text={`Transaksi ${order.status}. Silakan tutup dan buat transaksi baru.`} />
+        {#if order.status === 'expired' || order.status === 'failed' || order.status === 'cancelled'}
+          <Alert
+            kind="error"
+            text={`Transaksi ${order.status === 'cancelled' ? 'dibatalkan' : order.status}${order.last_error ? `: ${order.last_error}` : ''}. Silakan tutup dan buat transaksi baru.`}
+          />
         {:else if order.instrument}
           {#if order.instrument.kind === 'qris'}
             <div class="co-instrument">
+              {#if isManualOrder && order.unique_code && order.unique_code > 0}
+                <div class="co-code-row">
+                  <span class="t-body-sm muted">Transfer tepat <strong>{fmtIDR(order.amount_idr)}</strong> agar mudah diverifikasi.</span>
+                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(String(order!.amount_idr), 'Nominal')}>
+                    Salin Nominal
+                  </button>
+                </div>
+              {/if}
               {#if safeUrl(order.instrument.qr_image_url)}
                 <img class="co-qr" src={safeUrl(order.instrument.qr_image_url)} alt="Kode QRIS pembayaran" />
               {:else if generatedQrDataUrl}
@@ -310,6 +425,12 @@
                 </div>
               {/if}
             </div>
+            {#if isManualOrder}
+              <label class="field">
+                <span class="field__label field__label--sm">Catatan / Nama Pengirim (opsional)</span>
+                <input class="input" type="text" maxlength={200} bind:value={payerNote} placeholder="mis. a/n Budi dari BCA" />
+              </label>
+            {/if}
           {:else if order.instrument.kind === 'va' && order.instrument.va_number}
             <div class="co-instrument">
               <span class="t-label-sm muted">Virtual Account {order.instrument.bank_code}</span>
@@ -360,19 +481,26 @@
 
         {#if safeUrl(order.payment_link)}
           <a class="btn btn--secondary btn--block" href={safeUrl(order.payment_link)} target="_blank" rel="noopener noreferrer">
-            Buka Halaman Pembayaran Mayar
+            Buka Halaman Pembayaran
           </a>
         {/if}
 
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
-          <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
-            <Icon name="refresh" size={14} />
-            <span>Cek Status</span>
-          </button>
+          {#if isManualOrder && order.status === 'pending'}
+            <button type="button" class="btn btn--primary" disabled={confirmingManual} onclick={confirmManualPaid}>
+              <Icon name="check" size={14} />
+              <span>{confirmingManual ? 'Mengirim...' : 'Saya Sudah Bayar'}</span>
+            </button>
+          {:else}
+            <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
+              <Icon name="refresh" size={14} />
+              <span>Cek Status</span>
+            </button>
+          {/if}
         </div>
       </div>
-    {:else}
+    {:else if target}
       <form class="co-form" onsubmit={submitCheckout}>
         {#if errorMsg}
           <Alert kind="error" text={errorMsg} />
@@ -386,7 +514,7 @@
         <div class="field">
           <span class="field__label field__label--sm">Metode Pembayaran</span>
           {#if channels.length === 0}
-            <Alert kind="warning" text="Belum ada kanal pembayaran aktif yang terdeteksi dari Mayar." />
+            <Alert kind="warning" text="Belum ada metode pembayaran aktif saat ini." />
           {:else}
             <div class="co-channels">
               {#each channels as ch (ch.code)}
@@ -403,14 +531,20 @@
           {/if}
         </div>
 
-        <label class="field">
-          <span class="field__label field__label--sm">Nomor WhatsApp / HP (wajib)</span>
-          <input class="input" type="tel" bind:value={mobile} placeholder="081234567890" required />
-        </label>
+        {#if isManualChannel}
+          <p class="t-body-sm muted">
+            QRIS dinamis akan dibuat otomatis dengan nominal tepat (plus kode unik bila aktif) dan diverifikasi manual oleh admin setelah Anda mengonfirmasi pembayaran.
+          </p>
+        {:else}
+          <label class="field">
+            <span class="field__label field__label--sm">Nomor WhatsApp / HP (wajib)</span>
+            <input class="input" type="tel" bind:value={mobile} placeholder="081234567890" required />
+          </label>
+        {/if}
 
         <label class="field">
-          <span class="field__label field__label--sm">Email Struk</span>
-          <input class="input" type="email" bind:value={email} placeholder="nama@email.com" required />
+          <span class="field__label field__label--sm">Email Struk {isManualChannel ? '(opsional)' : ''}</span>
+          <input class="input" type="email" bind:value={email} placeholder="nama@email.com" required={!isManualChannel} />
         </label>
 
         {#if selectedChannel === 'ewallet/jenius'}
@@ -473,6 +607,8 @@
   .co-code-row { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: space-between; }
   .co-code-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; }
   .co-va { font-size: 1.15rem; letter-spacing: 0.06em; }
+  .co-total-highlight { color: var(--accent, #e4b467); font-size: 1.05rem; }
   .co-success { align-items: center; text-align: center; }
+  .co-receipt { width: 100%; text-align: left; }
   .co-success__icon { color: #34d399; }
 </style>

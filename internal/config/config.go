@@ -111,11 +111,12 @@ type Config struct {
 	SMTPFrom     string // BANKSAL_SMTP_FROM
 	SMTPFromName string // BANKSAL_SMTP_FROM_NAME (default BANKSAL)
 
-	// Konfigurasi billing Mayar V2 (server-only, tidak pernah dikirim ke klien).
+	// Konfigurasi billing (server-only, tidak pernah dikirim ke klien publik).
 	MayarAPIKey        string // MAYAR_API_KEY
 	MayarEnv           string // MAYAR_ENV — sandbox (default) | production
 	AppURL             string // APP_URL — URL publik aplikasi untuk referensi checkout/webhook
-	MayarWebhookSecret string // MAYAR_WEBHOOK_SECRET — token opsional verifikasi tambahan webhook
+	MayarWebhookSecret string // MAYAR_WEBHOOK_SECRET — opsional di sandbox, wajib di production
+	QRISStaticPayload  string // QRIS_STATIC_PAYLOAD — fallback string QRIS statis jika belum diatur di Admin Settings
 
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
@@ -260,6 +261,7 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		MayarEnv:           strings.ToLower(l.str("MAYAR_ENV", "sandbox")),
 		AppURL:             l.str("APP_URL", ""),
 		MayarWebhookSecret: l.raw("MAYAR_WEBHOOK_SECRET", ""),
+		QRISStaticPayload:  strings.TrimSpace(l.raw("QRIS_STATIC_PAYLOAD", "")),
 
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),

@@ -307,7 +307,8 @@ func run() (err error) {
 			APIKey: cfg.MayarAPIKey,
 			Env:    cfg.MayarEnv,
 		}),
-		WebhookSecret: cfg.MayarWebhookSecret,
+		WebhookSecret:      cfg.MayarWebhookSecret,
+		FallbackQRISStatic: cfg.QRISStaticPayload,
 	})
 	if graced, downgraded, berr := billSvc.RunExpirySweep(); berr != nil {
 		logger.Warn("sweep langganan awal gagal", "error", berr.Error())
@@ -324,9 +325,7 @@ func run() (err error) {
 			case <-baseCtx.Done():
 				return
 			case <-reconcileTicker.C:
-				if billSvc.Enabled() {
-					billSvc.RunReconciler(baseCtx)
-				}
+				billSvc.RunReconciler(baseCtx)
 			case <-expiryTicker.C:
 				if g, d, berr := billSvc.RunExpirySweep(); berr != nil {
 					logger.Warn("sweep langganan berkala gagal", "error", berr.Error())

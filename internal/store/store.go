@@ -21,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 13
+const SchemaVersion = 14
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -506,6 +506,30 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 CREATE INDEX IF NOT EXISTS webhook_deliveries_created
   ON webhook_deliveries(created_at DESC);
+`,
+	},
+	// → versi 14: multi-provider billing (Mayar V2 + QRIS Mandiri dinamis dengan
+	// kode unik & verifikasi manual admin).
+	{ddl: `
+ALTER TABLE billing_transactions ADD COLUMN provider TEXT NOT NULL DEFAULT 'mayar';
+ALTER TABLE billing_transactions ADD COLUMN base_amount_idr INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE billing_transactions ADD COLUMN unique_code INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE billing_transactions ADD COLUMN payer_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE billing_transactions ADD COLUMN reviewed_by INTEGER;
+ALTER TABLE billing_transactions ADD COLUMN reviewed_at INTEGER NOT NULL DEFAULT 0;
+
+UPDATE billing_transactions
+SET base_amount_idr = amount_idr
+WHERE base_amount_idr = 0;
+
+DROP INDEX IF EXISTS billing_tx_active_unique;
+CREATE UNIQUE INDEX billing_tx_active_unique
+  ON billing_transactions(user_id, provider, kind, tier_slug, billing_period, channel_code, base_amount_idr)
+  WHERE status IN ('creating', 'pending', 'awaiting_verification');
+
+CREATE UNIQUE INDEX IF NOT EXISTS billing_tx_qris_payable_unique
+  ON billing_transactions(amount_idr)
+  WHERE provider = 'qris_manual' AND status IN ('creating', 'pending', 'awaiting_verification');
 `,
 	},
 }

@@ -236,6 +236,7 @@ export interface ApiSettingsResponse {
   tiers?: ApiTierDef[];
   budget_used: number;
   budget_total: number;
+  pending_billing_review?: number;
 }
 
 export interface ApiChartPoint {
@@ -1368,7 +1369,7 @@ export const api = {
       `/api/v1/tiers/${encodeURIComponent(slug)}`,
     ),
 
-  // ---- Billing Mayar V2 (Native Checkout) -----------------------------------
+  // ---- Billing Multi-Provider (Mayar V2 + QRIS Mandiri) -------------------
 
   getBillingPlans: () => request<ApiBillingPlansResponse>('GET', '/api/v1/billing/plans'),
 
@@ -1382,13 +1383,42 @@ export const api = {
   getBillingOrder: (id: string) =>
     request<{ order: ApiBillingOrder }>('GET', `/api/v1/billing/orders/${encodeURIComponent(id)}`),
 
+  confirmBillingOrder: (id: string, payerNote?: string) =>
+    request<{ order: ApiBillingOrder }>(
+      'POST',
+      `/api/v1/billing/orders/${encodeURIComponent(id)}/confirm`,
+      { payer_note: payerNote ?? '' },
+    ),
+
   getBillingSubscription: () =>
     request<ApiBillingSubscriptionResponse>('GET', '/api/v1/billing/subscription'),
+
+  getAdminBillingConfig: () =>
+    request<ApiAdminBillingConfigResponse>('GET', '/api/v1/admin/billing/config'),
+
+  putAdminBillingConfig: (input: ApiAdminBillingConfigInput) =>
+    request<ApiAdminBillingConfigResponse>('PUT', '/api/v1/admin/billing/config', input),
+
+  approveAdminBillingOrder: (id: string) =>
+    request<{ order: ApiBillingOrder; pending_review_count: number }>(
+      'POST',
+      `/api/v1/admin/billing/orders/${encodeURIComponent(id)}/approve`,
+      {},
+    ),
+
+  rejectAdminBillingOrder: (id: string, reason?: string) =>
+    request<{ order: ApiBillingOrder; pending_review_count: number }>(
+      'POST',
+      `/api/v1/admin/billing/orders/${encodeURIComponent(id)}/reject`,
+      { reason: reason ?? '' },
+    ),
 
   listAdminBilling: () =>
     request<{
       billing_enabled: boolean;
-      transactions: ApiBillingOrder[];
+      active_providers: string[];
+      pending_review_count: number;
+      transactions: ApiAdminBillingOrder[];
       webhook_deliveries: Array<{
         id: number;
         transaction_id?: string;
@@ -1401,6 +1431,41 @@ export const api = {
       }>;
     }>('GET', '/api/v1/admin/billing/transactions'),
 };
+
+export interface ApiQRISInfo {
+  valid: boolean;
+  point_of_initiation?: string;
+  merchant_name?: string;
+  merchant_city?: string;
+  postal_code?: string;
+  has_amount?: boolean;
+  raw_amount?: string;
+}
+
+export interface ApiAdminBillingConfigResponse {
+  billing_enabled: boolean;
+  active_providers: string[];
+  mayar_configured: boolean;
+  mayar_env: string;
+  mayar_enabled: boolean;
+  webhook_url_mayar: string;
+  qris_manual_enabled: boolean;
+  qris_static_payload: string;
+  qris_source: 'db' | 'env' | 'none';
+  qris_info: ApiQRISInfo | null;
+  qris_error?: string;
+  qris_unique_code: boolean;
+  qris_ttl_minutes: number;
+  pending_review_count: number;
+}
+
+export interface ApiAdminBillingConfigInput {
+  mayar_enabled?: boolean;
+  qris_manual_enabled?: boolean;
+  qris_static_payload?: string;
+  qris_unique_code?: boolean;
+  qris_ttl_minutes?: number;
+}
 
 export interface ApiBillingPlan {
   slug: string;
@@ -1419,6 +1484,7 @@ export interface ApiBillingPlan {
 
 export interface ApiBillingPlansResponse {
   billing_enabled: boolean;
+  active_providers?: string[];
   donation_min_idr: number;
   donation_max_idr: number;
   plans: ApiBillingPlan[];
@@ -1426,6 +1492,7 @@ export interface ApiBillingPlansResponse {
 
 export interface ApiBillingChannel {
   code: string;
+  provider?: string;
   name: string;
   type: string;
   image_url?: string;
@@ -1433,6 +1500,7 @@ export interface ApiBillingChannel {
 
 export interface ApiBillingChannelsResponse {
   billing_enabled: boolean;
+  active_providers?: string[];
   channels: ApiBillingChannel[];
 }
 
@@ -1441,6 +1509,8 @@ export interface ApiBillingInstrument {
   channel_code: string;
   qr_string?: string;
   qr_image_url?: string;
+  merchant_name?: string;
+  merchant_city?: string;
   bank_code?: string;
   va_number?: string;
   payment_code?: string;
@@ -1450,12 +1520,15 @@ export interface ApiBillingInstrument {
 
 export interface ApiBillingOrder {
   id: string;
+  provider?: string;
   kind: 'subscription' | 'donation';
   tier_slug?: string;
   billing_period?: 'monthly' | 'yearly' | 'once';
+  base_amount_idr?: number;
+  unique_code?: number;
   amount_idr: number;
   channel_code: string;
-  status: 'creating' | 'pending' | 'paid' | 'expired' | 'failed' | 'cancelled';
+  status: 'creating' | 'pending' | 'awaiting_verification' | 'paid' | 'expired' | 'failed' | 'cancelled';
   mayar_transaction_id?: string;
   payment_link?: string;
   instrument?: ApiBillingInstrument | null;
@@ -1463,9 +1536,18 @@ export interface ApiBillingOrder {
   invoice_expires_at?: number;
   period_start?: number;
   period_end?: number;
+  payer_note?: string;
+  reviewed_at?: number;
+  last_error?: string;
   reused?: boolean;
   created_at: number;
   updated_at: number;
+}
+
+export interface ApiAdminBillingOrder extends ApiBillingOrder {
+  user_id: number;
+  username?: string;
+  display_name?: string;
 }
 
 export interface ApiBillingCheckoutInput {
@@ -1474,7 +1556,7 @@ export interface ApiBillingCheckoutInput {
   billing_period?: 'monthly' | 'yearly' | 'once';
   amount_idr?: number;
   channel_code: string;
-  mobile: string;
+  mobile?: string;
   email?: string;
   cashtag?: string;
 }
