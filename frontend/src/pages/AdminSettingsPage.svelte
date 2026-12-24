@@ -170,6 +170,10 @@
     slots: 2,
     slots_unlimited: false,
     key_unlimited: false,
+    price_monthly_idr: 0,
+    price_yearly_idr: 0,
+    is_purchasable: false,
+    description: '',
   });
   let tierModalError = $state('');
   let tierModalBusy = $state(false);
@@ -199,6 +203,10 @@
       slots: 2,
       slots_unlimited: false,
       key_unlimited: false,
+      price_monthly_idr: 0,
+      price_yearly_idr: 0,
+      is_purchasable: false,
+      description: '',
     };
     tierModalError = '';
     tierModalOpen = true;
@@ -226,6 +234,10 @@
       slots: t.slots,
       slots_unlimited: t.slots_unlimited,
       key_unlimited: t.key_unlimited,
+      price_monthly_idr: t.price_monthly_idr ?? 0,
+      price_yearly_idr: t.price_yearly_idr ?? 0,
+      is_purchasable: Boolean(t.is_purchasable),
+      description: t.description ?? '',
     };
     tierModalError = '';
     tierModalOpen = true;
@@ -276,6 +288,10 @@
         daily_tracks: Number(tierDraft.daily_tracks) || 0,
         daily_mb: Number(tierDraft.daily_mb) || 0,
         slots: Number(tierDraft.slots) || 0,
+        price_monthly_idr: Number(tierDraft.price_monthly_idr) || 0,
+        price_yearly_idr: Number(tierDraft.price_yearly_idr) || 0,
+        is_purchasable: Boolean(tierDraft.is_purchasable),
+        description: (tierDraft.description ?? '').trim(),
       };
       if (tierEditingSlug) {
         await api.updateTier(tierEditingSlug, payload);
@@ -950,6 +966,11 @@
                   <span class="t-label-sm muted">· MB: {t.daily_mb_unlimited ? '∞' : t.daily_mb || 'Global'}</span>
                   <span class="t-label-sm muted">· Slot: {t.slots_unlimited ? '∞' : t.slots || 'Global'}</span>
                 </div>
+                {#if t.is_purchasable}
+                  <div class="tier-summary-tags">
+                    <span class="t-label-sm" style="color:var(--accent, #e4b467);">Dijual · Bln: Rp{(t.price_monthly_idr ?? 0).toLocaleString('id-ID')} · Thn: Rp{(t.price_yearly_idr ?? 0).toLocaleString('id-ID')}</span>
+                  </div>
+                {/if}
 
                 <div class="tier-card-actions">
                   <button type="button" class="btn btn--secondary btn--sm" onclick={() => openEditTier(t)}>
@@ -1124,6 +1145,25 @@
         <label class="check-row"><input type="checkbox" bind:checked={tierDraft.key_unlimited} /><span class="t-body-md">Key unlimited (owner)</span></label>
         <label class="check-row"><input type="checkbox" bind:checked={tierDraft.is_default} /><span class="t-body-md">Jadikan tier default</span></label>
       </div>
+
+      <div class="field__row">
+        <label class="field">
+          <span class="field__label field__label--sm">Harga Bulanan (IDR)</span>
+          <input class="input" type="number" min={0} max={100000000} bind:value={tierDraft.price_monthly_idr} />
+        </label>
+        <label class="field">
+          <span class="field__label field__label--sm">Harga Tahunan (IDR)</span>
+          <input class="input" type="number" min={0} max={1000000000} bind:value={tierDraft.price_yearly_idr} />
+        </label>
+      </div>
+      <label class="field">
+        <span class="field__label field__label--sm">Deskripsi Paket</span>
+        <input class="input" type="text" maxlength={300} bind:value={tierDraft.description} placeholder="Ringkasan benefit untuk halaman Paket & Donasi" />
+      </label>
+      <label class="check-row">
+        <input type="checkbox" bind:checked={tierDraft.is_purchasable} />
+        <span class="t-body-md">Tampilkan &amp; jual di halaman Paket &amp; Donasi (Mayar V2)</span>
+      </label>
 
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" disabled={tierModalBusy} onclick={() => (tierModalOpen = false)}>Batal</button>

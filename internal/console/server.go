@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/billing"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/limits"
 	"github.com/efzynx/banksal/internal/mailer"
@@ -50,6 +51,7 @@ type server struct {
 	lim               *limits.Limits
 	blob              storage.Store
 	mail              mailer.Sender
+	billing           *billing.Service
 	jobs              *indexJobManager
 	uploads           *uploadManager
 	vaultJobs         *indexJobManager
@@ -81,6 +83,7 @@ type Options struct {
 	Limits           *limits.Limits
 	Storage          storage.Store
 	Mailer           mailer.Sender
+	Billing          *billing.Service
 	BYOStorageFactor func(store.UserStorage, string, string) (storage.Store, error)
 	Now              func() time.Time
 }
@@ -119,6 +122,20 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		}
 	}
 
+	billSvc := opts.Billing
+	if billSvc == nil && db != nil {
+		billSvc = billing.NewService(billing.ServiceConfig{
+			DB: db,
+			Client: billing.NewClient(billing.ClientConfig{
+				APIKey: cfg.MayarAPIKey,
+				Env:    cfg.MayarEnv,
+				Now:    opts.Now,
+			}),
+			WebhookSecret: cfg.MayarWebhookSecret,
+			Now:           opts.Now,
+		})
+	}
+
 	sess := auth.NewManager(!cfg.Insecure)
 	s := &server{
 		db:              db,
@@ -126,6 +143,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		lim:             opts.Limits,
 		blob:            opts.Storage,
 		mail:            mailSender,
+		billing:         billSvc,
 		jobs:            newIndexJobManager(opts.Now),
 		uploads:         newUploadManager(opts.Now),
 		vaultJobs:       newIndexJobManager(opts.Now),
@@ -283,6 +301,16 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("DELETE /api/v1/tiers/{slug}", s.apiOwnerMutate(s.handleAPITiersDelete))
 	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))
 	api.Handle("GET /api/v1/events", s.apiOwnerGET(s.handleAPIEvents))
+
+	// Billing Mayar V2 (langganan berperiode + donasi one-time)
+	api.HandleFunc("GET /api/v1/billing/plans", s.handleAPIBillingPlans)
+	api.HandleFunc("GET /api/v1/billing/channels", s.handleAPIBillingChannels)
+	api.Handle("POST /api/v1/billing/checkout", s.apiAccountMutate(s.handleAPIBillingCheckout))
+	api.Handle("GET /api/v1/billing/orders", s.apiAccountGET(s.handleAPIBillingOrdersList))
+	api.Handle("GET /api/v1/billing/orders/{id}", s.apiAccountGET(s.handleAPIBillingOrderGet))
+	api.Handle("GET /api/v1/billing/subscription", s.apiAccountGET(s.handleAPIBillingSubscriptionGet))
+	api.HandleFunc("POST /api/v1/webhooks/mayar", s.handleAPIMayarWebhook)
+	api.Handle("GET /api/v1/admin/billing/transactions", s.apiOwnerGET(s.handleAPIAdminBillingList))
 
 	// Penjelajah storage R2, unggah audio ber-chunk, hapus objek, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))

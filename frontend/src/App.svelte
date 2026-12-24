@@ -14,6 +14,7 @@
   import CollectionsPage from './pages/CollectionsPage.svelte';
   import VaultPage from './pages/VaultPage.svelte';
   import OfflinePage from './pages/OfflinePage.svelte';
+  import PricingPage from './pages/PricingPage.svelte';
   import SayaPage from './pages/SayaPage.svelte';
   import SayaKeysPage from './pages/SayaKeysPage.svelte';
   import AdminDashboardPage from './pages/AdminDashboardPage.svelte';
@@ -43,6 +44,7 @@
     '/koleksi': 'Koleksi Pribadi · BANKSAL',
     '/vault': 'Vault Pribadi & BYO R2 · BANKSAL',
     '/offline': 'Pustaka Offline PWA · BANKSAL',
+    '/paket': 'Paket & Donasi · BANKSAL',
     '/saya': 'Ringkasan Saya · BANKSAL',
     '/saya/key': 'API Key Saya · BANKSAL',
     '/admin': 'Ringkasan Admin · BANKSAL',
@@ -76,7 +78,7 @@
     if (session.loading) return;
 
     if (!session.authenticated) {
-      if (path !== '/masuk' && path !== '/daftar' && path !== '/') {
+      if (path !== '/masuk' && path !== '/daftar' && path !== '/' && path !== '/paket') {
         const intended = `${path}${router.search || ''}`;
         navigate(`/masuk?next=${encodeURIComponent(intended)}`, { replace: true });
       }
@@ -99,6 +101,8 @@
   <main class="auth" id="main">
     <div class="loading-shell">Memeriksa sesi...</div>
   </main>
+{:else if path === '/paket'}
+  <PricingPage />
 {:else if !session.authenticated || path === '/' || path === '/masuk' || path === '/daftar'}
   {#if path === '/daftar' && session.server.registration_open === true}
     <RegisterPage />
@@ -130,6 +134,8 @@
   <VaultPage />
 {:else if path === '/offline'}
   <OfflinePage />
+{:else if path === '/paket'}
+  <PricingPage />
 {:else if path === '/saya'}
   <SayaPage />
 {:else if path === '/saya/key'}

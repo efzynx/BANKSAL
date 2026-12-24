@@ -417,3 +417,43 @@ func TestEnvExampleBoots(t *testing.T) {
 		t.Fatal("R2 terdeteksi terkonfigurasi dari contoh kosong")
 	}
 }
+
+func TestMayarConfigValidation(t *testing.T) {
+	lookup := func(extra map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			if k == "BANKSAL_ADMIN_PASSWORD" {
+				return "sandi-uji", true
+			}
+			if k == "BANKSAL_LIBRARY_DIR" {
+				return "/music", true
+			}
+			v, ok := extra[k]
+			return v, ok
+		}
+	}
+
+	cfg, err := load(lookup(map[string]string{
+		"MAYAR_API_KEY": "test-key",
+		"MAYAR_ENV":     "production",
+		"APP_URL":       "https://banksal.example",
+	}))
+	if err != nil {
+		t.Fatalf("valid mayar config ditolak: %v", err)
+	}
+	if !cfg.MayarConfigured() || cfg.MayarEnv != "production" {
+		t.Fatalf("mayar config salah: %+v", cfg)
+	}
+
+	if _, err := load(lookup(map[string]string{"MAYAR_ENV": "staging"})); err == nil {
+		t.Fatal("MAYAR_ENV=staging seharusnya ditolak")
+	}
+	for _, badURL := range []string{
+		"https://user:pass@banksal.example",
+		"https://banksal.example?x=1",
+		"https://banksal.example#frag",
+	} {
+		if _, err := load(lookup(map[string]string{"APP_URL": badURL})); err == nil {
+			t.Fatalf("APP_URL %q seharusnya ditolak", badURL)
+		}
+	}
+}

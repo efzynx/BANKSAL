@@ -21,7 +21,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 12
+const SchemaVersion = 13
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -431,6 +431,80 @@ CREATE TABLE IF NOT EXISTS pending_blob_deletes (
 	// → versi 12: tabel tiers dinamis (custom tiers > 3) dengan toggle unlimited
 	// per opsi, bypass kuota streaming, BYO R2, dan preset warna badge.
 	{fn: migrateV12CustomTiers},
+	// → versi 13: monetisasi Mayar V2 — kolom harga/status jual pada tiers,
+	// tier_source pada users, tabel billing_transactions, subscriptions, dan
+	// webhook_deliveries (audit + klaim atomik idempoten).
+	{ddl: `
+ALTER TABLE tiers ADD COLUMN price_monthly_idr INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tiers ADD COLUMN price_yearly_idr  INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tiers ADD COLUMN is_purchasable    INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tiers ADD COLUMN description       TEXT    NOT NULL DEFAULT '';
+
+ALTER TABLE users ADD COLUMN tier_source TEXT NOT NULL DEFAULT 'manual';
+
+CREATE TABLE IF NOT EXISTS billing_transactions (
+  id                    TEXT PRIMARY KEY,
+  user_id               INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind                  TEXT NOT NULL,
+  tier_slug             TEXT NOT NULL DEFAULT '',
+  billing_period        TEXT NOT NULL DEFAULT '',
+  amount_idr            INTEGER NOT NULL,
+  channel_code          TEXT NOT NULL,
+  status                TEXT NOT NULL,
+  mayar_invoice_id      TEXT NOT NULL DEFAULT '',
+  mayar_transaction_id  TEXT NOT NULL DEFAULT '',
+  payment_link          TEXT NOT NULL DEFAULT '',
+  instrument_json       TEXT NOT NULL DEFAULT '',
+  instrument_expires_at INTEGER NOT NULL DEFAULT 0,
+  invoice_expires_at    INTEGER NOT NULL DEFAULT 0,
+  period_start          INTEGER NOT NULL DEFAULT 0,
+  period_end            INTEGER NOT NULL DEFAULT 0,
+  last_polled_at        INTEGER NOT NULL DEFAULT 0,
+  poll_count            INTEGER NOT NULL DEFAULT 0,
+  last_error            TEXT NOT NULL DEFAULT '',
+  created_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS billing_tx_mayar_tx_unique
+  ON billing_transactions(mayar_transaction_id)
+  WHERE mayar_transaction_id != '';
+CREATE INDEX IF NOT EXISTS billing_tx_user_created
+  ON billing_transactions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS billing_tx_status_updated
+  ON billing_transactions(status, updated_at ASC);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  user_id              INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  tier_slug            TEXT NOT NULL,
+  status               TEXT NOT NULL,
+  billing_period       TEXT NOT NULL,
+  current_period_start INTEGER NOT NULL,
+  current_period_end   INTEGER NOT NULL,
+  grace_until          INTEGER NOT NULL,
+  last_transaction_id  TEXT NOT NULL DEFAULT '',
+  updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subscriptions_status_period
+  ON subscriptions(status, current_period_end ASC);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id    TEXT UNIQUE,
+  event_type        TEXT NOT NULL DEFAULT '',
+  verified          INTEGER NOT NULL DEFAULT 0,
+  status            TEXT NOT NULL,
+  attempt_count     INTEGER NOT NULL DEFAULT 0,
+  last_error        TEXT NOT NULL DEFAULT '',
+  locked_until      INTEGER NOT NULL DEFAULT 0,
+  sanitized_payload TEXT NOT NULL DEFAULT '',
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  completed_at      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_created
+  ON webhook_deliveries(created_at DESC);
+`,
+	},
 }
 
 // Open membuka database di path, membuat direktorinya bila perlu, memasang

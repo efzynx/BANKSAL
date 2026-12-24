@@ -1,0 +1,902 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	BillingKindSubscription = "subscription"
+	BillingKindDonation     = "donation"
+
+	BillingPeriodMonthly = "monthly"
+	BillingPeriodYearly  = "yearly"
+	BillingPeriodOnce    = "once"
+
+	BillingStatusCreating  = "creating"
+	BillingStatusPending   = "pending"
+	BillingStatusPaid      = "paid"
+	BillingStatusExpired   = "expired"
+	BillingStatusFailed    = "failed"
+	BillingStatusCancelled = "cancelled"
+
+	SubStatusActive  = "active"
+	SubStatusGrace   = "grace"
+	SubStatusExpired = "expired"
+
+	WebhookStatusAuditOnly  = "audit_only"
+	WebhookStatusProcessing = "processing"
+	WebhookStatusCompleted  = "completed"
+	WebhookStatusFailed     = "failed"
+
+	// GracePeriodSeconds adalah masa tenggang 3 hari setelah periode berakhir.
+	GracePeriodSeconds int64 = 3 * 86400
+	// MonthlyPeriodSeconds adalah durasi langganan bulanan (30 hari).
+	MonthlyPeriodSeconds int64 = 30 * 86400
+	// YearlyPeriodSeconds adalah durasi langganan tahunan (365 hari).
+	YearlyPeriodSeconds int64 = 365 * 86400
+)
+
+var (
+	ErrBillingOrderNotFound = errors.New("store: order billing tidak ditemukan")
+	ErrWebhookAlreadyDone   = errors.New("store: webhook sudah selesai diproses")
+	ErrWebhookLeaseActive   = errors.New("store: webhook sedang diproses worker lain")
+)
+
+// BillingTransaction adalah satu baris pada tabel billing_transactions.
+type BillingTransaction struct {
+	ID                  string `json:"id"`
+	UserID              int64  `json:"user_id"`
+	Kind                string `json:"kind"`
+	TierSlug            string `json:"tier_slug,omitempty"`
+	BillingPeriod       string `json:"billing_period,omitempty"`
+	AmountIDR           int64  `json:"amount_idr"`
+	ChannelCode         string `json:"channel_code"`
+	Status              string `json:"status"`
+	MayarInvoiceID      string `json:"mayar_invoice_id,omitempty"`
+	MayarTransactionID  string `json:"mayar_transaction_id,omitempty"`
+	PaymentLink         string `json:"payment_link,omitempty"`
+	InstrumentJSON      string `json:"instrument_json,omitempty"`
+	InstrumentExpiresAt int64  `json:"instrument_expires_at,omitempty"`
+	InvoiceExpiresAt    int64  `json:"invoice_expires_at,omitempty"`
+	PeriodStart         int64  `json:"period_start,omitempty"`
+	PeriodEnd           int64  `json:"period_end,omitempty"`
+	LastPolledAt        int64  `json:"last_polled_at,omitempty"`
+	PollCount           int    `json:"poll_count,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	CreatedAt           int64  `json:"created_at"`
+	UpdatedAt           int64  `json:"updated_at"`
+}
+
+// Subscription adalah satu baris pada tabel subscriptions.
+type Subscription struct {
+	UserID             int64  `json:"user_id"`
+	TierSlug           string `json:"tier_slug"`
+	Status             string `json:"status"`
+	BillingPeriod      string `json:"billing_period"`
+	CurrentPeriodStart int64  `json:"current_period_start"`
+	CurrentPeriodEnd   int64  `json:"current_period_end"`
+	GraceUntil         int64  `json:"grace_until"`
+	LastTransactionID  string `json:"last_transaction_id,omitempty"`
+	UpdatedAt          int64  `json:"updated_at"`
+}
+
+// WebhookDelivery adalah satu baris pada tabel webhook_deliveries.
+type WebhookDelivery struct {
+	ID               int64  `json:"id"`
+	TransactionID    string `json:"transaction_id,omitempty"`
+	EventType        string `json:"event_type"`
+	Verified         bool   `json:"verified"`
+	Status           string `json:"status"`
+	AttemptCount     int    `json:"attempt_count"`
+	LastError        string `json:"last_error,omitempty"`
+	LockedUntil      int64  `json:"locked_until"`
+	SanitizedPayload string `json:"sanitized_payload,omitempty"`
+	CreatedAt        int64  `json:"created_at"`
+	UpdatedAt        int64  `json:"updated_at"`
+	CompletedAt      int64  `json:"completed_at,omitempty"`
+}
+
+const billingTxColumns = `id, user_id, kind, tier_slug, billing_period, amount_idr, channel_code,
+  status, mayar_invoice_id, mayar_transaction_id, payment_link, instrument_json,
+  instrument_expires_at, invoice_expires_at, period_start, period_end,
+  last_polled_at, poll_count, last_error, created_at, updated_at`
+
+func scanBillingTx(row scanner) (*BillingTransaction, error) {
+	var tx BillingTransaction
+	if err := row.Scan(
+		&tx.ID, &tx.UserID, &tx.Kind, &tx.TierSlug, &tx.BillingPeriod, &tx.AmountIDR, &tx.ChannelCode,
+		&tx.Status, &tx.MayarInvoiceID, &tx.MayarTransactionID, &tx.PaymentLink, &tx.InstrumentJSON,
+		&tx.InstrumentExpiresAt, &tx.InvoiceExpiresAt, &tx.PeriodStart, &tx.PeriodEnd,
+		&tx.LastPolledAt, &tx.PollCount, &tx.LastError, &tx.CreatedAt, &tx.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	return &tx, nil
+}
+
+// ListPurchasableTiers mengembalikan tier yang ditandai is_purchasable=1 dan memiliki harga > 0.
+func ListPurchasableTiers(db *sql.DB) ([]TierDef, error) {
+	tiers, err := ListTiers(db)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TierDef, 0, len(tiers))
+	for _, t := range tiers {
+		if t.IsPurchasable && (t.PriceMonthlyIDR > 0 || t.PriceYearlyIDR > 0) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// CreateBillingTransaction menyimpan order baru sebelum memanggil API Mayar.
+func CreateBillingTransaction(db *sql.DB, tx *BillingTransaction) error {
+	if db == nil {
+		return errors.New("store: CreateBillingTransaction: db nil")
+	}
+	now := tx.CreatedAt
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	tx.CreatedAt = now
+	tx.UpdatedAt = now
+	_, err := db.Exec(`
+		INSERT INTO billing_transactions (
+			id, user_id, kind, tier_slug, billing_period, amount_idr, channel_code,
+			status, mayar_invoice_id, mayar_transaction_id, payment_link, instrument_json,
+			instrument_expires_at, invoice_expires_at, period_start, period_end,
+			last_polled_at, poll_count, last_error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tx.ID, tx.UserID, tx.Kind, tx.TierSlug, tx.BillingPeriod, tx.AmountIDR, tx.ChannelCode,
+		tx.Status, tx.MayarInvoiceID, tx.MayarTransactionID, tx.PaymentLink, tx.InstrumentJSON,
+		tx.InstrumentExpiresAt, tx.InvoiceExpiresAt, tx.PeriodStart, tx.PeriodEnd,
+		tx.LastPolledAt, tx.PollCount, tx.LastError, tx.CreatedAt, tx.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("store: simpan billing_transaction %q: %w", tx.ID, err)
+	}
+	return nil
+}
+
+// UpdateBillingTransactionProvider memperbarui metadata Mayar setelah create berhasil.
+func UpdateBillingTransactionProvider(
+	db *sql.DB,
+	id string,
+	status, invoiceID, mayarTxID, link, instrumentJSON string,
+	instrumentExpMs, invoiceExpMs int64,
+	nowUnix int64,
+) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	res, err := db.Exec(`
+		UPDATE billing_transactions
+		SET status = ?,
+		    mayar_invoice_id = ?,
+		    mayar_transaction_id = ?,
+		    payment_link = ?,
+		    instrument_json = ?,
+		    instrument_expires_at = ?,
+		    invoice_expires_at = ?,
+		    last_error = '',
+		    updated_at = ?
+		WHERE id = ?`,
+		status, invoiceID, mayarTxID, link, instrumentJSON,
+		instrumentExpMs, invoiceExpMs, nowUnix, id,
+	)
+	if err != nil {
+		return fmt.Errorf("store: perbarui provider billing_transaction %q: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrBillingOrderNotFound
+	}
+	return nil
+}
+
+// MarkBillingTransactionStatus memperbarui status dan pesan error terakhir.
+func MarkBillingTransactionStatus(db *sql.DB, id, status, lastErr string, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		UPDATE billing_transactions
+		SET status = ?, last_error = ?, updated_at = ?
+		WHERE id = ? AND status != 'paid'`,
+		status, truncateStr(lastErr, 500), nowUnix, id,
+	)
+	return err
+}
+
+// TouchBillingTransactionPoll mencatat waktu polling provider terakhir.
+func TouchBillingTransactionPoll(db *sql.DB, id string, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		UPDATE billing_transactions
+		SET last_polled_at = ?, poll_count = poll_count + 1, updated_at = ?
+		WHERE id = ?`,
+		nowUnix, nowUnix, id,
+	)
+	return err
+}
+
+// FindReusablePendingOrder mencari order pending yang belum kedaluwarsa untuk
+// kombinasi produk + periode + kanal + nominal yang identik.
+func FindReusablePendingOrder(db *sql.DB, userID int64, kind, tierSlug, period, channelCode string, amountIDR, nowMs int64) (*BillingTransaction, error) {
+	row := db.QueryRow(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		WHERE user_id = ?
+		  AND kind = ?
+		  AND tier_slug = ?
+		  AND billing_period = ?
+		  AND channel_code = ?
+		  AND amount_idr = ?
+		  AND status = 'pending'
+		  AND mayar_transaction_id != ''
+		  AND (
+		    (instrument_expires_at > 0 AND instrument_expires_at > ?)
+		    OR (instrument_expires_at = 0 AND (invoice_expires_at = 0 OR invoice_expires_at > ?))
+		  )
+		ORDER BY created_at DESC
+		LIMIT 1`,
+		userID, kind, tierSlug, period, channelCode, amountIDR, nowMs, nowMs,
+	)
+	tx, err := scanBillingTx(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tx, nil
+}
+
+// BillingTransactionByID mengambil order berdasarkan ID internal.
+func BillingTransactionByID(db *sql.DB, id string) (*BillingTransaction, error) {
+	row := db.QueryRow(`SELECT `+billingTxColumns+` FROM billing_transactions WHERE id = ?`, id)
+	tx, err := scanBillingTx(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrBillingOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tx, nil
+}
+
+// BillingTransactionByMayarTxID mencari order berdasarkan transactionId Mayar.
+func BillingTransactionByMayarTxID(db *sql.DB, mayarTxID string) (*BillingTransaction, error) {
+	mayarTxID = strings.TrimSpace(mayarTxID)
+	if mayarTxID == "" {
+		return nil, ErrBillingOrderNotFound
+	}
+	row := db.QueryRow(`SELECT `+billingTxColumns+` FROM billing_transactions WHERE mayar_transaction_id = ?`, mayarTxID)
+	tx, err := scanBillingTx(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrBillingOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tx, nil
+}
+
+// ListBillingTransactionsByUser mengembalikan riwayat transaksi milik satu akun.
+func ListBillingTransactionsByUser(db *sql.DB, userID int64, limit int) ([]*BillingTransaction, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := db.Query(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		WHERE user_id = ?
+		ORDER BY created_at DESC
+		LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*BillingTransaction
+	for rows.Next() {
+		tx, err := scanBillingTx(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tx)
+	}
+	return out, rows.Err()
+}
+
+// ListAllBillingTransactions mengembalikan daftar transaksi terbaru untuk admin.
+func ListAllBillingTransactions(db *sql.DB, limit int) ([]*BillingTransaction, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.Query(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		ORDER BY created_at DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*BillingTransaction
+	for rows.Next() {
+		tx, err := scanBillingTx(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tx)
+	}
+	return out, rows.Err()
+}
+
+// ListPendingBillingTransactions mengembalikan transaksi pending untuk reconciler.
+func ListPendingBillingTransactions(db *sql.DB, limit int) ([]*BillingTransaction, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 25
+	}
+	rows, err := db.Query(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		WHERE status = 'pending' AND mayar_transaction_id != ''
+		ORDER BY last_polled_at ASC, created_at ASC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*BillingTransaction
+	for rows.Next() {
+		tx, err := scanBillingTx(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tx)
+	}
+	return out, rows.Err()
+}
+
+// SubscriptionByUser mengembalikan baris langganan milik user bila ada.
+func SubscriptionByUser(db *sql.DB, userID int64) (*Subscription, error) {
+	var sub Subscription
+	err := db.QueryRow(`
+		SELECT user_id, tier_slug, status, billing_period,
+		       current_period_start, current_period_end, grace_until,
+		       last_transaction_id, updated_at
+		FROM subscriptions WHERE user_id = ?`, userID).Scan(
+		&sub.UserID, &sub.TierSlug, &sub.Status, &sub.BillingPeriod,
+		&sub.CurrentPeriodStart, &sub.CurrentPeriodEnd, &sub.GraceUntil,
+		&sub.LastTransactionID, &sub.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sub, nil
+}
+
+// RecordWebhookAudit mencatat webhook yang belum terverifikasi atau hanya untuk audit.
+func RecordWebhookAudit(db *sql.DB, eventType, sanitizedPayload string, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		INSERT INTO webhook_deliveries (
+			transaction_id, event_type, verified, status, attempt_count,
+			last_error, locked_until, sanitized_payload, created_at, updated_at, completed_at
+		) VALUES (NULL, ?, 0, ?, 1, '', 0, ?, ?, ?, 0)`,
+		truncateStr(eventType, 120),
+		WebhookStatusAuditOnly,
+		truncateStr(sanitizedPayload, 4096),
+		nowUnix,
+		nowUnix,
+	)
+	return err
+}
+
+// ClaimWebhookDelivery melakukan klaim atomik untuk satu transaction_id dengan lease.
+// Mengembalikan ErrWebhookAlreadyDone bila sudah completed, atau ErrWebhookLeaseActive
+// bila worker lain masih memegang lease aktif.
+func ClaimWebhookDelivery(db *sql.DB, txID, eventType, sanitizedPayload string, nowUnix, leaseSeconds int64) error {
+	if txID == "" {
+		return errors.New("store: ClaimWebhookDelivery: txID kosong")
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	if leaseSeconds <= 0 {
+		leaseSeconds = 60
+	}
+	lockedUntil := nowUnix + leaseSeconds
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		status      string
+		curLock     int64
+		hasExisting bool
+	)
+	err = tx.QueryRow(`SELECT status, locked_until FROM webhook_deliveries WHERE transaction_id = ?`, txID).
+		Scan(&status, &curLock)
+	if err == nil {
+		hasExisting = true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	if hasExisting {
+		if status == WebhookStatusCompleted {
+			return ErrWebhookAlreadyDone
+		}
+		if status == WebhookStatusProcessing && curLock > nowUnix {
+			return ErrWebhookLeaseActive
+		}
+		_, err = tx.Exec(`
+			UPDATE webhook_deliveries
+			SET status = ?,
+			    verified = 1,
+			    event_type = CASE WHEN ? != '' THEN ? ELSE event_type END,
+			    sanitized_payload = CASE WHEN ? != '' THEN ? ELSE sanitized_payload END,
+			    attempt_count = attempt_count + 1,
+			    locked_until = ?,
+			    updated_at = ?
+			WHERE transaction_id = ?`,
+			WebhookStatusProcessing,
+			truncateStr(eventType, 120), truncateStr(eventType, 120),
+			truncateStr(sanitizedPayload, 4096), truncateStr(sanitizedPayload, 4096),
+			lockedUntil, nowUnix, txID,
+		)
+	} else {
+		_, err = tx.Exec(`
+			INSERT INTO webhook_deliveries (
+				transaction_id, event_type, verified, status, attempt_count,
+				last_error, locked_until, sanitized_payload, created_at, updated_at, completed_at
+			) VALUES (?, ?, 1, ?, 1, '', ?, ?, ?, ?, 0)`,
+			txID, truncateStr(eventType, 120), WebhookStatusProcessing,
+			lockedUntil, truncateStr(sanitizedPayload, 4096), nowUnix, nowUnix,
+		)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CompleteWebhookDelivery menandai delivery berhasil diproses.
+func CompleteWebhookDelivery(db *sql.DB, txID string, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		UPDATE webhook_deliveries
+		SET status = ?, last_error = '', locked_until = 0, updated_at = ?, completed_at = ?
+		WHERE transaction_id = ?`,
+		WebhookStatusCompleted, nowUnix, nowUnix, txID,
+	)
+	return err
+}
+
+// FailWebhookDelivery menandai delivery gagal agar percobaan berikutnya bisa mengulang.
+func FailWebhookDelivery(db *sql.DB, txID, errMsg string, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	_, err := db.Exec(`
+		UPDATE webhook_deliveries
+		SET status = ?, last_error = ?, locked_until = 0, updated_at = ?
+		WHERE transaction_id = ?`,
+		WebhookStatusFailed, truncateStr(errMsg, 500), nowUnix, txID,
+	)
+	return err
+}
+
+// ListWebhookDeliveries mengembalikan catatan webhook terbaru untuk admin.
+func ListWebhookDeliveries(db *sql.DB, limit int) ([]WebhookDelivery, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.Query(`
+		SELECT id, COALESCE(transaction_id, ''), event_type, verified, status,
+		       attempt_count, last_error, locked_until, sanitized_payload,
+		       created_at, updated_at, completed_at
+		FROM webhook_deliveries
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WebhookDelivery
+	for rows.Next() {
+		var w WebhookDelivery
+		var ver int
+		if err := rows.Scan(
+			&w.ID, &w.TransactionID, &w.EventType, &ver, &w.Status,
+			&w.AttemptCount, &w.LastError, &w.LockedUntil, &w.SanitizedPayload,
+			&w.CreatedAt, &w.UpdatedAt, &w.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		w.Verified = ver != 0
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ApplyBillingFulfillment mengeksekusi fulfillment secara atomik & idempoten
+// setelah status transaksi sudah terverifikasi "paid" dari GET /transactions/{id}.
+func ApplyBillingFulfillment(db *sql.DB, mayarTxID string, verifiedAmount int64, nowUnix int64) (*BillingTransaction, error) {
+	if db == nil {
+		return nil, errors.New("store: ApplyBillingFulfillment: db nil")
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	order, err := scanBillingTx(tx.QueryRow(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		WHERE mayar_transaction_id = ?`, mayarTxID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrBillingOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if order.AmountIDR != verifiedAmount {
+		return nil, fmt.Errorf("store: nominal transaksi tidak cocok (order=%d provider=%d)", order.AmountIDR, verifiedAmount)
+	}
+
+	// Idempoten: jika sudah paid, langsung kembalikan tanpa memperpanjang dua kali.
+	if order.Status == BillingStatusPaid {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return order, nil
+	}
+
+	var periodStart, periodEnd int64
+	var syncedKeys int64
+
+	if order.Kind == BillingKindSubscription {
+		var (
+			vaultGB, vaultUnl, byoEnabled          int
+			dailyTracks, tracksUnl, dailyMB, mbUnl int
+			slots, slotsUnl, keyUnl                int
+			roleStr                                string
+		)
+		if err := tx.QueryRow(`SELECT role FROM users WHERE id = ?`, order.UserID).Scan(&roleStr); err != nil {
+			return nil, fmt.Errorf("store: baca user fulfillment #%d: %w", order.UserID, err)
+		}
+		if err := tx.QueryRow(`
+			SELECT vault_quota_gb, vault_unlimited, byo_enabled,
+			       daily_tracks, daily_tracks_unlimited,
+			       daily_mb, daily_mb_unlimited,
+			       slots, slots_unlimited, key_unlimited
+			FROM tiers WHERE slug = ?`, order.TierSlug).Scan(
+			&vaultGB, &vaultUnl, &byoEnabled,
+			&dailyTracks, &tracksUnl, &dailyMB, &mbUnl,
+			&slots, &slotsUnl, &keyUnl,
+		); err != nil {
+			return nil, fmt.Errorf("store: baca tier fulfillment %q: %w", order.TierSlug, err)
+		}
+
+		// Perpanjangan sebelum habis menambahkan dari current_period_end.
+		var curEnd int64
+		var curStatus string
+		subErr := tx.QueryRow(`
+			SELECT status, current_period_end FROM subscriptions WHERE user_id = ?`, order.UserID).
+			Scan(&curStatus, &curEnd)
+		startBase := nowUnix
+		if subErr == nil && (curStatus == SubStatusActive || curStatus == SubStatusGrace) && curEnd > nowUnix {
+			startBase = curEnd
+		} else if subErr != nil && !errors.Is(subErr, sql.ErrNoRows) {
+			return nil, subErr
+		}
+
+		dur := MonthlyPeriodSeconds
+		if order.BillingPeriod == BillingPeriodYearly {
+			dur = YearlyPeriodSeconds
+		}
+		periodStart = startBase
+		periodEnd = startBase + dur
+		graceUntil := periodEnd + GracePeriodSeconds
+
+		if _, err := tx.Exec(`
+			INSERT INTO subscriptions (
+				user_id, tier_slug, status, billing_period,
+				current_period_start, current_period_end, grace_until,
+				last_transaction_id, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(user_id) DO UPDATE SET
+				tier_slug = excluded.tier_slug,
+				status = excluded.status,
+				billing_period = excluded.billing_period,
+				current_period_start = excluded.current_period_start,
+				current_period_end = excluded.current_period_end,
+				grace_until = excluded.grace_until,
+				last_transaction_id = excluded.last_transaction_id,
+				updated_at = excluded.updated_at`,
+			order.UserID, order.TierSlug, SubStatusActive, order.BillingPeriod,
+			periodStart, periodEnd, graceUntil,
+			order.ID, nowUnix,
+		); err != nil {
+			return nil, fmt.Errorf("store: upsert subscription user #%d: %w", order.UserID, err)
+		}
+
+		if Role(roleStr) != RoleOwner {
+			tierDef := TierDef{
+				VaultQuotaGB:         vaultGB,
+				VaultUnlimited:       vaultUnl != 0,
+				BYOEnabled:           byoEnabled != 0,
+				DailyTracks:          dailyTracks,
+				DailyTracksUnlimited: tracksUnl != 0,
+				DailyMB:              dailyMB,
+				DailyMBUnlimited:     mbUnl != 0,
+				Slots:                slots,
+				SlotsUnlimited:       slotsUnl != 0,
+				KeyUnlimited:         keyUnl != 0,
+			}
+			syncedKeys, err = applyUserTierTemplateTx(tx, order.UserID, order.TierSlug, "subscription", tierDef, nowUnix)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'paid', period_start = ?, period_end = ?, last_error = '', updated_at = ?
+		WHERE id = ?`,
+		periodStart, periodEnd, nowUnix, order.ID,
+	); err != nil {
+		return nil, err
+	}
+
+	kind := "billing_paid"
+	detail := fmt.Sprintf("%s %s Rp%d", order.Kind, order.TierSlug, order.AmountIDR)
+	if order.Kind == BillingKindDonation {
+		kind = "donation_paid"
+		detail = fmt.Sprintf("donation Rp%d", order.AmountIDR)
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, ?, NULL, ?, NULL, ?)`,
+		nowUnix, kind, order.UserID, strings.TrimSpace(detail),
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if syncedKeys > 0 {
+		bumpKeysVersion()
+	}
+	order.Status = BillingStatusPaid
+	order.PeriodStart = periodStart
+	order.PeriodEnd = periodEnd
+	order.UpdatedAt = nowUnix
+	return order, nil
+}
+
+func applyUserTierTemplateTx(tx *sql.Tx, userID int64, tierSlug, tierSource string, tierDef TierDef, nowUnix int64) (int64, error) {
+	quotaBytes := int64(tierDef.VaultQuotaGB) * (1 << 30)
+	if _, err := tx.Exec(`
+		UPDATE users
+		SET tier = ?,
+		    tier_source = ?,
+		    storage_quota_bytes = ?,
+		    byo_storage_enabled = ?,
+		    byo_expires_at = NULL
+		WHERE id = ? AND role != 'owner'`,
+		tierSlug, tierSource, quotaBytes, boolInt(tierDef.BYOEnabled), userID,
+	); err != nil {
+		return 0, fmt.Errorf("store: update user tier fulfillment #%d: %w", userID, err)
+	}
+
+	st := DefaultSettings
+	srows, serr := tx.Query(`SELECT k, v FROM settings WHERE k IN (?, ?)`, SettingKuotaMaksPerKey, SettingBudgetHarian)
+	if serr == nil {
+		for srows.Next() {
+			var k, v string
+			if scErr := srows.Scan(&k, &v); scErr == nil {
+				if n, aerr := strconv.Atoi(strings.TrimSpace(v)); aerr == nil {
+					switch k {
+					case SettingKuotaMaksPerKey:
+						st.KuotaMaksPerKey = clampSetting(k, n)
+					case SettingBudgetHarian:
+						st.BudgetHarian = clampSetting(k, n)
+					}
+				}
+			}
+		}
+		srows.Close()
+	}
+	sync := tierDef.TierKeySync(st, nowUnix)
+	var tracks, mb, slots any
+	if sync.DailyTracks != nil && (*sync.DailyTracks == KeyLimitUnlimited || *sync.DailyTracks > 0) {
+		tracks = *sync.DailyTracks
+	}
+	if sync.DailyMB != nil && (*sync.DailyMB == KeyLimitUnlimited || *sync.DailyMB > 0) {
+		mb = *sync.DailyMB
+	}
+	if sync.Slots != nil && (*sync.Slots == KeyLimitUnlimited || *sync.Slots > 0) {
+		slots = *sync.Slots
+	}
+	res, err := tx.Exec(`
+		UPDATE keys
+		SET unlimited = 0,
+		    daily_tracks = ?,
+		    daily_mb = ?,
+		    slots = ?
+		WHERE user_id = ?
+		  AND revoked_at IS NULL
+		  AND expires_at > ?`,
+		tracks, mb, slots, userID, nowUnix,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: sinkron key fulfillment #%d: %w", userID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// RunBillingExpirySweep mentransisikan subscription active -> grace -> expired.
+// Hanya akun non-owner dengan tier_source = 'subscription' yang diturunkan ke
+// tier is_default; data Vault pribadi tidak pernah dihapus.
+func RunBillingExpirySweep(db *sql.DB, nowUnix int64) (graced int, downgraded int, err error) {
+	if db == nil {
+		return 0, 0, errors.New("store: RunBillingExpirySweep: db nil")
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(`
+		UPDATE subscriptions
+		SET status = ?, updated_at = ?
+		WHERE status = ? AND current_period_end <= ? AND grace_until > ?`,
+		SubStatusGrace, nowUnix, SubStatusActive, nowUnix, nowUnix,
+	)
+	if err != nil {
+		return 0, 0, err
+	}
+	g, _ := res.RowsAffected()
+	graced = int(g)
+
+	rows, err := tx.Query(`
+		SELECT s.user_id, u.role, u.tier_source
+		FROM subscriptions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.status IN ('active', 'grace') AND s.grace_until <= ?`, nowUnix)
+	if err != nil {
+		return 0, 0, err
+	}
+	type expireCandidate struct {
+		userID     int64
+		role       string
+		tierSource string
+	}
+	var cands []expireCandidate
+	for rows.Next() {
+		var c expireCandidate
+		if serr := rows.Scan(&c.userID, &c.role, &c.tierSource); serr != nil {
+			rows.Close()
+			return 0, 0, serr
+		}
+		cands = append(cands, c)
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return 0, 0, rerr
+	}
+	rows.Close()
+
+	if len(cands) > 0 {
+		var (
+			defSlug                                string
+			vaultGB, vaultUnl, byoEnabled          int
+			dailyTracks, tracksUnl, dailyMB, mbUnl int
+			slots, slotsUnl, keyUnl                int
+		)
+		if err := tx.QueryRow(`
+			SELECT slug, vault_quota_gb, vault_unlimited, byo_enabled,
+			       daily_tracks, daily_tracks_unlimited,
+			       daily_mb, daily_mb_unlimited,
+			       slots, slots_unlimited, key_unlimited
+			FROM tiers
+			WHERE is_default = 1
+			ORDER BY sort_order ASC, slug ASC
+			LIMIT 1`).Scan(
+			&defSlug, &vaultGB, &vaultUnl, &byoEnabled,
+			&dailyTracks, &tracksUnl, &dailyMB, &mbUnl,
+			&slots, &slotsUnl, &keyUnl,
+		); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				defSlug = string(TierFree)
+				vaultGB = 1
+			} else {
+				return 0, 0, err
+			}
+		}
+		defTier := TierDef{
+			Slug:                 defSlug,
+			VaultQuotaGB:         vaultGB,
+			VaultUnlimited:       vaultUnl != 0,
+			BYOEnabled:           byoEnabled != 0,
+			DailyTracks:          dailyTracks,
+			DailyTracksUnlimited: tracksUnl != 0,
+			DailyMB:              dailyMB,
+			DailyMBUnlimited:     mbUnl != 0,
+			Slots:                slots,
+			SlotsUnlimited:       slotsUnl != 0,
+			KeyUnlimited:         keyUnl != 0,
+		}
+		var totalSyncedKeys int64
+		for _, c := range cands {
+			if _, err := tx.Exec(`UPDATE subscriptions SET status = ?, updated_at = ? WHERE user_id = ?`,
+				SubStatusExpired, nowUnix, c.userID); err != nil {
+				return 0, 0, err
+			}
+			if Role(c.role) != RoleOwner && c.tierSource == "subscription" {
+				sk, err := applyUserTierTemplateTx(tx, c.userID, defSlug, "subscription", defTier, nowUnix)
+				if err != nil {
+					return 0, 0, err
+				}
+				totalSyncedKeys += sk
+				_, _ = tx.Exec(
+					`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, 'billing_expired', NULL, ?, NULL, ?)`,
+					nowUnix, c.userID, "turun ke tier "+defSlug,
+				)
+				downgraded++
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, 0, err
+		}
+		if totalSyncedKeys > 0 {
+			bumpKeysVersion()
+		}
+		return graced, downgraded, nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return graced, downgraded, nil
+}
+
+func truncateStr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
+}

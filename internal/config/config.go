@@ -110,6 +110,12 @@ type Config struct {
 	SMTPFrom     string // BANKSAL_SMTP_FROM
 	SMTPFromName string // BANKSAL_SMTP_FROM_NAME (default BANKSAL)
 
+	// Konfigurasi billing Mayar V2 (server-only, tidak pernah dikirim ke klien).
+	MayarAPIKey        string // MAYAR_API_KEY
+	MayarEnv           string // MAYAR_ENV — sandbox (default) | production
+	AppURL             string // APP_URL — URL publik aplikasi untuk referensi checkout/webhook
+	MayarWebhookSecret string // MAYAR_WEBHOOK_SECRET — token opsional verifikasi tambahan webhook
+
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
 	MediaConcurrency  int // MEDIA_CONCURRENCY
@@ -150,6 +156,11 @@ func (c *Config) SMTPAnySet() bool {
 		strings.TrimSpace(c.SMTPUser) != "" ||
 		strings.TrimSpace(c.SMTPPass) != "" ||
 		strings.TrimSpace(c.SMTPFrom) != ""
+}
+
+// MayarConfigured melaporkan apakah integrasi billing Mayar V2 memiliki API key.
+func (c *Config) MayarConfigured() bool {
+	return c != nil && strings.TrimSpace(c.MayarAPIKey) != ""
 }
 
 // Durations mengubah field detik menjadi time.Duration.
@@ -243,6 +254,11 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		SMTPFrom:     l.str("BANKSAL_SMTP_FROM", ""),
 		SMTPFromName: l.str("BANKSAL_SMTP_FROM_NAME", defaultSMTPFromName),
 
+		MayarAPIKey:        l.raw("MAYAR_API_KEY", ""),
+		MayarEnv:           strings.ToLower(l.str("MAYAR_ENV", "sandbox")),
+		AppURL:             l.str("APP_URL", ""),
+		MayarWebhookSecret: l.raw("MAYAR_WEBHOOK_SECRET", ""),
+
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),
 		MediaConcurrency:  l.positiveInt("MEDIA_CONCURRENCY", defaultMediaConcurrency),
@@ -279,6 +295,12 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	problems = append(problems, checkAddr("BANKSAL_PORTAL_ADDR", cfg.PortalAddr)...)
 	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
+	if !validChoice(cfg.MayarEnv, "sandbox", "production") {
+		problems = append(problems, fmt.Sprintf("MAYAR_ENV: %q tidak dikenal (pilih sandbox|production)", cfg.MayarEnv))
+	}
+	if cfg.AppURL != "" {
+		problems = append(problems, checkBaseURL("APP_URL", cfg.AppURL)...)
+	}
 	if cfg.PublicBaseURL != "" {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
 	}
@@ -641,6 +663,32 @@ func checkURL(name, v string) []string {
 		return []string{fmt.Sprintf("%s: %q tidak punya host", name, v)}
 	}
 	return nil
+}
+
+// checkBaseURL memastikan v adalah URL http(s) absolut tanpa userinfo, query string,
+// atau fragment.
+func checkBaseURL(name, v string) []string {
+	if errs := checkURL(name, v); len(errs) > 0 {
+		return errs
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %q bukan URL valid (%v)", name, v, err)}
+	}
+	var errs []string
+	if u.Hostname() == "" {
+		errs = append(errs, fmt.Sprintf("%s: %q tidak punya hostname valid", name, v))
+	}
+	if u.User != nil {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat kredensial userinfo", name))
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat query string", name))
+	}
+	if u.Fragment != "" || strings.Contains(v, "#") {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat fragment (#)", name))
+	}
+	return errs
 }
 
 func validChoice(v string, allowed ...string) bool {

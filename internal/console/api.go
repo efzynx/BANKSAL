@@ -46,6 +46,7 @@ type apiUser struct {
 	Tier              string `json:"tier"`
 	TierName          string `json:"tier_name,omitempty"`
 	TierColor         string `json:"tier_color,omitempty"`
+	TierSource        string `json:"tier_source,omitempty"`
 	CanStream         bool   `json:"can_stream"`
 	CanDownload       bool   `json:"can_download"`
 	StorageQuotaBytes int64  `json:"storage_quota_bytes"`
@@ -84,6 +85,7 @@ func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 		Tier:              string(u.Tier),
 		TierName:          tierDef.Name,
 		TierColor:         tierDef.BadgeColor,
+		TierSource:        u.TierSource,
 		CanStream:         isAdmin || tierDef.CanStream,
 		CanDownload:       isAdmin || tierDef.CanDownload,
 		StorageQuotaBytes: u.StorageQuotaBytes,
@@ -100,6 +102,7 @@ type apiServer struct {
 	Dashboard        string `json:"dashboard,omitempty"`
 	RegistrationOpen bool   `json:"registration_open"`
 	EmailConfigured  bool   `json:"email_configured"`
+	BillingEnabled   bool   `json:"billing_enabled"`
 }
 
 type apiError struct {
@@ -174,6 +177,7 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 			Storage:          storageNameForAPI(s.cfg),
 			RegistrationOpen: s.registrationOpen(),
 			EmailConfigured:  s.mail != nil,
+			BillingEnabled:   s.billing != nil && s.billing.Enabled(),
 		},
 	}
 	if !ok {
