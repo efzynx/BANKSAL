@@ -28,6 +28,17 @@
 
   let checkoutOpen = $state(false);
   let checkoutTarget = $state<CheckoutTarget | null>(null);
+  let checkoutOrder = $state<ApiBillingOrder | null>(null);
+
+  const STATUS_LABEL: Record<string, string> = {
+    creating: 'Membuat',
+    pending: 'Menunggu Bayar',
+    awaiting_verification: 'Menunggu Verifikasi',
+    paid: 'Lunas',
+    expired: 'Kedaluwarsa',
+    failed: 'Gagal',
+    cancelled: 'Dibatalkan',
+  };
 
   const DONATION_PRESETS = [20_000, 50_000, 100_000, 250_000];
 
@@ -88,6 +99,7 @@
     }
     const amt = period === 'yearly' ? plan.price_yearly_idr : plan.price_monthly_idr;
     if (!amt || amt <= 0) return;
+    checkoutOrder = null;
     checkoutTarget = {
       kind: 'subscription',
       title: `Paket ${plan.name} (${period === 'yearly' ? 'Tahunan' : 'Bulanan'})`,
@@ -109,12 +121,25 @@
       return;
     }
     errorMsg = '';
+    checkoutOrder = null;
     checkoutTarget = {
       kind: 'donation',
       title: 'Donatur Sukarela BANKSAL',
       billing_period: 'once',
       amount_idr: Math.round(amt),
     };
+    checkoutOpen = true;
+  }
+
+  function reopenOrder(ord: ApiBillingOrder) {
+    checkoutTarget = {
+      kind: ord.kind,
+      title: ord.kind === 'donation' ? 'Donatur Sukarela BANKSAL' : `Paket ${ord.tier_slug || ''}`,
+      tier_slug: ord.tier_slug,
+      billing_period: ord.billing_period,
+      amount_idr: ord.amount_idr,
+    };
+    checkoutOrder = ord;
     checkoutOpen = true;
   }
 </script>
@@ -137,7 +162,7 @@
   {/if}
 
   {#if !loading && !billingEnabled}
-    <Alert kind="info" text="Pembayaran Mayar V2 belum diaktifkan pada server ini. Admin dapat mengaktifkannya melalui MAYAR_API_KEY." />
+    <Alert kind="info" text="Pembayaran belum diaktifkan pada server ini. Admin dapat mengaktifkan QRIS Mandiri atau Mayar V2 di menu Pengaturan → Pembayaran." />
   {/if}
 
   {#if subInfo}
@@ -251,9 +276,11 @@
               <tr>
                 <th>Order</th>
                 <th>Jenis</th>
+                <th>Metode</th>
                 <th>Nominal</th>
                 <th>Status</th>
                 <th>Tanggal</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -261,9 +288,15 @@
                 <tr>
                   <td class="mono">{ord.id}</td>
                   <td>{ord.kind === 'donation' ? 'Donasi' : `${ord.tier_slug || '-'} (${ord.billing_period || '-'})`}</td>
+                  <td>{ord.provider === 'qris_manual' ? 'QRIS Mandiri' : ord.channel_code.toUpperCase()}</td>
                   <td>{fmtIDR(ord.amount_idr)}</td>
-                  <td>{ord.status}</td>
+                  <td>{STATUS_LABEL[ord.status] || ord.status}</td>
                   <td>{fmtDate(ord.created_at)}</td>
+                  <td>
+                    <button type="button" class="btn btn--secondary btn--sm" onclick={() => reopenOrder(ord)}>
+                      {ord.status === 'paid' ? 'Bukti' : 'Detail'}
+                    </button>
+                  </td>
                 </tr>
               {/each}
             </tbody>
@@ -276,8 +309,18 @@
   <NativeCheckoutModal
     open={checkoutOpen}
     target={checkoutTarget}
+    initialOrder={checkoutOrder}
     {channels}
-    onClose={() => (checkoutOpen = false)}
+    onClose={() => {
+      checkoutOpen = false;
+      checkoutOrder = null;
+    }}
+    onUpdated={(updated) => {
+      orders = orders.map((o) => (o.id === updated.id ? updated : o));
+      if (!orders.some((o) => o.id === updated.id)) {
+        orders = [updated, ...orders];
+      }
+    }}
     onSettled={() => void loadAll()}
   />
 {/snippet}

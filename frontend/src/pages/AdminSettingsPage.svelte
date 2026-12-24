@@ -5,6 +5,7 @@
   import Alert from '../components/Alert.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import AdminBillingPanel from '../components/AdminBillingPanel.svelte';
   import {
     api,
     ApiError,
@@ -19,7 +20,7 @@
   import { showToast } from '../lib/toast.svelte';
   import { gb, pct } from '../lib/format';
 
-  type SectionTab = 'all' | 'quotas' | 'budget' | 'access';
+  type SectionTab = 'all' | 'quotas' | 'budget' | 'access' | 'billing';
 
   const BOUNDS: Record<keyof ApiSettingsValues, { min: number; max: number; label: string }> = {
     durasi_maksimal_key: { min: 1, max: 30, label: 'Durasi maksimal' },
@@ -111,6 +112,7 @@
   let invalidField = $state<string | null>(null);
   let savedFeedback = $state('');
   let activeSection = $state<SectionTab>('all');
+  let pendingReviewCount = $state(0);
 
   const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
     free: { key_days: 7, daily_tracks: 20, daily_mb: 1024, slots: 1, unlimited: false, vault_quota_gb: 1, byo_enabled: false },
@@ -411,6 +413,7 @@
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
+      pendingReviewCount = res.pending_billing_review ?? 0;
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat pengaturan.';
     } finally {
@@ -530,6 +533,7 @@
       setRegistrationOpen(Number(norm.allow_registration) === 1);
       budgetUsed = res.budget_used;
       budgetTotal = res.budget_total;
+      pendingReviewCount = res.pending_billing_review ?? 0;
       savedFeedback = 'Pengaturan disimpan. Berlaku untuk request berikutnya.';
       showToast(savedFeedback, 'success');
     } catch (err) {
@@ -592,6 +596,7 @@
           ['quotas', 'Kuota & Key'],
           ['budget', 'Budget & Teknis'],
           ['access', 'Akses Tier'],
+          ['billing', pendingReviewCount > 0 ? `Pembayaran (${pendingReviewCount})` : 'Pembayaran'],
         ] as [id, label]}
           <button
             type="button"
@@ -606,21 +611,26 @@
         {/each}
       </div>
 
-      <div class="set-presets" aria-label="Preset kuota cepat">
-        <span class="t-label-sm muted">Preset:</span>
-        {#each PRESETS as preset (preset.id)}
-          <button
-            type="button"
-            class="set-preset-chip"
-            title={preset.desc}
-            onclick={() => applyPreset(preset.values)}
-          >
-            {preset.label}
-          </button>
-        {/each}
-      </div>
+      {#if activeSection !== 'billing'}
+        <div class="set-presets" aria-label="Preset kuota cepat">
+          <span class="t-label-sm muted">Preset:</span>
+          {#each PRESETS as preset (preset.id)}
+            <button
+              type="button"
+              class="set-preset-chip"
+              title={preset.desc}
+              onclick={() => applyPreset(preset.values)}
+            >
+              {preset.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
+    {#if activeSection === 'billing'}
+      <AdminBillingPanel onPendingCountChange={(n) => (pendingReviewCount = n)} />
+    {:else}
     <!-- Ringkasan status live -->
     <div class="set-summary-strip">
       <div class="set-summary-item">
@@ -1019,6 +1029,7 @@
         <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
       </button>
     </form>
+    {/if}
   {/if}
 
   <ModalDialog
@@ -1162,7 +1173,7 @@
       </label>
       <label class="check-row">
         <input type="checkbox" bind:checked={tierDraft.is_purchasable} />
-        <span class="t-body-md">Tampilkan &amp; jual di halaman Paket &amp; Donasi (Mayar V2)</span>
+        <span class="t-body-md">Tampilkan &amp; jual di halaman Paket &amp; Donasi (QRIS Mandiri / Mayar V2)</span>
       </label>
 
       <div class="modal__footer">

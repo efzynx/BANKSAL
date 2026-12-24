@@ -133,8 +133,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 				Env:    cfg.MayarEnv,
 				Now:    opts.Now,
 			}),
-			WebhookSecret: cfg.MayarWebhookSecret,
-			Now:           opts.Now,
+			WebhookSecret:      cfg.MayarWebhookSecret,
+			FallbackQRISStatic: cfg.QRISStaticPayload,
+			Now:                opts.Now,
 		})
 	}
 
@@ -308,15 +309,20 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/stats", s.apiOwnerGET(s.handleAPIStats))
 	api.Handle("GET /api/v1/events", s.apiOwnerGET(s.handleAPIEvents))
 
-	// Billing Mayar V2 (langganan berperiode + donasi one-time)
+	// Billing multi-provider (Mayar V2 + QRIS Mandiri dinamis verifikasi manual)
 	api.HandleFunc("GET /api/v1/billing/plans", s.handleAPIBillingPlans)
 	api.HandleFunc("GET /api/v1/billing/channels", s.handleAPIBillingChannels)
 	api.Handle("POST /api/v1/billing/checkout", s.apiAccountMutate(s.handleAPIBillingCheckout))
 	api.Handle("GET /api/v1/billing/orders", s.apiAccountGET(s.handleAPIBillingOrdersList))
 	api.Handle("GET /api/v1/billing/orders/{id}", s.apiAccountGET(s.handleAPIBillingOrderGet))
+	api.Handle("POST /api/v1/billing/orders/{id}/confirm", s.apiAccountMutate(s.handleAPIBillingOrderConfirm))
 	api.Handle("GET /api/v1/billing/subscription", s.apiAccountGET(s.handleAPIBillingSubscriptionGet))
 	api.HandleFunc("POST /api/v1/webhooks/mayar", s.handleAPIMayarWebhook)
+	api.Handle("GET /api/v1/admin/billing/config", s.apiOwnerGET(s.handleAPIAdminBillingConfigGet))
+	api.Handle("PUT /api/v1/admin/billing/config", s.apiOwnerMutate(s.handleAPIAdminBillingConfigPut))
 	api.Handle("GET /api/v1/admin/billing/transactions", s.apiOwnerGET(s.handleAPIAdminBillingList))
+	api.Handle("POST /api/v1/admin/billing/orders/{id}/approve", s.apiOwnerMutate(s.handleAPIAdminBillingApprove))
+	api.Handle("POST /api/v1/admin/billing/orders/{id}/reject", s.apiOwnerMutate(s.handleAPIAdminBillingReject))
 
 	// Penjelajah storage R2, unggah audio ber-chunk, hapus objek, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
