@@ -237,6 +237,8 @@ func CreateBillingTransaction(db *sql.DB, tx *BillingTransaction) error {
 }
 
 // UpdateBillingTransactionProvider memperbarui metadata Mayar setelah create berhasil.
+// Hanya memperbarui baris yang masih berstatus 'creating' agar respons lambat tidak
+// menghidupkan kembali reservasi yang sudah dilepas.
 func UpdateBillingTransactionProvider(
 	db *sql.DB,
 	id string,
@@ -258,7 +260,7 @@ func UpdateBillingTransactionProvider(
 		    invoice_expires_at = ?,
 		    last_error = '',
 		    updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND status = 'creating'`,
 		status, invoiceID, mayarTxID, link, instrumentJSON,
 		instrumentExpMs, invoiceExpMs, nowUnix, id,
 	)
@@ -514,21 +516,17 @@ func ReserveBillingOrder(db *sql.DB, order *BillingTransaction, nowUnix, nowMs i
 		nowUnix, order.UserID, order.Provider, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.BaseAmountIDR,
 		nowMs, nowMs,
 	)
-	// Bersihkan reservasi lama milik user ini di semua provider agar order kedaluwarsa tidak memblokir.
+	// Bersihkan reservasi QRIS Mandiri kedaluwarsa & creating stale milik user ini.
+	// Order Mayar pending tidak dilepas paksa sebelum reconciler memeriksa status providernya.
 	_, _ = tx.Exec(`
 		UPDATE billing_transactions
 		SET status = 'expired', last_error = 'reservasi kedaluwarsa', updated_at = ?
 		WHERE user_id = ?
+		  AND provider = 'qris_manual'
 		  AND status = 'pending'
 		  AND invoice_expires_at > 0
-		  AND (
-		    (provider = 'qris_manual' AND invoice_expires_at + ? <= ?)
-		    OR (provider = 'mayar' AND (
-		      (instrument_expires_at > 0 AND instrument_expires_at <= ?)
-		      OR (instrument_expires_at = 0 AND invoice_expires_at <= ?)
-		    ))
-		  )`,
-		nowUnix, order.UserID, QRISConfirmGraceMs, nowMs, nowMs, nowMs,
+		  AND invoice_expires_at + ? <= ?`,
+		nowUnix, order.UserID, QRISConfirmGraceMs, nowMs,
 	)
 	awaitCutoff := nowUnix - QRISAwaitingTimeoutSeconds
 	_, _ = tx.Exec(`
@@ -660,19 +658,8 @@ func ReserveQRISManualOrder(
 		nowUnix, awaitCutoff,
 	)
 
-	// Bersihkan juga reservasi Mayar kedaluwarsa & creating stale milik user ini.
-	_, _ = tx.Exec(`
-		UPDATE billing_transactions
-		SET status = 'expired', last_error = 'reservasi kedaluwarsa', updated_at = ?
-		WHERE user_id = ?
-		  AND provider = 'mayar'
-		  AND status = 'pending'
-		  AND (
-		    (instrument_expires_at > 0 AND instrument_expires_at <= ?)
-		    OR (instrument_expires_at = 0 AND invoice_expires_at > 0 AND invoice_expires_at <= ?)
-		  )`,
-		nowUnix, order.UserID, nowMs, nowMs,
-	)
+	// Hanya bersihkan creating stale milik user ini; jangan melepas order pending Mayar
+	// tanpa verifikasi status provider terlebih dahulu.
 	staleCutoff := nowUnix - CreatingReservationTTLSeconds
 	_, _ = tx.Exec(`
 		UPDATE billing_transactions
@@ -851,8 +838,8 @@ func MarkManualOrderAwaitingVerification(db *sql.DB, orderID string, userID int6
 	return order, nil
 }
 
-// CancelPendingBillingOrder membatalkan order milik userID yang masih berstatus pending.
-// Order paid atau awaiting_verification tidak dapat dibatalkan oleh pengguna.
+// CancelPendingBillingOrder membatalkan order QRIS Mandiri milik userID yang masih berstatus pending.
+// Order Mayar otomatis, paid, atau awaiting_verification tidak dapat dibatalkan manual oleh pengguna.
 func CancelPendingBillingOrder(db *sql.DB, orderID string, userID int64, nowUnix int64) (*BillingTransaction, error) {
 	if db == nil {
 		return nil, errors.New("store: CancelPendingBillingOrder: db nil")
@@ -876,7 +863,7 @@ func CancelPendingBillingOrder(db *sql.DB, orderID string, userID int64, nowUnix
 	if order.UserID != userID {
 		return nil, ErrBillingOrderNotFound
 	}
-	if order.Status != BillingStatusPending {
+	if order.Provider != BillingProviderQRISManual || order.Status != BillingStatusPending {
 		return nil, ErrCannotCancelOrder
 	}
 	const reason = "dibatalkan oleh pengguna"
@@ -1299,7 +1286,7 @@ func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount 
 			if !allowExpired && order.InvoiceExpiresAt > 0 && order.InvoiceExpiresAt <= nowMs {
 				return nil, ErrOrderExpired
 			}
-		case BillingStatusExpired:
+		case BillingStatusExpired, BillingStatusCancelled:
 			if !allowExpired {
 				return nil, ErrOrderExpired
 			}

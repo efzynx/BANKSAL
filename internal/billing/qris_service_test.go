@@ -295,6 +295,40 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 		t.Fatalf("downgrade dari premium ke pro seharusnya ditolak ErrInvalidCheckout, got %v", err)
 	}
 
+	// Bug #1: UpdateBillingTransactionProvider tidak boleh menghidupkan kembali reservasi 'failed'.
+	staleOrd := &store.BillingTransaction{
+		ID: "ord_stale_revive", UserID: bob.ID, Provider: store.BillingProviderMayar,
+		Kind: store.BillingKindDonation, BillingPeriod: store.BillingPeriodOnce,
+		BaseAmountIDR: 15_000, AmountIDR: 15_000, ChannelCode: "va/bni",
+		Status: store.BillingStatusFailed, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+	}
+	if err := store.CreateBillingTransaction(db, staleOrd); err != nil {
+		t.Fatalf("create staleOrd: %v", err)
+	}
+	if err := store.UpdateBillingTransactionProvider(db, staleOrd.ID, store.BillingStatusPending, "inv-s", "tx-s", "https://example.com", "", 0, 0, now.Unix()); !errors.Is(err, store.ErrBillingOrderNotFound) {
+		t.Fatalf("UpdateBillingTransactionProvider pada row failed harus ditolak, got %v", err)
+	}
+
+	// Bug #3: CancelOrder menolak order Mayar; order qris_manual cancelled tetap bisa disetujui terlambat via allowExpired=true.
+	mayarPending := &store.BillingTransaction{
+		ID: "ord_mayar_nocancel", UserID: bob.ID, Provider: store.BillingProviderMayar,
+		Kind: store.BillingKindDonation, BillingPeriod: store.BillingPeriodOnce,
+		BaseAmountIDR: 30_000, AmountIDR: 30_000, ChannelCode: "va/bni",
+		Status: store.BillingStatusPending, MayarTransactionID: "tx-m1",
+		CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
+	}
+	// Reset tx-m1 unik dulu pada ordM atau gunakan id terpisah untuk cek reject cancel.
+	mayarPending.MayarTransactionID = "tx-m-nocancel"
+	if err := store.CreateBillingTransaction(db, mayarPending); err != nil {
+		t.Fatalf("create mayarPending: %v", err)
+	}
+	if _, err := svc.CancelOrder(bob.ID, mayarPending.ID); !errors.Is(err, store.ErrCannotCancelOrder) {
+		t.Fatalf("order Mayar tidak boleh dibatalkan manual, got %v", err)
+	}
+	if appLate, err := svc.ApproveManualOrder(ordC.ID, owner.ID, true); err != nil || appLate.Status != store.BillingStatusPaid {
+		t.Fatalf("approve terlambat order QRIS cancelled gagal: %+v %v", appLate, err)
+	}
+
 	// RuntimeConfig fail-closed bila DB ditutup.
 	_ = db.Close()
 	rtClosed := svc.RuntimeConfig()

@@ -33,7 +33,7 @@
   let cancellingOrderId = $state('');
 
   let activeOrder = $derived(
-    orders.find((o) => o.status === 'pending' || o.status === 'awaiting_verification') ?? null,
+    orders.find((o) => o.status === 'creating' || o.status === 'pending' || o.status === 'awaiting_verification') ?? null,
   );
 
   let activePaidSub = $derived.by(() => {
@@ -53,10 +53,12 @@
     if (curSlug === targetSlug) return 'renew';
     const curSort = subInfo.tier_sort_order ?? 0;
     const targetSort = plan.sort_order ?? 0;
-    const curPlan = plans.find((p) => p.slug.toLowerCase() === curSlug);
+    const curMonthlyPrice =
+      subInfo.tier_price_monthly_idr ??
+      plans.find((p) => p.slug.toLowerCase() === curSlug)?.price_monthly_idr;
     const isLower =
       targetSort < curSort ||
-      (targetSort === curSort && curPlan && plan.price_monthly_idr < curPlan.price_monthly_idr);
+      (targetSort === curSort && curMonthlyPrice !== undefined && plan.price_monthly_idr < curMonthlyPrice);
     return isLower ? 'blocked_downgrade' : 'upgrade';
   }
 
@@ -253,7 +255,7 @@
         </p>
       </div>
       <div class="pr-active-actions">
-        {#if activeOrder.status === 'pending'}
+        {#if activeOrder.provider === 'qris_manual' && activeOrder.status === 'pending'}
           <button
             type="button"
             class="btn btn--secondary btn--sm"
@@ -390,7 +392,7 @@
                     <button type="button" class="btn btn--secondary btn--sm" onclick={() => reopenOrder(ord)}>
                       {ord.status === 'paid' ? 'Struk' : 'Detail'}
                     </button>
-                    {#if ord.status === 'pending'}
+                    {#if ord.provider === 'qris_manual' && ord.status === 'pending'}
                       <button
                         type="button"
                         class="btn btn--secondary btn--sm"

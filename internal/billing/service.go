@@ -750,6 +750,9 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		}
 	}
 	if persistErr != nil {
+		if errors.Is(persistErr, store.ErrBillingOrderNotFound) {
+			slog.Warn("billing: reservasi order telah dilepas sebelum respons provider tersimpan", "order_id", orderID, "mayar_tx", mayarTxID)
+		}
 		return nil, fmt.Errorf("billing: order %s dibuat di provider (tx=%s) namun gagal disimpan lokal: %w", orderID, mayarTxID, persistErr)
 	}
 
@@ -795,7 +798,7 @@ func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (
 		return nil, store.ErrBillingOrderNotFound
 	}
 	nowUnix := s.now().Unix()
-	if order.Provider == store.BillingProviderMayar && s.MayarConfigured() && shouldPoll(order, nowUnix) {
+	if order.Provider == store.BillingProviderMayar && order.MayarTransactionID != "" && order.Status != store.BillingStatusPaid && s.MayarConfigured() && (shouldPoll(order, nowUnix) || order.Status == store.BillingStatusExpired) {
 		_ = store.TouchBillingTransactionPoll(s.db, order.ID, nowUnix)
 		if settled, serr := s.SettleTransaction(ctx, order.MayarTransactionID, "poll"); serr == nil && settled != nil {
 			order = settled
@@ -953,14 +956,14 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSec
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
-	if ord.Status != store.BillingStatusPending {
+	if ord.Status != store.BillingStatusPending && ord.Status != store.BillingStatusExpired {
 		return "ignored", nil
 	}
 	if !s.MayarConfigured() {
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
-	if !shouldPoll(ord, nowUnix) {
+	if ord.Status == store.BillingStatusPending && !shouldPoll(ord, nowUnix) {
 		return "throttled", nil
 	}
 	_ = store.TouchBillingTransactionPoll(s.db, ord.ID, nowUnix)

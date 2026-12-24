@@ -523,7 +523,7 @@
                           Tolak
                         </button>
                       </div>
-                    {:else if tx.provider === 'qris_manual' && tx.status === 'expired'}
+                    {:else if tx.provider === 'qris_manual' && (tx.status === 'expired' || tx.status === 'cancelled')}
                       <button
                         type="button"
                         class="btn btn--secondary btn--sm"

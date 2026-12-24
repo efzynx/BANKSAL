@@ -257,18 +257,10 @@
         err instanceof ApiError
           ? err.detail || err.message
           : 'Gagal memulai checkout pembayaran.';
-      if (err instanceof ApiError && err.status === 409) {
-        try {
-          const listRes = await api.listBillingOrders();
-          const active = listRes.orders.find(
-            (o) => o.status === 'pending' || o.status === 'awaiting_verification',
-          );
-          if (active) {
-            onUpdated?.(active);
-          }
-        } catch {
-          // biarkan pesan error tampil
-        }
+      if (err instanceof ApiError && err.activeOrder) {
+        order = err.activeOrder;
+        payerNote = err.activeOrder.payer_note ?? '';
+        onUpdated?.(err.activeOrder);
       }
     } finally {
       submitting = false;
@@ -467,7 +459,12 @@
           {/if}
         </div>
 
-        {#if order.status === 'expired' || order.status === 'failed' || order.status === 'cancelled'}
+        {#if order.status === 'creating'}
+          <Alert
+            kind="info"
+            text="Transaksi Anda sedang dibuat di provider pembayaran. Mohon tunggu sebentar lalu tekan Cek Status."
+          />
+        {:else if order.status === 'expired' || order.status === 'failed' || order.status === 'cancelled'}
           <Alert
             kind="error"
             text={`Transaksi ${order.status === 'cancelled' ? 'dibatalkan' : order.status}${order.last_error ? `: ${order.last_error}` : ''}. Silakan tutup dan buat transaksi baru.`}
@@ -566,9 +563,9 @@
           </a>
         {/if}
 
-        {#if order.status === 'pending' && confirmCancelOpen}
+        {#if isManualOrder && order.status === 'pending' && confirmCancelOpen}
           <div class="co-cancel-box">
-            <span class="t-body-sm">Batalkan transaksi ini agar Anda bisa membuat pesanan lain?</span>
+            <span class="t-body-sm">Batalkan transaksi ini agar Anda bisa membuat pesanan lain? Jangan melakukan transfer setelah membatalkan transaksi ini.</span>
             <div class="co-qr-actions">
               <button type="button" class="btn btn--secondary btn--sm" disabled={cancellingOrder} onclick={() => (confirmCancelOpen = false)}>
                 Kembali
@@ -581,7 +578,7 @@
         {/if}
 
         <div class="modal__footer co-footer-wrap">
-          {#if order.status === 'pending' && !confirmCancelOpen}
+          {#if isManualOrder && order.status === 'pending' && !confirmCancelOpen}
             <button type="button" class="btn btn--secondary" onclick={() => (confirmCancelOpen = true)}>
               Batalkan Transaksi
             </button>

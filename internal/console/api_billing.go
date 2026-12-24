@@ -291,16 +291,17 @@ func (s *server) handleAPIBillingSubscriptionGet(w http.ResponseWriter, r *http.
 	subActive := sub != nil && ((sub.Status == store.SubStatusActive && nowUnix < sub.CurrentPeriodEnd) || inGrace)
 	accessActive := u.IsOwner() || u.TierSource == "manual" || subActive
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled": s.billing != nil && s.billing.Enabled(),
-		"is_owner":        u.IsOwner(),
-		"tier":            string(u.Tier),
-		"tier_name":       tierDef.Name,
-		"tier_color":      tierDef.BadgeColor,
-		"tier_sort_order": tierDef.SortOrder,
-		"tier_source":     u.TierSource,
-		"access_active":   accessActive,
-		"in_grace":        inGrace,
-		"subscription":    sub,
+		"billing_enabled":        s.billing != nil && s.billing.Enabled(),
+		"is_owner":               u.IsOwner(),
+		"tier":                   string(u.Tier),
+		"tier_name":              tierDef.Name,
+		"tier_color":             tierDef.BadgeColor,
+		"tier_sort_order":        tierDef.SortOrder,
+		"tier_price_monthly_idr": tierDef.PriceMonthlyIDR,
+		"tier_source":            u.TierSource,
+		"access_active":          accessActive,
+		"in_grace":               inGrace,
+		"subscription":           sub,
 	})
 }
 
@@ -323,7 +324,7 @@ func (s *server) handleAPIBillingOrderCancel(w http.ResponseWriter, r *http.Requ
 		if errors.Is(err, store.ErrCannotCancelOrder) {
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "cannot cancel",
-				Detail: "Hanya transaksi yang belum dibayar/dikonfirmasi yang dapat dibatalkan.",
+				Detail: "Hanya transaksi QRIS Mandiri yang belum dibayar atau dikonfirmasi yang dapat dibatalkan.",
 			})
 			return
 		}

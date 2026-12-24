@@ -473,7 +473,7 @@ func TestTierSwitchManualProtectionMissingTxIDAndWebhookRecovery(t *testing.T) {
 	if err != nil || attached.MayarTransactionID != "tx-recovered-1" || attached.Status != "pending" {
 		t.Fatalf("AttachMayarTxToOrder failed: %v %+v", err, attached)
 	}
-	if _, err := store.CancelPendingBillingOrder(db, "ord_orphan1", member.ID, now+6); err != nil {
+	if err := store.MarkBillingTransactionStatus(db, "ord_orphan1", store.BillingStatusCancelled, "test cleanup", now+6); err != nil {
 		t.Fatalf("cancel recovered orphan before next checkout: %v", err)
 	}
 

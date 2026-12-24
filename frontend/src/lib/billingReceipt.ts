@@ -262,10 +262,18 @@ export function printBillingReceipt(order: ApiBillingOrder, user: ApiUser | null
   doc.write(html);
   doc.close();
 
+  let printed = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = () => {
     setTimeout(() => iframe.remove(), 500);
   };
-  iframe.onload = () => {
+  const doPrint = () => {
+    if (printed) return;
+    printed = true;
+    if (fallbackTimer !== undefined) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
+    }
     try {
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
@@ -273,17 +281,9 @@ export function printBillingReceipt(order: ApiBillingOrder, user: ApiUser | null
       cleanup();
     }
   };
+  iframe.onload = doPrint;
   // Fallback apabila onload tidak terpanggil pada browser tertentu.
-  setTimeout(() => {
-    if (document.body.contains(iframe)) {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } finally {
-        cleanup();
-      }
-    }
-  }, 250);
+  fallbackTimer = setTimeout(doPrint, 250);
 }
 
 /**
