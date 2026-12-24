@@ -118,4 +118,76 @@ func TestParseQRISRejectsInvalidInputs(t *testing.T) {
 	if _, err := BuildDynamicQRIS(static, 0); !errors.Is(err, ErrInvalidQRIS) {
 		t.Fatalf("nominal 0 harus ditolak, got %v", err)
 	}
+
+	// CRC valid tapi sub-TLV merchant (tag 26) tidak memiliki GUI sub-tag 00.
+	buildCustom := func(tags ...qrisTLV) string {
+		var b strings.Builder
+		for _, tg := range tags {
+			b.WriteString(tg.tag)
+			if len(tg.value) < 10 {
+				b.WriteByte('0')
+			}
+			b.WriteString(itoa(len(tg.value)))
+			b.WriteString(tg.value)
+		}
+		b.WriteString("6304")
+		body := b.String()
+		return body + CRC16CCITT(body)
+	}
+
+	badMerchant := buildCustom(
+		qrisTLV{"00", "01"},
+		qrisTLV{"01", "11"},
+		qrisTLV{"26", "X"},
+		qrisTLV{"53", "360"},
+		qrisTLV{"58", "ID"},
+		qrisTLV{"59", "MERCHANT"},
+		qrisTLV{"60", "JAKARTA"},
+	)
+	if _, _, err := ParseQRIS(badMerchant); !errors.Is(err, ErrInvalidQRIS) {
+		t.Fatalf("tag 26 invalid harus ditolak, got %v", err)
+	}
+
+	noName := buildCustom(
+		qrisTLV{"00", "01"},
+		qrisTLV{"01", "11"},
+		qrisTLV{"26", "0014ID.CO.QRIS.WWW"},
+		qrisTLV{"53", "360"},
+		qrisTLV{"58", "ID"},
+		qrisTLV{"60", "JAKARTA"},
+	)
+	if _, _, err := ParseQRIS(noName); !errors.Is(err, ErrInvalidQRIS) {
+		t.Fatalf("missing tag 59 harus ditolak, got %v", err)
+	}
+
+	noCity := buildCustom(
+		qrisTLV{"00", "01"},
+		qrisTLV{"01", "11"},
+		qrisTLV{"26", "0014ID.CO.QRIS.WWW"},
+		qrisTLV{"53", "360"},
+		qrisTLV{"58", "ID"},
+		qrisTLV{"59", "MERCHANT"},
+	)
+	if _, _, err := ParseQRIS(noCity); !errors.Is(err, ErrInvalidQRIS) {
+		t.Fatalf("missing tag 60 harus ditolak, got %v", err)
+	}
+
+	// CRC valid tapi payload melebihi batas EMVCo 512 byte.
+	var bigTags []qrisTLV
+	bigTags = append(bigTags,
+		qrisTLV{"00", "01"},
+		qrisTLV{"01", "11"},
+		qrisTLV{"26", "0014ID.CO.QRIS.WWW"},
+		qrisTLV{"53", "360"},
+		qrisTLV{"58", "ID"},
+		qrisTLV{"59", "MERCHANT"},
+		qrisTLV{"60", "JAKARTA"},
+	)
+	for i := 0; i < 6; i++ {
+		bigTags = append(bigTags, qrisTLV{"62", strings.Repeat("A", 80)})
+	}
+	oversized := buildCustom(bigTags...)
+	if _, _, err := ParseQRIS(oversized); !errors.Is(err, ErrInvalidQRIS) {
+		t.Fatalf("payload oversized (%d byte) harus ditolak, got %v", len(oversized), err)
+	}
 }

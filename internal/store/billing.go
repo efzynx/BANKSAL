@@ -61,9 +61,20 @@ const (
 	MaxAuditOnlyWebhooks = 1000
 	// MaxQRISUniqueCode adalah batas atas kode unik acak untuk QRIS Mandiri.
 	MaxQRISUniqueCode = 499
+	// MaxActiveQRISOrdersPerUser membatasi order aktif QRIS Mandiri per akun agar tidak menghabiskan slot kode unik.
+	MaxActiveQRISOrdersPerUser = 3
+	// QRISConfirmGraceMs memberi toleransi 15 menit setelah timer berakhir agar pembeli yang transfer dekat batas waktu tetap bisa konfirmasi.
+	QRISConfirmGraceMs int64 = 15 * 60 * 1000
+	// QRISAwaitingTimeoutSeconds melepaskan reservasi awaiting_verification yang tidak ditinjau selama 72 jam.
+	QRISAwaitingTimeoutSeconds int64 = 72 * 3600
 )
 
-var ErrNoUniqueCodeAvailable = errors.New("store: seluruh kode unik QRIS sedang terpakai, coba lagi sebentar")
+var (
+	ErrNoUniqueCodeAvailable = errors.New("store: seluruh kode unik QRIS sedang terpakai, coba lagi sebentar")
+	ErrTooManyActiveOrders   = errors.New("store: batas maksimum order QRIS aktif tercapai")
+	ErrAmountInUse           = errors.New("store: nominal sedang dipakai transaksi QRIS aktif lain")
+	ErrOrderExpired          = errors.New("store: order QRIS sudah melewati batas waktu")
+)
 
 // BillingTransaction adalah satu baris pada tabel billing_transactions.
 type BillingTransaction struct {
@@ -589,15 +600,25 @@ func ReserveQRISManualOrder(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Hanya bersihkan order 'pending' yang melewati batas waktu; jangan pernah sentuh 'awaiting_verification'.
+	// Bersihkan order QRIS 'pending' yang melewati grace window konfirmasi dan
+	// 'awaiting_verification' yang tidak ditinjau lebih dari 72 jam.
 	_, _ = tx.Exec(`
 		UPDATE billing_transactions
 		SET status = 'expired', last_error = 'waktu bayar QRIS habis', updated_at = ?
 		WHERE provider = 'qris_manual'
 		  AND status = 'pending'
 		  AND invoice_expires_at > 0
-		  AND invoice_expires_at <= ?`,
-		nowUnix, nowMs,
+		  AND invoice_expires_at + ? <= ?`,
+		nowUnix, QRISConfirmGraceMs, nowMs,
+	)
+	awaitCutoff := nowUnix - QRISAwaitingTimeoutSeconds
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'batas waktu verifikasi admin (72 jam) terlewati', updated_at = ?
+		WHERE provider = 'qris_manual'
+		  AND status = 'awaiting_verification'
+		  AND updated_at <= ?`,
+		nowUnix, awaitCutoff,
 	)
 
 	cur, serr := scanBillingTx(tx.QueryRow(`
@@ -617,6 +638,17 @@ func ReserveQRISManualOrder(
 	}
 	if !errors.Is(serr, sql.ErrNoRows) {
 		return nil, serr
+	}
+
+	var userActive int
+	if cerr := tx.QueryRow(`
+		SELECT COUNT(*) FROM billing_transactions
+		WHERE user_id = ? AND provider = 'qris_manual'
+		  AND status IN ('creating', 'pending', 'awaiting_verification')`, order.UserID).Scan(&userActive); cerr != nil {
+		return nil, cerr
+	}
+	if userActive >= MaxActiveQRISOrdersPerUser {
+		return nil, ErrTooManyActiveOrders
 	}
 
 	used := make(map[int64]bool)
@@ -655,7 +687,7 @@ func ReserveQRISManualOrder(
 			return nil, ErrNoUniqueCodeAvailable
 		}
 	} else if used[order.BaseAmountIDR] {
-		return nil, ErrCheckoutInProgress
+		return nil, ErrAmountInUse
 	}
 
 	payable := order.BaseAmountIDR + int64(uniqueCode)
@@ -728,19 +760,21 @@ func MarkManualOrderAwaitingVerification(db *sql.DB, orderID string, userID int6
 		_ = tx.Commit()
 		return order, nil
 	}
-	if order.Status != BillingStatusPending {
+	if order.Status != BillingStatusPending && order.Status != BillingStatusExpired {
 		return nil, fmt.Errorf("store: status order tidak dapat dikonfirmasi (%s)", order.Status)
 	}
-	if order.InvoiceExpiresAt > 0 && order.InvoiceExpiresAt <= nowMs {
-		_, _ = tx.Exec(`UPDATE billing_transactions SET status = 'expired', last_error = 'waktu bayar QRIS habis', updated_at = ? WHERE id = ?`, nowUnix, orderID)
-		_ = tx.Commit()
-		return nil, errors.New("store: waktu pembayaran QRIS sudah berakhir")
+	if order.InvoiceExpiresAt > 0 && order.InvoiceExpiresAt+QRISConfirmGraceMs <= nowMs {
+		if order.Status == BillingStatusPending {
+			_, _ = tx.Exec(`UPDATE billing_transactions SET status = 'expired', last_error = 'waktu bayar QRIS habis', updated_at = ? WHERE id = ?`, nowUnix, orderID)
+			_ = tx.Commit()
+		}
+		return nil, ErrOrderExpired
 	}
 	note := truncateStr(strings.TrimSpace(payerNote), 200)
 	if _, err := tx.Exec(`
 		UPDATE billing_transactions
-		SET status = ?, payer_note = ?, updated_at = ?
-		WHERE id = ? AND status = 'pending'`,
+		SET status = ?, payer_note = ?, last_error = '', updated_at = ?
+		WHERE id = ? AND status IN ('pending', 'expired')`,
 		BillingStatusAwaitingVerification, note, nowUnix, orderID,
 	); err != nil {
 		return nil, err
@@ -839,30 +873,46 @@ func AttachMayarTxToOrder(db *sql.DB, orderID, mayarTxID string, nowUnix int64) 
 	return BillingTransactionByID(db, orderID)
 }
 
-// ExpireAbandonedPendingOrders menandai order pending yang melewati invoice_expires_at
-// sebagai expired (order awaiting_verification tidak pernah kedaluwarsa otomatis).
+// ExpireAbandonedPendingOrders menandai order pending melewati batas waktu (dengan
+// grace konfirmasi untuk QRIS Mandiri) serta order awaiting_verification yang tidak
+// ditinjau lebih dari 72 jam agar reservasi kode unik tidak tertahan selamanya.
 func ExpireAbandonedPendingOrders(db *sql.DB, nowUnix, nowMs int64) (int64, error) {
 	if db == nil {
 		return 0, errors.New("store: ExpireAbandonedPendingOrders: db nil")
 	}
-	res, err := db.Exec(`
+	res1, err := db.Exec(`
 		UPDATE billing_transactions
 		SET status = 'expired', last_error = 'invoice melewati batas waktu', updated_at = ?
 		WHERE status = 'pending'
 		  AND invoice_expires_at > 0
 		  AND (
-		    (provider = 'qris_manual' AND invoice_expires_at <= ?)
+		    (provider = 'qris_manual' AND invoice_expires_at + ? <= ?)
 		    OR (provider = 'mayar' AND (
 		      (invoice_expires_at <= ? AND last_polled_at * 1000 >= invoice_expires_at)
 		      OR (invoice_expires_at + 900000 <= ?)
 		    ))
 		  )`,
-		nowUnix, nowMs, nowMs, nowMs,
+		nowUnix, QRISConfirmGraceMs, nowMs, nowMs, nowMs,
 	)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n1, _ := res1.RowsAffected()
+
+	awaitCutoff := nowUnix - QRISAwaitingTimeoutSeconds
+	res2, err := db.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'batas waktu verifikasi admin (72 jam) terlewati', updated_at = ?
+		WHERE provider = 'qris_manual'
+		  AND status = 'awaiting_verification'
+		  AND updated_at <= ?`,
+		nowUnix, awaitCutoff,
+	)
+	if err != nil {
+		return n1, err
+	}
+	n2, _ := res2.RowsAffected()
+	return n1 + n2, nil
 }
 
 // ListPendingBillingTransactions mengembalikan transaksi pending Mayar yang belum expired untuk reconciler.
@@ -1083,21 +1133,25 @@ func ListWebhookDeliveries(db *sql.DB, limit int) ([]WebhookDelivery, error) {
 // ApplyBillingFulfillment mengeksekusi fulfillment secara atomik & idempoten
 // setelah status transaksi Mayar sudah terverifikasi "paid" dari GET /transactions/{id}.
 func ApplyBillingFulfillment(db *sql.DB, mayarTxID string, verifiedAmount int64, nowUnix int64) (*BillingTransaction, error) {
-	return applyBillingFulfillmentBy(db, `mayar_transaction_id = ?`, mayarTxID, verifiedAmount, nil, nowUnix)
+	return applyBillingFulfillmentBy(db, `mayar_transaction_id = ?`, mayarTxID, verifiedAmount, nil, false, nowUnix, nowUnix*1000)
 }
 
 // ApplyBillingFulfillmentByOrderID mengeksekusi fulfillment manual (owner-only) untuk
-// order QRIS Mandiri secara atomik & idempoten.
-func ApplyBillingFulfillmentByOrderID(db *sql.DB, orderID string, verifiedAmount int64, reviewerID int64, nowUnix int64) (*BillingTransaction, error) {
-	return applyBillingFulfillmentBy(db, `id = ? AND provider = 'qris_manual'`, orderID, verifiedAmount, &reviewerID, nowUnix)
+// order QRIS Mandiri secara atomik & idempoten. Order pending yang sudah melewati
+// invoice_expires_at atau berstatus expired hanya boleh disetujui bila allowExpired=true.
+func ApplyBillingFulfillmentByOrderID(db *sql.DB, orderID string, verifiedAmount int64, reviewerID int64, allowExpired bool, nowUnix, nowMs int64) (*BillingTransaction, error) {
+	return applyBillingFulfillmentBy(db, `id = ? AND provider = 'qris_manual'`, orderID, verifiedAmount, &reviewerID, allowExpired, nowUnix, nowMs)
 }
 
-func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount int64, reviewerID *int64, nowUnix int64) (*BillingTransaction, error) {
+func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount int64, reviewerID *int64, allowExpired bool, nowUnix, nowMs int64) (*BillingTransaction, error) {
 	if db == nil {
 		return nil, errors.New("store: ApplyBillingFulfillment: db nil")
 	}
 	if nowUnix <= 0 {
 		nowUnix = time.Now().Unix()
+	}
+	if nowMs <= 0 {
+		nowMs = nowUnix * 1000
 	}
 
 	tx, err := db.Begin()
@@ -1128,8 +1182,21 @@ func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount 
 		}
 		return order, nil
 	}
-	if reviewerID != nil && order.Status != BillingStatusPending && order.Status != BillingStatusAwaitingVerification {
-		return nil, fmt.Errorf("store: status order tidak dapat disetujui (%s)", order.Status)
+	if reviewerID != nil {
+		switch order.Status {
+		case BillingStatusAwaitingVerification:
+			// Selalu dapat ditinjau owner meskipun timer sudah lewat.
+		case BillingStatusPending:
+			if !allowExpired && order.InvoiceExpiresAt > 0 && order.InvoiceExpiresAt <= nowMs {
+				return nil, ErrOrderExpired
+			}
+		case BillingStatusExpired:
+			if !allowExpired {
+				return nil, ErrOrderExpired
+			}
+		default:
+			return nil, fmt.Errorf("store: status order tidak dapat disetujui (%s)", order.Status)
+		}
 	}
 
 	var periodStart, periodEnd int64

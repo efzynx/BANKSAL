@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -119,30 +120,58 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 		t.Fatalf("tier alice tidak boleh naik sebelum approve, got %s", uAlice.Tier)
 	}
 
-	// Majukan waktu > 15 menit: order pending Bob harus expired, awaiting_verification Alice tetap aman.
+	// Majukan waktu > 15 menit namun masih dalam grace window 15 menit:
+	// - approve pending biasa harus ditolak (ErrOrderExpired),
+	// - Bob masih bisa konfirmasi dalam grace window, atau expired setelah >30 menit.
 	now = now.Add(20 * time.Minute)
+	if _, err := svc.ApproveManualOrder(ordB.ID, owner.ID, false); !errors.Is(err, store.ErrOrderExpired) {
+		t.Fatalf("approve pending lewat deadline harus ditolak tanpa allowExpired, got %v", err)
+	}
 	svc.RunReconciler(context.Background())
 	afterA, _ := store.BillingTransactionByID(db, ordA.ID)
 	afterB, _ := store.BillingTransactionByID(db, ordB.ID)
 	if afterA.Status != store.BillingStatusAwaitingVerification {
 		t.Fatalf("order awaiting_verification tidak boleh expired: %s", afterA.Status)
 	}
+	if afterB.Status != store.BillingStatusPending {
+		t.Fatalf("order pending dalam grace window konfirmasi harus tetap pending: %s", afterB.Status)
+	}
+	now = now.Add(15 * time.Minute) // total 35 menit (> 15 TTL + 15 grace)
+	svc.RunReconciler(context.Background())
+	afterB, _ = store.BillingTransactionByID(db, ordB.ID)
 	if afterB.Status != store.BillingStatusExpired {
-		t.Fatalf("order pending lewat TTL harus expired: %s", afterB.Status)
+		t.Fatalf("order pending lewat TTL+grace harus expired: %s", afterB.Status)
+	}
+	if _, err := svc.ConfirmManualPayment(bob.ID, ordB.ID, "telat"); !errors.Is(err, store.ErrOrderExpired) {
+		t.Fatalf("konfirmasi lewat grace window harus ErrOrderExpired, got %v", err)
 	}
 
 	// Owner menyetujui Alice (dua kali untuk menguji idempotensi).
-	app1, err := svc.ApproveManualOrder(ordA.ID, owner.ID)
+	app1, err := svc.ApproveManualOrder(ordA.ID, owner.ID, false)
 	if err != nil || app1.Status != store.BillingStatusPaid {
 		t.Fatalf("approve alice gagal: %+v %v", app1, err)
 	}
-	app2, err := svc.ApproveManualOrder(ordA.ID, owner.ID)
+	app2, err := svc.ApproveManualOrder(ordA.ID, owner.ID, false)
 	if err != nil || app2.Status != store.BillingStatusPaid || app2.PeriodEnd != app1.PeriodEnd {
 		t.Fatalf("approve kedua harus idempoten: %+v %+v %v", app1, app2, err)
+	}
+	// Owner tetap bisa menyetujui terlambat order expired bila memang dibayar.
+	appB, err := svc.ApproveManualOrder(ordB.ID, owner.ID, true)
+	if err != nil || appB.Status != store.BillingStatusPaid {
+		t.Fatalf("approve terlambat bob gagal: %+v %v", appB, err)
 	}
 	uAlice, _ = store.UserByID(db, alice.ID)
 	if uAlice.Tier != store.Tier("pro") {
 		t.Fatalf("tier alice seharusnya pro, got %s", uAlice.Tier)
+	}
+
+	// Test last_error Mayar tidak bocor ke klien.
+	masked := ToOrderView(&store.BillingTransaction{
+		ID: "ord_x", Provider: store.BillingProviderMayar, Status: store.BillingStatusFailed,
+		LastError: "dial tcp https://api.mayar.io secret diagnostics",
+	}, false)
+	if masked.LastError != "" {
+		t.Fatalf("last_error Mayar tidak boleh bocor ke OrderView: %q", masked.LastError)
 	}
 
 	// Alice buat order Mayar lalu admin mematikan Mayar -> order lama tetap harus bisa di-poll/settle!
@@ -184,5 +213,50 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 	rej, err := svc.RejectManualOrder(ordC.ID, owner.ID, "mutasi tidak ada")
 	if err != nil || rej.Status != store.BillingStatusCancelled {
 		t.Fatalf("reject gagal: %+v %v", rej, err)
+	}
+
+	// Kontensi nominal saat kode unik dimatikan mengembalikan ErrAmountInUse (bukan ErrCheckoutInProgress).
+	if err := store.SaveBillingConfig(db, store.BillingRuntimeConfig{
+		MayarEnabled:      false,
+		QRISManualEnabled: true,
+		QRISStaticPayload: staticQR,
+		QRISUniqueCode:    false,
+		QRISTTLMinutes:    15,
+	}); err != nil {
+		t.Fatalf("save no-unique config: %v", err)
+	}
+	if _, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindDonation, AmountIDR: 25_000, ChannelCode: store.BillingProviderQRISManual,
+	}); err != nil {
+		t.Fatalf("alice donation no-unique: %v", err)
+	}
+	if _, err := svc.CreateCheckout(context.Background(), bob, CheckoutRequest{
+		Kind: store.BillingKindDonation, AmountIDR: 25_000, ChannelCode: store.BillingProviderQRISManual,
+	}); !errors.Is(err, store.ErrAmountInUse) {
+		t.Fatalf("bob same amount no-unique seharusnya ErrAmountInUse, got %v", err)
+	}
+
+	// Timeout 72 jam melepaskan reservasi awaiting_verification.
+	ordWait, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindDonation, AmountIDR: 35_000, ChannelCode: store.BillingProviderQRISManual,
+	})
+	if err != nil {
+		t.Fatalf("alice donation wait: %v", err)
+	}
+	if _, err := svc.ConfirmManualPayment(alice.ID, ordWait.ID, "cek"); err != nil {
+		t.Fatalf("confirm ordWait: %v", err)
+	}
+	now = now.Add(73 * time.Hour)
+	svc.RunReconciler(context.Background())
+	afterWait, _ := store.BillingTransactionByID(db, ordWait.ID)
+	if afterWait.Status != store.BillingStatusExpired {
+		t.Fatalf("awaiting_verification > 72 jam seharusnya expired, got %s", afterWait.Status)
+	}
+
+	// RuntimeConfig fail-closed bila DB ditutup.
+	_ = db.Close()
+	rtClosed := svc.RuntimeConfig()
+	if rtClosed.MayarEnabled || rtClosed.QRISManualEnabled {
+		t.Fatalf("RuntimeConfig error DB seharusnya fail-closed, got %+v", rtClosed)
 	}
 }

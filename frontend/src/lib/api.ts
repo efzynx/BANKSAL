@@ -1399,11 +1399,11 @@ export const api = {
   putAdminBillingConfig: (input: ApiAdminBillingConfigInput) =>
     request<ApiAdminBillingConfigResponse>('PUT', '/api/v1/admin/billing/config', input),
 
-  approveAdminBillingOrder: (id: string) =>
+  approveAdminBillingOrder: (id: string, allowExpired = false) =>
     request<{ order: ApiBillingOrder; pending_review_count: number }>(
       'POST',
       `/api/v1/admin/billing/orders/${encodeURIComponent(id)}/approve`,
-      {},
+      { allow_expired: allowExpired },
     ),
 
   rejectAdminBillingOrder: (id: string, reason?: string) =>

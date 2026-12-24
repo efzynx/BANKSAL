@@ -33,8 +33,10 @@
 
   let transactions = $state<ApiAdminBillingOrder[]>([]);
   let txFilter = $state<'review' | 'all'>('review');
+  let pendingReviewCount = $state(0);
 
   let approveTarget = $state<ApiAdminBillingOrder | null>(null);
+  let approveAllowExpired = $state(false);
   let approveBusy = $state(false);
 
   let rejectTarget = $state<ApiAdminBillingOrder | null>(null);
@@ -62,12 +64,6 @@
     );
   });
 
-  let reviewCount = $derived(
-    transactions.filter(
-      (t) => t.provider === 'qris_manual' && t.status === 'awaiting_verification',
-    ).length,
-  );
-
   function fmtIDR(v: number): string {
     return new Intl.NumberFormat('id-ID', {
       style: 'currency',
@@ -93,7 +89,8 @@
     qrisPayload = next.qris_static_payload ?? '';
     qrisUniqueCode = next.qris_unique_code;
     qrisTTL = next.qris_ttl_minutes || 15;
-    onPendingCountChange?.(next.pending_review_count ?? 0);
+    pendingReviewCount = next.pending_review_count ?? 0;
+    onPendingCountChange?.(pendingReviewCount);
   }
 
   async function loadAll() {
@@ -106,7 +103,8 @@
       ]);
       applyConfig(cfgRes);
       transactions = txRes.transactions ?? [];
-      onPendingCountChange?.(txRes.pending_review_count ?? cfgRes.pending_review_count ?? 0);
+      pendingReviewCount = txRes.pending_review_count ?? cfgRes.pending_review_count ?? 0;
+      onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
       errorMsg =
         err instanceof ApiError ? err.detail || err.message : 'Gagal memuat konfigurasi pembayaran.';
@@ -177,7 +175,8 @@
     try {
       const txRes = await api.listAdminBilling();
       transactions = txRes.transactions ?? [];
-      onPendingCountChange?.(txRes.pending_review_count ?? 0);
+      pendingReviewCount = txRes.pending_review_count ?? 0;
+      onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
       showToast(
         err instanceof ApiError ? err.detail || err.message : 'Gagal memuat ulang transaksi.',
@@ -190,10 +189,12 @@
     if (!approveTarget || approveBusy) return;
     approveBusy = true;
     try {
-      const res = await api.approveAdminBillingOrder(approveTarget.id);
+      const res = await api.approveAdminBillingOrder(approveTarget.id, approveAllowExpired);
       showToast('Transaksi disetujui dan pesanan telah diaktifkan.', 'success');
       approveTarget = null;
-      onPendingCountChange?.(res.pending_review_count);
+      approveAllowExpired = false;
+      pendingReviewCount = res.pending_review_count ?? 0;
+      onPendingCountChange?.(pendingReviewCount);
       await refreshTransactions();
     } catch (err) {
       showToast(
@@ -214,7 +215,8 @@
       showToast('Transaksi ditolak/dibatalkan.', 'info');
       rejectTarget = null;
       rejectReason = '';
-      onPendingCountChange?.(res.pending_review_count);
+      pendingReviewCount = res.pending_review_count ?? 0;
+      onPendingCountChange?.(pendingReviewCount);
       await refreshTransactions();
     } catch (err) {
       showToast(
@@ -360,7 +362,12 @@
           <div class="set-row">
             <div class="set-row__text">
               <span class="setting__label">Kode unik otomatis (+1..+499)</span>
-              <p class="setting__hint">Membedakan nominal setiap transaksi pending agar mudah dicocokkan dengan mutasi.</p>
+              <p class="setting__hint">
+                Membedakan nominal setiap transaksi pending agar mudah dicocokkan dengan mutasi.
+                {#if !qrisUniqueCode}
+                  <strong class="bp-warn"> Nonaktif: hanya 1 pembeli aktif per nominal harga dalam satu waktu.</strong>
+                {/if}
+              </p>
             </div>
             <button
               type="button"
@@ -410,7 +417,7 @@
               class:is-active={txFilter === 'review'}
               onclick={() => (txFilter = 'review')}
             >
-              Perlu Cek{#if reviewCount > 0} ({reviewCount}){/if}
+              Perlu Cek{#if pendingReviewCount > 0} ({pendingReviewCount}){/if}
             </button>
             <button
               type="button"
@@ -471,7 +478,14 @@
                   <td>
                     {#if tx.provider === 'qris_manual' && (tx.status === 'awaiting_verification' || tx.status === 'pending')}
                       <div class="bp-actions">
-                        <button type="button" class="btn btn--primary btn--sm" onclick={() => (approveTarget = tx)}>
+                        <button
+                          type="button"
+                          class="btn btn--primary btn--sm"
+                          onclick={() => {
+                            approveAllowExpired = false;
+                            approveTarget = tx;
+                          }}
+                        >
                           Setujui
                         </button>
                         <button
@@ -485,6 +499,17 @@
                           Tolak
                         </button>
                       </div>
+                    {:else if tx.provider === 'qris_manual' && tx.status === 'expired'}
+                      <button
+                        type="button"
+                        class="btn btn--secondary btn--sm"
+                        onclick={() => {
+                          approveAllowExpired = true;
+                          approveTarget = tx;
+                        }}
+                      >
+                        Setujui Terlambat
+                      </button>
                     {:else}
                       <span class="muted">-</span>
                     {/if}
@@ -500,8 +525,10 @@
 
   <ConfirmDialog
     open={Boolean(approveTarget)}
-    title="Setujui pembayaran QRIS Mandiri?"
-    message="Pastikan dana dengan nominal tepat sudah masuk ke mutasi rekening/merchant Anda sebelum menyetujui."
+    title={approveAllowExpired ? 'Setujui transaksi QRIS yang sudah kedaluwarsa?' : 'Setujui pembayaran QRIS Mandiri?'}
+    message={approveAllowExpired
+      ? 'Order ini sudah melewati batas waktu. Lanjutkan hanya jika mutasi dana dengan nominal tepat benar-benar sudah masuk.'
+      : 'Pastikan dana dengan nominal tepat sudah masuk ke mutasi rekening/merchant Anda sebelum menyetujui.'}
     details={approveTarget
       ? [
           { label: 'Order', value: approveTarget.id },
@@ -510,11 +537,14 @@
           { label: 'Catatan', value: approveTarget.payer_note || '-' },
         ]
       : []}
-    confirmLabel="Ya, Setujui & Aktifkan"
+    confirmLabel={approveAllowExpired ? 'Ya, Setujui Terlambat' : 'Ya, Setujui & Aktifkan'}
     busy={approveBusy}
     onConfirm={confirmApprove}
     onCancel={() => {
-      if (!approveBusy) approveTarget = null;
+      if (!approveBusy) {
+        approveTarget = null;
+        approveAllowExpired = false;
+      }
     }}
   />
 

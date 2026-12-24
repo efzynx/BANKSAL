@@ -49,15 +49,32 @@ func isTwoDigits(s string) bool {
 	return len(s) == 2 && s[0] >= '0' && s[0] <= '9' && s[1] >= '0' && s[1] <= '9'
 }
 
+const (
+	// maxQRISPayloadBytes mengikuti batas spesifikasi EMVCo QRIS (512 byte)
+	// agar payload dinamis tetap dapat di-encode dan dipindai semua aplikasi bank/e-wallet.
+	maxQRISPayloadBytes = 512
+	maxQRISTags         = 64
+)
+
 func parseEMVTags(payload string) ([]qrisTLV, error) {
 	if len(payload) < 12 {
 		return nil, fmt.Errorf("%w: terlalu pendek", ErrInvalidQRIS)
 	}
+	if len(payload) > maxQRISPayloadBytes {
+		return nil, fmt.Errorf("%w: panjang payload melebihi %d byte", ErrInvalidQRIS, maxQRISPayloadBytes)
+	}
 	if strings.ContainsAny(payload, "\r\n\t") {
 		return nil, fmt.Errorf("%w: mengandung karakter baris baru/tab", ErrInvalidQRIS)
 	}
+	return parseEMVSubTags(payload)
+}
+
+func parseEMVSubTags(payload string) ([]qrisTLV, error) {
 	var tags []qrisTLV
 	for i := 0; i < len(payload); {
+		if len(tags) >= maxQRISTags {
+			return nil, fmt.Errorf("%w: jumlah tag melebihi batas (%d)", ErrInvalidQRIS, maxQRISTags)
+		}
 		if i+4 > len(payload) {
 			return nil, fmt.Errorf("%w: header TLV terpotong", ErrInvalidQRIS)
 		}
@@ -110,7 +127,16 @@ func ParseQRIS(raw string) (*QRISInfo, []qrisTLV, error) {
 	for _, t := range tags {
 		num, _ := strconv.Atoi(t.tag)
 		if num >= 26 && num <= 51 && t.value != "" {
-			hasMerchant = true
+			subTags, serr := parseEMVSubTags(t.value)
+			if serr != nil {
+				return nil, nil, fmt.Errorf("%w: sub-TLV merchant tag %s tidak valid", ErrInvalidQRIS, t.tag)
+			}
+			for _, st := range subTags {
+				if st.tag == "00" && strings.TrimSpace(st.value) != "" {
+					hasMerchant = true
+					break
+				}
+			}
 		}
 		switch t.tag {
 		case "01":
@@ -137,13 +163,19 @@ func ParseQRIS(raw string) (*QRISInfo, []qrisTLV, error) {
 		}
 	}
 	if !hasMerchant {
-		return nil, nil, fmt.Errorf("%w: info merchant (tag 26-51) tidak ditemukan", ErrInvalidQRIS)
+		return nil, nil, fmt.Errorf("%w: info merchant (tag 26-51 dengan sub-tag 00 GUI) tidak ditemukan", ErrInvalidQRIS)
 	}
 	if !hasCurrency {
 		return nil, nil, fmt.Errorf("%w: tag mata uang (53) tidak ditemukan", ErrInvalidQRIS)
 	}
 	if !hasCountry {
 		return nil, nil, fmt.Errorf("%w: tag negara (58) tidak ditemukan", ErrInvalidQRIS)
+	}
+	if info.MerchantName == "" {
+		return nil, nil, fmt.Errorf("%w: nama merchant (tag 59) wajib ada", ErrInvalidQRIS)
+	}
+	if info.MerchantCity == "" {
+		return nil, nil, fmt.Errorf("%w: kota merchant (tag 60) wajib ada", ErrInvalidQRIS)
 	}
 	return info, tags, nil
 }
@@ -219,5 +251,9 @@ func BuildDynamicQRIS(staticRaw string, amountIDR int64) (string, error) {
 	}
 	out.WriteString("6304")
 	body := out.String()
-	return body + CRC16CCITT(body), nil
+	result := body + CRC16CCITT(body)
+	if len(result) > maxQRISPayloadBytes {
+		return "", fmt.Errorf("%w: payload QRIS dinamis melebihi %d byte", ErrInvalidQRIS, maxQRISPayloadBytes)
+	}
+	return result, nil
 }

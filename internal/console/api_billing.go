@@ -150,6 +150,16 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 				Error:  "unique code exhausted",
 				Detail: "Slot kode unik QRIS sedang penuh. Mohon coba lagi beberapa menit lagi.",
 			})
+		case errors.Is(err, store.ErrTooManyActiveOrders):
+			writeJSON(w, http.StatusTooManyRequests, apiError{
+				Error:  "too many active orders",
+				Detail: "Anda masih memiliki terlalu banyak transaksi QRIS aktif. Selesaikan atau tunggu transaksi sebelumnya berakhir.",
+			})
+		case errors.Is(err, store.ErrAmountInUse):
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "amount in use",
+				Detail: "Nominal ini sedang digunakan transaksi QRIS aktif pengguna lain. Coba lagi sebentar atau hubungi admin untuk mengaktifkan kode unik.",
+			})
 		case errors.Is(err, billing.ErrInvalidQRIS):
 			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidQRIS.Error()+": ")
 			writeJSON(w, http.StatusBadRequest, apiError{
@@ -354,9 +364,16 @@ func (s *server) handleAPIBillingOrderConfirm(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
 			return
 		}
+		if errors.Is(err, store.ErrOrderExpired) {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "order expired",
+				Detail: "Waktu konfirmasi QRIS sudah berakhir. Jika Anda sudah terlanjur membayar, hubungi admin untuk persetujuan manual.",
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "cannot confirm",
-			Detail: "Order tidak dapat dikonfirmasi (mungkin sudah kedaluwarsa atau bukan QRIS Mandiri).",
+			Detail: "Order tidak dapat dikonfirmasi (mungkin sudah diproses atau bukan QRIS Mandiri).",
 		})
 		return
 	}
@@ -473,6 +490,15 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			})
 			return
 		}
+		if _, berr := billing.BuildDynamicQRIS(cur.QRISStaticPayload, billing.MaxDonationIDR); berr != nil {
+			msg := strings.TrimPrefix(berr.Error(), billing.ErrInvalidQRIS.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid qris",
+				Field:  "qris_static_payload",
+				Detail: "Payload QRIS tidak dapat diubah menjadi dinamis: " + msg,
+			})
+			return
+		}
 	}
 	if cur.QRISManualEnabled {
 		if effectiveQRIS == "" {
@@ -489,6 +515,15 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 				Error:  "invalid qris",
 				Field:  "qris_static_payload",
 				Detail: "Payload QRIS tidak valid: " + msg,
+			})
+			return
+		}
+		if _, berr := billing.BuildDynamicQRIS(effectiveQRIS, billing.MaxDonationIDR); berr != nil {
+			msg := strings.TrimPrefix(berr.Error(), billing.ErrInvalidQRIS.Error()+": ")
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid qris",
+				Field:  "qris_static_payload",
+				Detail: "Payload QRIS tidak dapat diubah menjadi dinamis: " + msg,
 			})
 			return
 		}
@@ -512,10 +547,26 @@ func (s *server) handleAPIAdminBillingApprove(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
 		return
 	}
-	order, err := s.billing.ApproveManualOrder(orderID, owner.ID)
+	var body struct {
+		AllowExpired bool `json:"allow_expired"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeAPIJSON(w, r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+			return
+		}
+	}
+	order, err := s.billing.ApproveManualOrder(orderID, owner.ID, body.AllowExpired)
 	if err != nil {
 		if errors.Is(err, store.ErrBillingOrderNotFound) {
 			writeJSON(w, http.StatusNotFound, apiError{Error: "order not found"})
+			return
+		}
+		if errors.Is(err, store.ErrOrderExpired) {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "order expired",
+				Detail: "Order sudah melewati batas waktu. Gunakan konfirmasi persetujuan terlambat jika dana benar-benar masuk.",
+			})
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, apiError{

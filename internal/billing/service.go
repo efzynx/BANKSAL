@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -77,13 +78,26 @@ func NewService(cfg ServiceConfig) *Service {
 }
 
 // RuntimeConfig membaca toggle provider dan setelan QRIS Mandiri terbaru dari DB.
+// Saat query DB gagal, fail-closed dengan kedua provider dinonaktifkan agar error
+// sementara tidak menghidupkan kembali provider yang sudah dimatikan admin.
 func (s *Service) RuntimeConfig() store.BillingRuntimeConfig {
 	if s == nil || s.db == nil {
-		return store.DefaultBillingRuntimeConfig()
+		return store.BillingRuntimeConfig{
+			MayarEnabled:      false,
+			QRISManualEnabled: false,
+			QRISUniqueCode:    true,
+			QRISTTLMinutes:    store.DefaultQRISTTLMinutes,
+		}
 	}
 	cfg, err := store.LoadBillingConfig(s.db)
 	if err != nil {
-		return store.DefaultBillingRuntimeConfig()
+		slog.Warn("billing: gagal memuat konfigurasi runtime, fail-closed", "error", err.Error())
+		return store.BillingRuntimeConfig{
+			MayarEnabled:      false,
+			QRISManualEnabled: false,
+			QRISUniqueCode:    true,
+			QRISTTLMinutes:    store.DefaultQRISTTLMinutes,
+		}
 	}
 	return cfg
 }
@@ -303,6 +317,13 @@ func ToOrderView(tx *store.BillingTransaction, reused bool) OrderView {
 	if provider == "" {
 		provider = store.BillingProviderMayar
 	}
+	// Jangan bocorkan diagnostik internal provider Mayar ke klien; hanya tampilkan
+	// alasan penolakan/kedaluwarsa yang memang ditujukan bagi pembeli QRIS Mandiri.
+	publicErr := ""
+	if provider == store.BillingProviderQRISManual &&
+		(tx.Status == store.BillingStatusCancelled || tx.Status == store.BillingStatusExpired) {
+		publicErr = tx.LastError
+	}
 	return OrderView{
 		ID:                  tx.ID,
 		Provider:            provider,
@@ -323,7 +344,7 @@ func ToOrderView(tx *store.BillingTransaction, reused bool) OrderView {
 		PeriodEnd:           tx.PeriodEnd,
 		PayerNote:           tx.PayerNote,
 		ReviewedAt:          tx.ReviewedAt,
-		LastError:           tx.LastError,
+		LastError:           publicErr,
 		Reused:              reused,
 		CreatedAt:           tx.CreatedAt,
 		UpdatedAt:           tx.UpdatedAt,
@@ -762,7 +783,8 @@ func (s *Service) ConfirmManualPayment(userID int64, orderID, payerNote string) 
 }
 
 // ApproveManualOrder menyetujui order QRIS Mandiri (owner-only) dan menjalankan fulfillment.
-func (s *Service) ApproveManualOrder(orderID string, reviewerID int64) (*OrderView, error) {
+// Set allowExpired=true hanya bila owner secara eksplisit mengonfirmasi persetujuan order yang telah melewati batas waktu.
+func (s *Service) ApproveManualOrder(orderID string, reviewerID int64, allowExpired bool) (*OrderView, error) {
 	order, err := store.BillingTransactionByID(s.db, orderID)
 	if err != nil {
 		return nil, err
@@ -770,7 +792,8 @@ func (s *Service) ApproveManualOrder(orderID string, reviewerID int64) (*OrderVi
 	if order.Provider != store.BillingProviderQRISManual {
 		return nil, errors.New("billing: hanya order QRIS Mandiri yang dapat disetujui manual")
 	}
-	updated, err := store.ApplyBillingFulfillmentByOrderID(s.db, order.ID, order.AmountIDR, reviewerID, s.now().Unix())
+	now := s.now()
+	updated, err := store.ApplyBillingFulfillmentByOrderID(s.db, order.ID, order.AmountIDR, reviewerID, allowExpired, now.Unix(), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

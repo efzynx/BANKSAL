@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import QRCode from 'qrcode';
   import ModalDialog from './ModalDialog.svelte';
   import Alert from './Alert.svelte';
@@ -123,20 +124,38 @@
     };
   });
 
-  // Reset saat modal dibuka untuk target/order baru.
+  let wasOpen = false;
+  let initializedOrderId = '';
+
+  // Inisialisasi state order hanya saat modal baru dibuka atau berpindah ke order lain,
+  // supaya refresh daftar channel / session tidak menimpa status terbaru hasil polling.
   $effect(() => {
-    if (open) {
-      errorMsg = '';
-      confirmingManual = false;
-      order = initialOrder ? { ...initialOrder } : null;
-      payerNote = initialOrder?.payer_note ?? '';
-      if (channels.length > 0 && !channels.some((c) => c.code === selectedChannel)) {
-        selectedChannel = channels[0].code;
-      }
-      if (!email && session.user?.email) {
-        email = session.user.email;
-      }
-      nowMs = Date.now();
+    const isOpen = open;
+    const initOrd = initialOrder;
+    const initKey = initOrd?.id ?? '';
+    if (isOpen && (!wasOpen || initKey !== initializedOrderId)) {
+      wasOpen = true;
+      initializedOrderId = initKey;
+      untrack(() => {
+        errorMsg = '';
+        confirmingManual = false;
+        order = initOrd ? { ...initOrd } : null;
+        payerNote = initOrd?.payer_note ?? '';
+        if (!email && session.user?.email) {
+          email = session.user.email;
+        }
+        nowMs = Date.now();
+      });
+    } else if (!isOpen && wasOpen) {
+      wasOpen = false;
+      initializedOrderId = '';
+    }
+  });
+
+  // Jaga agar kanal terpilih selalu valid saat daftar kanal dimuat ulang.
+  $effect(() => {
+    if (channels.length > 0 && !channels.some((c) => c.code === selectedChannel)) {
+      selectedChannel = channels[0].code;
     }
   });
 
@@ -274,6 +293,7 @@
     try {
       const res = await api.getBillingOrder(order.id);
       order = res.order;
+      onUpdated?.(res.order);
       if (res.order.status === 'paid') {
         await loadSession();
         showToast('Pembayaran berhasil diverifikasi!', 'success');
