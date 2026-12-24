@@ -1,10 +1,19 @@
-import { api, configureApi, type ApiServerInfo, type ApiSessionResponse, type ApiUser } from './api';
+import {
+  api,
+  configureApi,
+  type ApiServerInfo,
+  type ApiSessionAccount,
+  type ApiSessionResponse,
+  type ApiUser,
+} from './api';
+import { setOfflineAccount } from './offline.svelte';
 
 export interface SessionState {
   loading: boolean;
   authenticated: boolean;
   csrf: string;
   user: ApiUser | null;
+  accounts: ApiSessionAccount[];
   server: ApiServerInfo;
   uptime: string;
   healthy: boolean;
@@ -22,6 +31,7 @@ export const session: SessionState = $state({
   authenticated: false,
   csrf: '',
   user: null,
+  accounts: [],
   server: { ...defaultServer },
   uptime: '',
   healthy: true,
@@ -31,14 +41,36 @@ function applyPayload(data: ApiSessionResponse) {
   session.authenticated = Boolean(data.authenticated && data.user);
   session.csrf = data.csrf ?? '';
   session.user = data.user ?? null;
+  if (data.accounts && data.accounts.length > 0) {
+    session.accounts = data.accounts;
+  } else if (data.authenticated && data.user) {
+    session.accounts = [
+      {
+        id: data.user.id,
+        username: data.user.username,
+        display: data.user.display,
+        avatar_url: data.user.avatar_url,
+        role: data.user.role,
+        tier: data.user.tier,
+        tier_name: data.user.tier_name,
+        tier_color: data.user.tier_color,
+        active: true,
+      },
+    ];
+  } else {
+    session.accounts = [];
+  }
   session.server = data.server ?? { ...defaultServer };
   session.healthy = true;
+  setOfflineAccount(session.user?.id ?? null);
 }
 
 export function clearSession() {
   session.authenticated = false;
   session.csrf = '';
   session.user = null;
+  session.accounts = [];
+  setOfflineAccount(null);
 }
 
 export async function loadSession(): Promise<boolean> {
@@ -63,11 +95,33 @@ export async function signIn(username: string, password: string): Promise<ApiSes
   return data;
 }
 
+export async function addAccount(username: string, password: string): Promise<ApiSessionResponse> {
+  const data = await api.addAccount(username, password);
+  applyPayload(data);
+  session.loading = false;
+  return data;
+}
+
+export async function switchAccount(userId: number): Promise<ApiSessionResponse> {
+  const data = await api.switchAccount(userId);
+  applyPayload(data);
+  session.loading = false;
+  return data;
+}
+
+export async function removeSessionAccount(userId: number): Promise<ApiSessionResponse> {
+  const data = await api.removeSessionAccount(userId);
+  applyPayload(data);
+  session.loading = false;
+  return data;
+}
+
 export async function signUp(input: {
   username: string;
   password: string;
   display_name?: string;
   email?: string;
+  add_account?: boolean;
 }): Promise<ApiSessionResponse> {
   const data = await api.register(input);
   applyPayload(data);
@@ -77,6 +131,21 @@ export async function signUp(input: {
 
 export function updateSessionUser(user: ApiUser) {
   session.user = user;
+  session.accounts = session.accounts.map((a) =>
+    a.id === user.id
+      ? {
+          ...a,
+          username: user.username,
+          display: user.display,
+          avatar_url: user.avatar_url,
+          role: user.role,
+          tier: user.tier,
+          tier_name: user.tier_name,
+          tier_color: user.tier_color,
+          active: true,
+        }
+      : { ...a, active: false },
+  );
 }
 
 export function setSessionCsrf(token: string) {

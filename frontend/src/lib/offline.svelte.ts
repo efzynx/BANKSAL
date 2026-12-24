@@ -9,8 +9,18 @@ import {
   type ApiStreamResponse,
 } from './api';
 
-const AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
-const META_STORAGE_KEY = 'banksal_offline_tracks_v1';
+const LEGACY_AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
+const LEGACY_META_STORAGE_KEY = 'banksal_offline_tracks_v1';
+
+let activeOfflineUserId: number | null = null;
+
+function audioCacheName(): string {
+  return activeOfflineUserId ? `banksal-offline-audio-v2-${activeOfflineUserId}` : LEGACY_AUDIO_CACHE_NAME;
+}
+
+function metaStorageKey(): string {
+  return activeOfflineUserId ? `banksal_offline_tracks_v2:${activeOfflineUserId}` : LEGACY_META_STORAGE_KEY;
+}
 
 // Mencatat origin bucket R2 (utama / BYO) yang memblokir fetch lintas origin
 // pada sesi ini agar unduhan album/playlist berikutnya langsung memakai proxy
@@ -80,10 +90,10 @@ function cacheKeyUrl(trackId: string): string {
   return `${origin}/__banksal_offline/audio/${encodeURIComponent(trackId)}`;
 }
 
-function readMeta(): Record<string, OfflineTrackRecord> {
+function readMeta(key = metaStorageKey()): Record<string, OfflineTrackRecord> {
   if (typeof window === 'undefined') return {};
   try {
-    const raw = window.localStorage.getItem(META_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, OfflineTrackRecord>;
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -92,10 +102,10 @@ function readMeta(): Record<string, OfflineTrackRecord> {
   }
 }
 
-function persistMeta(items: Record<string, OfflineTrackRecord>) {
+function persistMeta(items: Record<string, OfflineTrackRecord>, key = metaStorageKey()) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(items));
+    window.localStorage.setItem(key, JSON.stringify(items));
   } catch {
     // Abaikan bila quota localStorage penuh.
   }
@@ -108,6 +118,20 @@ export const offlineState: OfflineState = $state({
   storageUsedBytes: 0,
   storageQuotaBytes: 0,
 });
+
+/**
+ * Mengisolasi metadata dan cache audio offline PWA per akun agar lagu Vault
+ * pribadi akun sebelumnya tidak pernah terbaca setelah switch/logout akun.
+ */
+export function setOfflineAccount(userId: number | null) {
+  const next = userId && userId > 0 ? userId : null;
+  if (next === activeOfflineUserId) return;
+  activeOfflineUserId = next;
+  offlineState.items = readMeta(metaStorageKey());
+  offlineState.downloading = {};
+  resetOfflineCorsCache();
+  void refreshOfflineEstimate();
+}
 
 export async function refreshOfflineEstimate() {
   if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
@@ -173,7 +197,7 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
       blob = await resp.blob();
     }
 
-    const cache = await window.caches.open(AUDIO_CACHE_NAME);
+    const cache = await window.caches.open(audioCacheName());
     await cache.put(
       cacheKeyUrl(track.id),
       new Response(blob, {
@@ -219,7 +243,7 @@ export async function saveTracksOffline(tracks: ApiPlayerTrack[]): Promise<{ sav
 export async function removeTrackOffline(trackId: string): Promise<void> {
   if (isCacheSupported()) {
     try {
-      const cache = await window.caches.open(AUDIO_CACHE_NAME);
+      const cache = await window.caches.open(audioCacheName());
       await cache.delete(cacheKeyUrl(trackId));
     } catch {
       // Abaikan error cache saat bersih-bersih.
@@ -233,7 +257,7 @@ export async function removeTrackOffline(trackId: string): Promise<void> {
 export async function clearAllOfflineTracks(): Promise<void> {
   if (isCacheSupported()) {
     try {
-      await window.caches.delete(AUDIO_CACHE_NAME);
+      await window.caches.delete(audioCacheName());
     } catch {
       // Abaikan error cache.
     }
@@ -246,7 +270,7 @@ export async function clearAllOfflineTracks(): Promise<void> {
 export async function getOfflineAudioBlobUrl(trackId: string): Promise<string | null> {
   if (!isCacheSupported() || !offlineState.items[trackId]) return null;
   try {
-    const cache = await window.caches.open(AUDIO_CACHE_NAME);
+    const cache = await window.caches.open(audioCacheName());
     const match = await cache.match(cacheKeyUrl(trackId));
     if (!match) return null;
     const blob = await match.blob();

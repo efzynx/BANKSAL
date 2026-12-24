@@ -38,10 +38,23 @@ export interface ApiServerInfo {
   billing_enabled?: boolean;
 }
 
+export interface ApiSessionAccount {
+  id: number;
+  username: string;
+  display: string;
+  avatar_url?: string;
+  role: 'owner' | 'member';
+  tier?: UserTier;
+  tier_name?: string;
+  tier_color?: TierBadgeColor;
+  active: boolean;
+}
+
 export interface ApiSessionResponse {
   authenticated: boolean;
   csrf?: string;
   user?: ApiUser;
+  accounts?: ApiSessionAccount[];
   server: ApiServerInfo;
 }
 
@@ -717,6 +730,25 @@ export const api = {
       { skipUnauthorizedHook: true },
     ),
 
+  addAccount: (username: string, password: string) =>
+    request<ApiSessionResponse>(
+      'POST',
+      '/api/v1/session/accounts',
+      { username, password },
+      { skipUnauthorizedHook: true },
+    ),
+
+  switchAccount: (userId: number) =>
+    request<ApiSessionResponse>('POST', '/api/v1/session/switch', { user_id: userId }),
+
+  removeSessionAccount: (userId: number) =>
+    request<ApiSessionResponse>(
+      'DELETE',
+      `/api/v1/session/accounts/${encodeURIComponent(String(userId))}`,
+      undefined,
+      { skipUnauthorizedHook: true },
+    ),
+
   logout: () =>
     request<ApiSessionResponse>('DELETE', '/api/v1/session', undefined, {
       skipUnauthorizedHook: true,
@@ -838,8 +870,16 @@ export const api = {
     request<{ ok: boolean; message: string }>('POST', '/api/v1/password-reset/request', { email }),
   confirmPasswordReset: (input: { email: string; code: string; new_password: string }) =>
     request<{ ok: boolean }>('POST', '/api/v1/password-reset/confirm', input),
-  register: (input: { username: string; password: string; display_name?: string; email?: string }) =>
-    request<ApiSessionResponse>('POST', '/api/v1/register', input),
+  register: (input: {
+    username: string;
+    password: string;
+    display_name?: string;
+    email?: string;
+    add_account?: boolean;
+  }) =>
+    request<ApiSessionResponse>('POST', '/api/v1/register', input, {
+      skipUnauthorizedHook: input.add_account === true,
+    }),
   deleteAvatar: () => request<{ user: ApiUser }>('DELETE', '/api/v1/me/avatar'),
   uploadAvatar: async (file: Blob) => {
     const headers: Record<string, string> = {

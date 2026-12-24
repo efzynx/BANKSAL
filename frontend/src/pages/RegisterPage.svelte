@@ -5,7 +5,25 @@
   import Alert from '../components/Alert.svelte';
   import { api, ApiError } from '../lib/api';
   import { session, signUp, dashboardPath, setRegistrationOpen } from '../lib/session.svelte';
+  import { resetStorageJobStore } from '../lib/storageJob.svelte';
+  import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
+  import { resetPlayer } from '../lib/player.svelte';
   import { navigate, linkClick } from '../lib/router.svelte';
+  import { showToast } from '../lib/toast.svelte';
+
+  let { addAccountMode = false }: { addAccountMode?: boolean } = $props();
+
+  let backUrl = $derived.by(() => {
+    const sp = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    const next = sp.get('next') ?? '';
+    return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/daftar')
+      ? next
+      : dashboardPath();
+  });
+
+  let loginHref = $derived(
+    addAccountMode ? `/masuk?add=1&next=${encodeURIComponent(backUrl)}` : '/masuk',
+  );
 
   let username = $state('');
   let displayName = $state('');
@@ -62,13 +80,24 @@
     busy = true;
     errorMsg = '';
     try {
-      await signUp({
+      const res = await signUp({
         username: u,
         password,
         display_name: displayName.trim() || undefined,
         email: em || undefined,
+        add_account: addAccountMode || undefined,
       });
-      navigate(dashboardPath(), { replace: true });
+      if (addAccountMode) {
+        resetStorageJobStore();
+        resetStorageUploadStore();
+        resetPlayer();
+        showToast(`Akun baru @${res.user?.username || u} ditambahkan.`, 'success');
+      }
+      const target =
+        addAccountMode && !(res.user?.role !== 'owner' && backUrl.startsWith('/admin'))
+          ? backUrl
+          : dashboardPath();
+      navigate(target, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 403) {
@@ -100,10 +129,13 @@
       <span class="brand__mark" style="width:42px;height:42px">
         <BrandLogo size={42} />
       </span>
-      <h1 class="t-headline-md">Daftar Akun</h1>
+      <h1 class="t-headline-md">{addAccountMode ? 'Daftar Akun Baru' : 'Daftar Akun'}</h1>
     </div>
 
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
+      {#if addAccountMode && session.user && registrationOpen && !errorMsg}
+        <Alert kind="info" text={`Akun baru akan ditambahkan tanpa keluar dari @${session.user.username}.`} />
+      {/if}
       {#if !registrationOpen}
         <Alert kind="error" text="Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun." />
       {:else if errorMsg}
@@ -209,8 +241,14 @@
 
       <button type="submit" class="btn btn--primary btn--block" disabled={formDisabled}>
         <Icon name="person_add" size={15} />
-        <span>{!registrationOpen ? 'Pendaftaran Ditutup' : busy ? 'Mendaftarkan...' : 'Daftar'}</span>
+        <span>{!registrationOpen ? 'Pendaftaran Ditutup' : busy ? 'Mendaftarkan...' : addAccountMode ? 'Daftar & Tambah Akun' : 'Daftar'}</span>
       </button>
+
+      {#if addAccountMode}
+        <button type="button" class="btn btn--ghost btn--block" onclick={() => navigate(backUrl)}>
+          Kembali ke @{session.user?.username || 'beranda'}
+        </button>
+      {/if}
 
       <div class="auth__meta">
         <span class="t-label-sm muted">Akun baru berstatus Free</span>
@@ -220,7 +258,7 @@
 
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
-      <span>Sudah punya akun? <a href="/masuk" onclick={(e) => linkClick(e, '/masuk')}>Masuk</a></span>
+      <span>Sudah punya akun? <a href={loginHref} onclick={(e) => linkClick(e, loginHref)}>Masuk</a></span>
     </div>
   </div>
 

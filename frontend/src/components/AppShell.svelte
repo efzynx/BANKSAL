@@ -2,20 +2,18 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import BrandLogo from './BrandLogo.svelte';
-  import { session, isOwner, signOut } from '../lib/session.svelte';
-  import { storageJob, resetStorageJobStore } from '../lib/storageJob.svelte';
+  import AccountPopover from './AccountPopover.svelte';
+  import { session, isOwner } from '../lib/session.svelte';
+  import { storageJob } from '../lib/storageJob.svelte';
   import {
     storageUpload,
     storageUploadProgress,
-    resetStorageUploadStore,
   } from '../lib/storageUpload.svelte';
-  import { resetPlayer } from '../lib/player.svelte';
   import { themeState, toggleTheme } from '../lib/theme.svelte';
   import { offlineState } from '../lib/offline.svelte';
   import { pct } from '../lib/format';
   import { apiAssetUrl } from '../lib/api';
-  import { linkClick, navigate } from '../lib/router.svelte';
-  import { showToast } from '../lib/toast.svelte';
+  import { linkClick, router } from '../lib/router.svelte';
 
   export type ShellNav = 'player' | 'saya' | 'admin';
   export type ShellActive =
@@ -40,12 +38,14 @@
   }
 
   let { nav, active, children }: Props = $props();
-  let loggingOut = $state(false);
+  let accountMenuOpen = $state(false);
+  let accountMenuPlacement = $state<'rail' | 'topbar'>('rail');
 
   let owner = $derived(isOwner());
   let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
   let uploadProg = $derived(storageUpload.running ? storageUploadProgress() : null);
   let offlineCount = $derived(Object.keys(offlineState.items).length);
+  let accountCount = $derived(session.accounts.length);
 
   let quotaPct = $derived(
     pct(session.user?.storage_used_bytes ?? 0, session.user?.storage_quota_bytes ?? 1),
@@ -53,20 +53,19 @@
   const RING_CIRC = 2 * Math.PI * 18;
   let ringOffset = $derived(RING_CIRC - (RING_CIRC * quotaPct) / 100);
 
-  async function handleLogout() {
-    if (loggingOut) return;
-    loggingOut = true;
-    try {
-      resetStorageJobStore();
-      resetStorageUploadStore();
-      resetPlayer();
-      await signOut();
-      showToast('Sesi diakhiri.', 'info');
-      navigate('/masuk', { replace: true });
-    } finally {
-      loggingOut = false;
+  function toggleAccountMenu(placement: 'rail' | 'topbar') {
+    if (accountMenuOpen && accountMenuPlacement === placement) {
+      accountMenuOpen = false;
+      return;
     }
+    accountMenuPlacement = placement;
+    accountMenuOpen = true;
   }
+
+  $effect(() => {
+    void router.pathname;
+    accountMenuOpen = false;
+  });
 </script>
 
 <a class="skip-link" href="#main">Lewati ke konten</a>
@@ -205,20 +204,25 @@
       </button>
 
       {#if session.user}
-        <a
-          class="rail-btn"
-          href="/saya"
-          title={`Profil ${session.user.display || session.user.username}`}
-          aria-label="Profil dan pengaturan akun"
-          aria-current={active === 'saya' ? 'page' : undefined}
-          onclick={(e) => linkClick(e, '/saya')}
+        <button
+          type="button"
+          class="rail-btn rail-acct-trigger"
+          class:rail-btn--active={active === 'saya' || accountMenuOpen}
+          title={`Akun ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} akun)` : ''}`}
+          aria-label="Menu akun dan beralih akun"
+          aria-haspopup="menu"
+          aria-expanded={accountMenuOpen && accountMenuPlacement === 'rail'}
+          onclick={() => toggleAccountMenu('rail')}
         >
           {#if session.user.avatar_url}
             <img class="rail-avatar" src={apiAssetUrl(session.user.avatar_url)} alt={`Avatar ${session.user.display || session.user.username}`} />
           {:else}
             <Icon name="person" size={18} />
           {/if}
-        </a>
+          {#if accountCount > 1}
+            <span class="rail-acct-count" aria-hidden="true">{accountCount}</span>
+          {/if}
+        </button>
       {/if}
     </div>
   </aside>
@@ -275,19 +279,24 @@
         </span>
 
         {#if session.user}
-          <a
-            class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only"
-            href="/saya"
-            title="Profil & pengaturan akun"
-            aria-label="Profil dan pengaturan akun"
-            onclick={(e) => linkClick(e, '/saya')}
+          <button
+            type="button"
+            class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only rail-acct-trigger"
+            title="Menu akun & beralih akun"
+            aria-label="Menu akun dan beralih akun"
+            aria-haspopup="menu"
+            aria-expanded={accountMenuOpen && accountMenuPlacement === 'topbar'}
+            onclick={() => toggleAccountMenu('topbar')}
           >
             {#if session.user.avatar_url}
               <img class="rail-avatar rail-avatar--sm" src={apiAssetUrl(session.user.avatar_url)} alt="Avatar profil" />
             {:else}
               <Icon name="person" size={16} />
             {/if}
-          </a>
+            {#if accountCount > 1}
+              <span class="rail-acct-count rail-acct-count--sm" aria-hidden="true">{accountCount}</span>
+            {/if}
+          </button>
         {/if}
       </div>
     </header>
@@ -362,4 +371,40 @@
     width: 22px;
     height: 22px;
   }
+
+  .rail-acct-trigger {
+    position: relative;
+  }
+
+  .rail-acct-count {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--on-primary);
+    font-size: 9.5px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--surface);
+  }
+
+  .rail-acct-count--sm {
+    min-width: 14px;
+    height: 14px;
+    font-size: 8.5px;
+    right: -3px;
+    bottom: -3px;
+  }
 </style>
+
+<AccountPopover
+  open={accountMenuOpen}
+  placement={accountMenuPlacement}
+  onClose={() => (accountMenuOpen = false)}
+/>

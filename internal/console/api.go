@@ -26,11 +26,24 @@ import (
 // Aturan yang dipegang: endpoint API tidak pernah merender HTML, tidak pernah
 // mengembalikan 302, dan pesan error tidak membocorkan data (username sama).
 
+type apiSessionAccount struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	Display   string `json:"display"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	Role      string `json:"role"`
+	Tier      string `json:"tier"`
+	TierName  string `json:"tier_name,omitempty"`
+	TierColor string `json:"tier_color,omitempty"`
+	Active    bool   `json:"active"`
+}
+
 type apiSession struct {
-	Authenticated bool      `json:"authenticated"`
-	CSRF          string    `json:"csrf,omitempty"`
-	User          *apiUser  `json:"user,omitempty"`
-	Server        apiServer `json:"server"`
+	Authenticated bool                `json:"authenticated"`
+	CSRF          string              `json:"csrf,omitempty"`
+	User          *apiUser            `json:"user,omitempty"`
+	Accounts      []apiSessionAccount `json:"accounts,omitempty"`
+	Server        apiServer           `json:"server"`
 }
 
 type apiUser struct {
@@ -191,7 +204,206 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 	out.CSRF = sess.CSRF
 	out.User = s.apiUserFor(u)
 	out.Server.Dashboard = s.homePath(sess)
+	st := s.settings()
+	accounts := make([]apiSessionAccount, 0, max(1, len(sess.Accounts)))
+	seen := make(map[int64]bool, len(sess.Accounts))
+	if len(sess.Accounts) == 0 {
+		tierDef := store.ResolveTier(s.db, st, u.Tier)
+		accounts = append(accounts, apiSessionAccount{
+			ID:        u.ID,
+			Username:  u.Username,
+			Display:   u.DisplayName,
+			AvatarURL: out.User.AvatarURL,
+			Role:      string(u.Role),
+			Tier:      string(u.Tier),
+			TierName:  tierDef.Name,
+			TierColor: tierDef.BadgeColor,
+			Active:    true,
+		})
+	} else {
+		for _, slot := range sess.Accounts {
+			uid := slot.Who.UserID
+			if uid <= 0 || seen[uid] {
+				continue
+			}
+			var acctUser *store.User
+			if uid == u.ID {
+				acctUser = u
+			} else {
+				var gerr error
+				acctUser, gerr = store.UserByID(s.db, uid)
+				if gerr != nil || !acctUser.Active() {
+					continue
+				}
+			}
+			seen[uid] = true
+			tierDef := store.ResolveTier(s.db, st, acctUser.Tier)
+			avatarURL := ""
+			if acctUser.AvatarUpdatedAt > 0 {
+				avatarURL = "/api/v1/users/" + strconv.FormatInt(acctUser.ID, 10) + "/avatar?v=" + strconv.FormatInt(acctUser.AvatarUpdatedAt, 10)
+			}
+			accounts = append(accounts, apiSessionAccount{
+				ID:        acctUser.ID,
+				Username:  acctUser.Username,
+				Display:   acctUser.DisplayName,
+				AvatarURL: avatarURL,
+				Role:      string(acctUser.Role),
+				Tier:      string(acctUser.Tier),
+				TierName:  tierDef.Name,
+				TierColor: tierDef.BadgeColor,
+				Active:    uid == u.ID,
+			})
+		}
+	}
+	out.Accounts = accounts
 	return out
+}
+
+// handleAPISessionAddAccount menambahkan akun terverifikasi baru ke sesi browser
+// aktif tanpa menghapus akun sebelumnya (khusus cookie sesi + CSRF).
+func (s *server) handleAPISessionAddAccount(w http.ResponseWriter, r *http.Request) {
+	if isBearerRequest(r) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+		return
+	}
+	curSess, ok := s.sess.Get(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: "Sesi belum aktif. Silakan masuk terlebih dahulu."})
+		return
+	}
+	if !apiCheckCSRF(r, curSess) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+		return
+	}
+	ip := s.clientIP(r)
+	if wait := s.login.Locked(ip); wait > 0 {
+		w.Header().Set("Retry-After", itoa64(int64(wait/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts"})
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
+		return
+	}
+	u, ok := s.loginAttempt(w, r, strings.TrimSpace(body.Username), body.Password)
+	if !ok {
+		s.login.Failed(ip)
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "invalid credentials", Detail: "Username atau kata sandi salah."})
+		return
+	}
+	s.login.Reset(ip)
+	nextSess, err := s.sess.AddOrSwitchAccount(w, r, curSess.Token, auth.Identity{
+		UserID:   u.ID,
+		Username: u.Username,
+		Role:     string(u.Role),
+	})
+	if err != nil {
+		if errors.Is(err, auth.ErrSessionAccountLimit) {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "account_limit_reached",
+				Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+			})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return
+	}
+	_ = store.TouchUserLogin(s.db, u.ID)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.sessionPayloadFor(nextSess, true))
+}
+
+// handleAPISessionSwitch mengganti akun aktif pada sesi browser saat ini.
+func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) {
+	if isBearerRequest(r) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+		return
+	}
+	curSess, ok := s.sess.Get(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return
+	}
+	if !apiCheckCSRF(r, curSess) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+		return
+	}
+	var body struct {
+		UserID int64 `json:"user_id"`
+	}
+	if err := decodeAPIJSON(w, r, &body); err != nil || body.UserID <= 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid user_id"})
+		return
+	}
+	target, err := store.UserByID(s.db, body.UserID)
+	if err != nil || !target.Active() {
+		_, hasMore, _ := s.sess.RemoveAccount(w, r, curSess.Token, body.UserID)
+		if !hasMore {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "account_unavailable", Detail: "Akun tidak lagi aktif."})
+			return
+		}
+		writeJSON(w, http.StatusConflict, apiError{Error: "account_unavailable", Detail: "Akun sudah dinonaktifkan atau dihapus."})
+		return
+	}
+	nextSess, err := s.sess.SwitchAccount(w, r, curSess.Token, body.UserID)
+	if err != nil {
+		if errors.Is(err, auth.ErrSessionAccountNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: "Akun belum masuk pada sesi ini."})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.sessionPayloadFor(nextSess, true))
+}
+
+// handleAPISessionAccountDelete mengeluarkan satu akun dari sesi browser aktif.
+func (s *server) handleAPISessionAccountDelete(w http.ResponseWriter, r *http.Request) {
+	if isBearerRequest(r) {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required"})
+		return
+	}
+	curSess, ok := s.sess.Get(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return
+	}
+	if !apiCheckCSRF(r, curSess) {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+		return
+	}
+	userID, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || userID <= 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid user_id"})
+		return
+	}
+	nextSess, hasMore, err := s.sess.RemoveAccount(w, r, curSess.Token, userID)
+	if err != nil {
+		if errors.Is(err, auth.ErrSessionAccountNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session"})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !hasMore {
+		writeJSON(w, http.StatusOK, apiSession{Authenticated: false, Server: apiServer{
+			Version:          Version,
+			Library:          config.LibraryLocal,
+			Storage:          storageNameForAPI(s.cfg),
+			RegistrationOpen: s.registrationOpen(),
+			EmailConfigured:  s.mail != nil,
+			BillingEnabled:   s.billing != nil && s.billing.Enabled(),
+		}})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.sessionPayloadFor(nextSess, true))
 }
 
 // handleAPISessionPost menukar username+kata sandi dengan sesi. Rate limit
@@ -256,6 +468,7 @@ func (s *server) handleAPISessionDelete(w http.ResponseWriter, r *http.Request) 
 		Storage:          storageNameForAPI(s.cfg),
 		RegistrationOpen: s.registrationOpen(),
 		EmailConfigured:  s.mail != nil,
+		BillingEnabled:   s.billing != nil && s.billing.Enabled(),
 	}})
 }
 

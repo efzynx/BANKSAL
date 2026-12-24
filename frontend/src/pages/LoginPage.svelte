@@ -3,10 +3,29 @@
   import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
   import { api, ApiError } from '../lib/api';
-  import { session, signIn, dashboardPath } from '../lib/session.svelte';
+  import { session, signIn, addAccount, dashboardPath } from '../lib/session.svelte';
+  import { resetStorageJobStore, resumeStorageJob } from '../lib/storageJob.svelte';
+  import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
+  import { resetPlayer } from '../lib/player.svelte';
   import { navigate, linkClick } from '../lib/router.svelte';
+  import { showToast } from '../lib/toast.svelte';
 
-  let { closedRegistrationNotice = false }: { closedRegistrationNotice?: boolean } = $props();
+  let {
+    closedRegistrationNotice = false,
+    addAccountMode = false,
+  }: { closedRegistrationNotice?: boolean; addAccountMode?: boolean } = $props();
+
+  let backUrl = $derived.by(() => {
+    const sp = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    const next = sp.get('next') ?? '';
+    return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/masuk')
+      ? next
+      : dashboardPath();
+  });
+
+  let registerHref = $derived(
+    addAccountMode ? `/daftar?add=1&next=${encodeURIComponent(backUrl)}` : '/daftar',
+  );
 
   let username = $state('');
   let password = $state('');
@@ -134,11 +153,24 @@
     busy = true;
     errorMsg = '';
     try {
-      await signIn(u, password);
       const sp = new URLSearchParams(window.location.search);
       const next = sp.get('next') ?? '';
       const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
-      navigate(safeNext, { replace: true });
+      if (addAccountMode) {
+        const res = await addAccount(u, password);
+        resetStorageJobStore();
+        resetStorageUploadStore();
+        resetPlayer();
+        if (res.user?.role === 'owner') {
+          void resumeStorageJob();
+        }
+        showToast(`Akun @${res.user?.username || u} ditambahkan.`, 'success');
+        const target = res.user?.role !== 'owner' && safeNext.startsWith('/admin') ? dashboardPath() : safeNext;
+        navigate(target, { replace: true });
+      } else {
+        await signIn(u, password);
+        navigate(safeNext, { replace: true });
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 429) {
@@ -146,6 +178,8 @@
           errorMsg = `Terlalu banyak percobaan gagal. Coba lagi dalam ${formatCountdown(retrySeconds)}.`;
         } else if (err.status === 401) {
           errorMsg = 'Username atau kata sandi salah.';
+        } else if (err.status === 409) {
+          errorMsg = err.detail || 'Batas jumlah akun per sesi telah tercapai.';
         } else {
           errorMsg = err.detail || 'Gagal masuk. Coba lagi.';
         }
@@ -169,7 +203,7 @@
         <BrandLogo size={42} />
       </span>
       <h1 class="t-headline-md">
-        {resetMode === 'none' ? 'Masuk' : 'Reset kata sandi'}
+        {resetMode !== 'none' ? 'Reset kata sandi' : addAccountMode ? 'Tambah Akun' : 'Masuk'}
       </h1>
     </div>
 
@@ -263,6 +297,12 @@
       </form>
     {:else}
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
+      {#if addAccountMode && session.user && !errorMsg && retrySeconds <= 0}
+        <Alert
+          kind="info"
+          text={`Masuk ke akun lain tanpa keluar dari @${session.user.username}.`}
+        />
+      {/if}
       {#if retrySeconds > 0}
         <Alert
           kind="error"
@@ -328,9 +368,15 @@
         class="btn btn--primary btn--block"
         disabled={busy || retrySeconds > 0}
       >
-        <Icon name="shield_lock" size={15} />
-        <span>{busy ? 'Memeriksa...' : 'Masuk'}</span>
+        <Icon name={addAccountMode ? 'person_add' : 'shield_lock'} size={15} />
+        <span>{busy ? 'Memeriksa...' : addAccountMode ? 'Tambah & Masuk' : 'Masuk'}</span>
       </button>
+
+      {#if addAccountMode}
+        <button type="button" class="btn btn--ghost btn--block" onclick={() => navigate(backUrl)}>
+          Kembali ke @{session.user?.username || 'beranda'}
+        </button>
+      {/if}
 
       <div class="auth__meta">
         <span class="t-label-sm muted">Sesi berakhir 12 jam</span>
@@ -353,7 +399,7 @@
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
       {#if session.server.registration_open === true}
-        <span>Belum punya akun? <a href="/daftar" onclick={(e) => linkClick(e, '/daftar')}>Daftar sekarang</a></span>
+        <span>Belum punya akun? <a href={registerHref} onclick={(e) => linkClick(e, registerHref)}>Daftar sekarang</a></span>
       {:else}
         <span>Pendaftaran publik ditutup. Minta admin membuatkan akun.</span>
       {/if}

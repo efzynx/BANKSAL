@@ -70,6 +70,11 @@
     });
   });
 
+  let isAddAccountRoute = $derived.by(() => {
+    const sp = new URLSearchParams(router.search);
+    return sp.get('add') === '1' && (router.pathname === '/masuk' || router.pathname === '/daftar');
+  });
+
   // Sinkronkan judul dokumen & redirect guard sesi/peran.
   $effect(() => {
     const path = router.pathname;
@@ -85,7 +90,7 @@
       return;
     }
 
-    if (path === '/' || path === '/masuk' || path === '/daftar') {
+    if ((path === '/' || path === '/masuk' || path === '/daftar') && !isAddAccountRoute) {
       const sp = new URLSearchParams(router.search);
       const next = sp.get('next') ?? '';
       const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
@@ -102,75 +107,81 @@
     <div class="loading-shell">Memeriksa sesi...</div>
   </main>
 {:else if path === '/paket'}
-  <PricingPage />
+  {#key session.user?.id ?? 0}
+    <PricingPage />
+  {/key}
 {:else if !session.authenticated || path === '/' || path === '/masuk' || path === '/daftar'}
   {#if path === '/daftar' && session.server.registration_open === true}
-    <RegisterPage />
+    <RegisterPage addAccountMode={isAddAccountRoute && session.authenticated} />
   {:else if path === '/daftar'}
-    <LoginPage closedRegistrationNotice={true} />
+    <LoginPage closedRegistrationNotice={true} addAccountMode={isAddAccountRoute && session.authenticated} />
   {:else}
-    <LoginPage />
+    <LoginPage addAccountMode={isAddAccountRoute && session.authenticated} />
   {/if}
-{:else if adminRoute && !isOwner()}
-  <AppShell nav="player" active="player">
-    <div class="page-head">
-      <div class="page-head__text">
-        <h1 class="t-display-lg">Akses ditolak</h1>
-        <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
-      </div>
-      <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
-        Kembali ke pemutar
-      </button>
-    </div>
-    <Alert kind="error" text="Halaman ini hanya untuk operator." />
-  </AppShell>
-{:else if path === '/player'}
-  <PlayerPage />
-{:else if path === '/now'}
-  <NowPlayingPage />
-{:else if path === '/koleksi'}
-  <CollectionsPage />
-{:else if path === '/vault'}
-  <VaultPage />
-{:else if path === '/offline'}
-  <OfflinePage />
-{:else if path === '/paket'}
-  <PricingPage />
-{:else if path === '/saya'}
-  <SayaPage />
-{:else if path === '/saya/key'}
-  <SayaKeysPage />
-{:else if path === '/admin'}
-  <AdminDashboardPage />
-{:else if path === '/admin/key'}
-  <AdminKeysPage />
-{:else if path === '/admin/pengguna'}
-  <AdminUsersPage />
-{:else if path === '/admin/pengaturan'}
-  <AdminSettingsPage />
-{:else if path === '/admin/storage'}
-  <AdminStoragePage />
 {:else}
-  <AppShell nav="player" active="player">
-    <div class="page-head">
-      <div class="page-head__text">
-        <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
-        <p class="t-body-lg muted">Alamat ini bukan bagian dari BANKSAL.</p>
-      </div>
-      <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
-        Kembali ke pemutar
-      </button>
-    </div>
-  </AppShell>
+  {#key session.user?.id ?? 0}
+    {#if adminRoute && !isOwner()}
+      <AppShell nav="player" active="player">
+        <div class="page-head">
+          <div class="page-head__text">
+            <h1 class="t-display-lg">Akses ditolak</h1>
+            <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
+          </div>
+          <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+            Kembali ke pemutar
+          </button>
+        </div>
+        <Alert kind="error" text="Halaman ini hanya untuk operator." />
+      </AppShell>
+    {:else if path === '/player'}
+      <PlayerPage />
+    {:else if path === '/now'}
+      <NowPlayingPage />
+    {:else if path === '/koleksi'}
+      <CollectionsPage />
+    {:else if path === '/vault'}
+      <VaultPage />
+    {:else if path === '/offline'}
+      <OfflinePage />
+    {:else if path === '/saya'}
+      <SayaPage />
+    {:else if path === '/saya/key'}
+      <SayaKeysPage />
+    {:else if path === '/admin'}
+      <AdminDashboardPage />
+    {:else if path === '/admin/key'}
+      <AdminKeysPage />
+    {:else if path === '/admin/pengguna'}
+      <AdminUsersPage />
+    {:else if path === '/admin/pengaturan'}
+      <AdminSettingsPage />
+    {:else if path === '/admin/storage'}
+      <AdminStoragePage />
+    {:else}
+      <AppShell nav="player" active="player">
+        <div class="page-head">
+          <div class="page-head__text">
+            <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
+            <p class="t-body-lg muted">Alamat ini bukan bagian dari BANKSAL.</p>
+          </div>
+          <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+            Kembali ke pemutar
+          </button>
+        </div>
+      </AppShell>
+    {/if}
+  {/key}
 {/if}
 
 {#if session.authenticated && path !== '/masuk'}
-  {#if path !== '/now'}
-    <PlayerBar />
-  {/if}
-  <NowPlayingOverlay />
-  <LyricsSheet />
-  <QueueDrawer />
+  {#key session.user?.id ?? 0}
+    {#if path !== '/now'}
+      <PlayerBar />
+    {/if}
+    <NowPlayingOverlay />
+    <LyricsSheet />
+    <QueueDrawer />
+  {/key}
 {/if}
 
 <ToastHost />
