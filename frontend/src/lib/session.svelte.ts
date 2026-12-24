@@ -37,10 +37,21 @@ export const session: SessionState = $state({
   healthy: true,
 });
 
+let sessionGeneration = 0;
+
+export function applySessionPayload(data: ApiSessionResponse) {
+  applyPayload(data);
+}
+
 function applyPayload(data: ApiSessionResponse) {
+  const prevUserId = session.user?.id ?? null;
+  const prevCsrf = session.csrf;
   session.authenticated = Boolean(data.authenticated && data.user);
   session.csrf = data.csrf ?? '';
   session.user = data.user ?? null;
+  if (prevUserId !== (session.user?.id ?? null) || prevCsrf !== session.csrf) {
+    sessionGeneration += 1;
+  }
   if (data.accounts && data.accounts.length > 0) {
     session.accounts = data.accounts;
   } else if (data.authenticated && data.user) {
@@ -66,6 +77,7 @@ function applyPayload(data: ApiSessionResponse) {
 }
 
 export function clearSession() {
+  sessionGeneration += 1;
   session.authenticated = false;
   session.csrf = '';
   session.user = null;
@@ -180,6 +192,7 @@ export function dashboardPath(): string {
 export function initSessionApi(onExpired: () => void) {
   configureApi({
     getCsrf: () => session.csrf,
+    getSessionGen: () => sessionGeneration,
     onUnauthorized: () => {
       const wasAuthed = session.authenticated;
       clearSession();

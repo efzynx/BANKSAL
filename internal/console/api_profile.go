@@ -482,9 +482,30 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 			Role:     string(u.Role),
 		})
 		if aerr != nil {
-			slogError(r, aerr)
-			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to attach account"})
-			return
+			if errors.Is(aerr, auth.ErrSessionAccountLimit) {
+				if _, derr := store.DeleteUserPermanent(s.db, u.ID, nil); derr != nil {
+					slogError(r, derr)
+				}
+				writeJSON(w, http.StatusConflict, apiError{
+					Error:  "account_limit_reached",
+					Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+				})
+				return
+			}
+			if errors.Is(aerr, auth.ErrSessionNotFound) {
+				sess = s.sess.NewSessionFor(w, r, auth.Identity{
+					UserID:   u.ID,
+					Username: u.Username,
+					Role:     string(u.Role),
+				})
+			} else {
+				if _, derr := store.DeleteUserPermanent(s.db, u.ID, nil); derr != nil {
+					slogError(r, derr)
+				}
+				slogError(r, aerr)
+				writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to attach account"})
+				return
+			}
 		}
 	} else {
 		sess = s.sess.NewSessionFor(w, r, auth.Identity{

@@ -1,6 +1,6 @@
 // BANKSAL v2 Service Worker — App Shell & Offline Lossless Audio Cache
 const SHELL_CACHE = 'banksal-shell-v2';
-const AUDIO_CACHE = 'banksal-offline-audio-v1';
+const AUDIO_CACHE_PREFIX = 'banksal-offline-audio-';
 
 const SHELL_ASSETS = [
   '/',
@@ -21,7 +21,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== SHELL_CACHE && k !== AUDIO_CACHE)
+          .filter((k) => k !== SHELL_CACHE && !k.startsWith(AUDIO_CACHE_PREFIX))
           .map((k) => caches.delete(k)),
       ),
     ),

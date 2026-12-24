@@ -176,8 +176,48 @@ func (s *server) handleAPISessionGet(w http.ResponseWriter, r *http.Request) {
 
 // sessionPayload menyusun respons sesi dari request (GET).
 func (s *server) sessionPayload(r *http.Request) apiSession {
-	sess, ok := s.apiIdentity(r)
-	return s.sessionPayloadFor(sess, ok)
+	if sess, ok := s.apiIdentity(r); ok {
+		return s.sessionPayloadFor(sess, true)
+	}
+	if rec, ok := s.sess.GetRecoverable(r); ok {
+		return s.recoverableSessionPayload(rec)
+	}
+	return s.sessionPayloadFor(auth.Session{}, false)
+}
+
+func (s *server) recoverableSessionPayload(sess auth.Session) apiSession {
+	out := s.sessionPayloadFor(auth.Session{}, false)
+	st := s.settings()
+	accounts := make([]apiSessionAccount, 0, len(sess.Accounts))
+	seen := make(map[int64]bool, len(sess.Accounts))
+	for _, slot := range sess.Accounts {
+		uid := slot.Who.UserID
+		if uid <= 0 || seen[uid] {
+			continue
+		}
+		acctUser, err := store.UserByID(s.db, uid)
+		if err != nil || !acctUser.Active() {
+			continue
+		}
+		seen[uid] = true
+		tierDef := store.ResolveTier(s.db, st, acctUser.Tier)
+		accounts = append(accounts, apiSessionAccount{
+			ID:        acctUser.ID,
+			Username:  acctUser.Username,
+			Display:   acctUser.DisplayName,
+			AvatarURL: s.apiUserFor(acctUser).AvatarURL,
+			Role:      string(acctUser.Role),
+			Tier:      string(acctUser.Tier),
+			TierName:  tierDef.Name,
+			TierColor: tierDef.BadgeColor,
+			Active:    false,
+		})
+	}
+	if len(accounts) > 0 {
+		out.CSRF = sess.CSRF
+		out.Accounts = accounts
+	}
+	return out
 }
 
 // sessionPayloadFor menyusun respons sesi dari sesi yang sudah diketahui.
@@ -325,6 +365,9 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 	}
 	curSess, ok := s.sess.Get(r)
 	if !ok {
+		curSess, ok = s.sess.GetRecoverable(r)
+	}
+	if !ok {
 		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
 		return
 	}
@@ -341,12 +384,34 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 	}
 	target, err := store.UserByID(s.db, body.UserID)
 	if err != nil || !target.Active() {
-		_, hasMore, _ := s.sess.RemoveAccount(w, r, curSess.Token, body.UserID)
+		nextSess, hasMore, rerr := s.sess.RemoveAccount(w, r, curSess.Token, body.UserID)
+		if rerr != nil {
+			if errors.Is(rerr, auth.ErrSessionAccountNotFound) {
+				writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: "Akun belum masuk pada sesi ini."})
+				return
+			}
+			if errors.Is(rerr, auth.ErrSessionNotFound) {
+				writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+				return
+			}
+			slogError(r, rerr)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to switch account"})
+			return
+		}
 		if !hasMore {
 			writeJSON(w, http.StatusUnauthorized, apiError{Error: "account_unavailable", Detail: "Akun tidak lagi aktif."})
 			return
 		}
-		writeJSON(w, http.StatusConflict, apiError{Error: "account_unavailable", Detail: "Akun sudah dinonaktifkan atau dihapus."})
+		payload := s.recoverableSessionPayload(nextSess)
+		if nextSess.Identity.UserID > 0 {
+			payload = s.sessionPayloadFor(nextSess, true)
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "account_unavailable",
+			"detail":  "Akun sudah dinonaktifkan atau dihapus.",
+			"session": payload,
+		})
 		return
 	}
 	nextSess, err := s.sess.SwitchAccount(w, r, curSess.Token, body.UserID)

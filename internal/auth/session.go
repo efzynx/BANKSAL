@@ -107,21 +107,22 @@ type entry struct {
 	csrf     string
 }
 
+// pruneExpiredSlots membuang slot akun yang sudah kedaluwarsa tanpa menghapus
+// slot pasif lain yang masih berlaku. Jika slot aktif kedaluwarsa sementara
+// slot pasif lain masih berlaku, e.active diset ke -1 (terkunci) agar Get()
+// menolak akses tanpa eskalasi diam-diam ke akun lain.
 func pruneExpiredSlots(e *entry, now time.Time) bool {
-	if len(e.accounts) == 0 || e.active < 0 || e.active >= len(e.accounts) {
+	if len(e.accounts) == 0 {
 		return false
 	}
-	activeCur := e.accounts[e.active]
-	if !now.Before(activeCur.Expires) {
-		return false
-	}
+	activeIdx := e.active
 	kept := make([]AccountSlot, 0, len(e.accounts))
-	newActive := 0
+	newActive := -1
 	for i, s := range e.accounts {
 		if !now.Before(s.Expires) {
 			continue
 		}
-		if i == e.active {
+		if i == activeIdx {
 			newActive = len(kept)
 		}
 		kept = append(kept, s)
@@ -382,7 +383,10 @@ func (m *Manager) RemoveAccount(w http.ResponseWriter, r *http.Request, currentT
 	}
 
 	removingActive := idx == e.active
-	activeUserID := e.accounts[e.active].Who.UserID
+	activeUserID := int64(0)
+	if e.active >= 0 && e.active < len(e.accounts) {
+		activeUserID = e.accounts[e.active].Who.UserID
+	}
 	kept := make([]AccountSlot, 0, len(e.accounts)-1)
 	for i, slot := range e.accounts {
 		if i == idx {
@@ -400,14 +404,16 @@ func (m *Manager) RemoveAccount(w http.ResponseWriter, r *http.Request, currentT
 	e.accounts = kept
 	if removingActive {
 		e.active = 0
-	} else {
-		e.active = 0
+	} else if activeUserID > 0 {
+		e.active = -1
 		for i, slot := range kept {
 			if slot.Who.UserID == activeUserID {
 				e.active = i
 				break
 			}
 		}
+	} else {
+		e.active = -1
 	}
 	e.csrf = newCSRF
 	delete(m.sessions, currentToken)
@@ -416,20 +422,30 @@ func (m *Manager) RemoveAccount(w http.ResponseWriter, r *http.Request, currentT
 	m.mu.Unlock()
 
 	m.setCookie(w, newToken, secure)
+	if e.active < 0 {
+		copied := make([]AccountSlot, len(e.accounts))
+		copy(copied, e.accounts)
+		return Session{Token: newToken, CSRF: newCSRF, Accounts: copied}, true, nil
+	}
 	return e.toSession(newToken), true, nil
 }
 
-// Get mengembalikan sesi yang dirujuk cookie request ini, bila masih berlaku.
-func (m *Manager) Get(r *http.Request) (Session, bool) {
+func (m *Manager) cookieToken(r *http.Request) string {
 	if r == nil {
-		return Session{}, false
+		return ""
 	}
-	val := ""
 	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
-		val = c.Value
-	} else if c, err := r.Cookie(LegacyCookieName); err == nil && c.Value != "" {
-		val = c.Value
+		return c.Value
 	}
+	if c, err := r.Cookie(LegacyCookieName); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
+}
+
+// Get mengembalikan sesi yang dirujuk cookie request ini, bila akun aktif masih berlaku.
+func (m *Manager) Get(r *http.Request) (Session, bool) {
+	val := m.cookieToken(r)
 	if val == "" {
 		return Session{}, false
 	}
@@ -442,10 +458,14 @@ func (m *Manager) Get(r *http.Request) (Session, bool) {
 		return Session{}, false
 	}
 	if len(e.accounts) == 0 || e.active < 0 || e.active >= len(e.accounts) || !now.Before(e.accounts[e.active].Expires) {
-		// Entri kedaluwarsa: buang supaya map tidak tumbuh selamanya.
+		// Prune slot kedaluwarsa; pertahankan entri terkunci jika masih ada slot pasif valid.
 		m.mu.Lock()
-		if cur, still := m.sessions[val]; still && (len(cur.accounts) == 0 || cur.active < 0 || cur.active >= len(cur.accounts) || !now.Before(cur.accounts[cur.active].Expires)) {
-			delete(m.sessions, val)
+		if cur, still := m.sessions[val]; still {
+			if !pruneExpiredSlots(&cur, now) {
+				delete(m.sessions, val)
+			} else {
+				m.sessions[val] = cur
+			}
 		}
 		m.mu.Unlock()
 		return Session{}, false
@@ -462,6 +482,33 @@ func (m *Manager) Get(r *http.Request) (Session, bool) {
 	return Session{Token: val, CSRF: e.csrf, Expires: activeExp, Identity: activeWho, Accounts: validSlots}, true
 }
 
+// GetRecoverable mengembalikan daftar slot pasif yang masih berlaku beserta token CSRF
+// saat slot aktif telah kedaluwarsa, tanpa memberikan identitas aktif.
+func (m *Manager) GetRecoverable(r *http.Request) (Session, bool) {
+	val := m.cookieToken(r)
+	if val == "" {
+		return Session{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.sessions[val]
+	if !ok {
+		return Session{}, false
+	}
+	now := m.now()
+	if !pruneExpiredSlots(&e, now) {
+		delete(m.sessions, val)
+		return Session{}, false
+	}
+	m.sessions[val] = e
+	if e.active >= 0 {
+		return Session{}, false
+	}
+	copied := make([]AccountSlot, len(e.accounts))
+	copy(copied, e.accounts)
+	return Session{Token: val, CSRF: e.csrf, Accounts: copied}, true
+}
+
 // DestroyUser menghapus semua sesi aktif milik satu akun dan mengeluarkan slot
 // akun tersebut dari sesi browser lain yang memuatnya secara pasif.
 func (m *Manager) DestroyUser(userID int64) int {
@@ -472,26 +519,29 @@ func (m *Manager) DestroyUser(userID int64) int {
 	defer m.mu.Unlock()
 	n := 0
 	for tok, e := range m.sessions {
-		if len(e.accounts) == 0 || e.active < 0 || e.active >= len(e.accounts) {
+		if len(e.accounts) == 0 {
 			delete(m.sessions, tok)
 			continue
 		}
-		if e.accounts[e.active].Who.UserID == userID {
+		if e.active >= 0 && e.active < len(e.accounts) && e.accounts[e.active].Who.UserID == userID {
 			delete(m.sessions, tok)
 			n++
 			continue
 		}
-		activeUserID := e.accounts[e.active].Who.UserID
+		activeUserID := int64(0)
+		if e.active >= 0 && e.active < len(e.accounts) {
+			activeUserID = e.accounts[e.active].Who.UserID
+		}
 		changed := false
 		kept := make([]AccountSlot, 0, len(e.accounts))
-		newActive := 0
+		newActive := -1
 		for _, slot := range e.accounts {
 			if slot.Who.UserID == userID {
 				changed = true
 				n++
 				continue
 			}
-			if slot.Who.UserID == activeUserID {
+			if activeUserID > 0 && slot.Who.UserID == activeUserID {
 				newActive = len(kept)
 			}
 			kept = append(kept, slot)

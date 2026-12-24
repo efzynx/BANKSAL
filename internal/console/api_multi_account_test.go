@@ -130,4 +130,54 @@ func TestAPIMultiAccountSessionLifecycle(t *testing.T) {
 	if sess.Authenticated {
 		t.Fatal("sesi seharusnya tidak authenticated setelah akun terakhir dikeluarkan")
 	}
+
+	// Switch ke akun yang dinonaktifkan saat slot masih di sesi mengembalikan
+	// 409 beserta payload session dengan CSRF baru.
+	owner.login(testOwnerUsername, testAdminPassword)
+	member2, err := store.CreateUser(h.db, store.CreateUserInput{
+		Username: "member2", Password: "password1234", DisplayName: "Member Dua", Role: store.RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("create member2: %v", err)
+	}
+	resp, body = owner.do(http.MethodPost, "/api/v1/session/accounts", map[string]any{
+		"username": "member2", "password": "password1234",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("add member2 = %d %s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal([]byte(body), &sess)
+	owner.csrf = sess.CSRF
+	resp, body = owner.do(http.MethodPost, "/api/v1/session/switch", map[string]any{"user_id": ownerID}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("switch owner before disable = %d %s", resp.StatusCode, body)
+	}
+	_ = json.Unmarshal([]byte(body), &sess)
+	owner.csrf = sess.CSRF
+	if _, err := store.DeleteUserPermanent(h.db, member2.ID, nil); err != nil {
+		t.Fatalf("delete member2: %v", err)
+	}
+	resp, body = owner.do(http.MethodPost, "/api/v1/session/switch", map[string]any{"user_id": member2.ID}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("switch deleted member2 = %d %s, mau 409", resp.StatusCode, body)
+	}
+	var conflict struct {
+		Error   string `json:"error"`
+		Session struct {
+			Authenticated bool   `json:"authenticated"`
+			CSRF          string `json:"csrf"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal([]byte(body), &conflict); err != nil {
+		t.Fatalf("decode conflict: %v", err)
+	}
+	if conflict.Error != "account_unavailable" || !conflict.Session.Authenticated || conflict.Session.CSRF == "" || conflict.Session.CSRF == owner.csrf {
+		t.Fatalf("unexpected 409 conflict payload: %+v", conflict)
+	}
+	owner.csrf = conflict.Session.CSRF
+	// CSRF baru harus tetap bisa dipakai untuk request mutasi berikutnya.
+	resp, body = owner.do(http.MethodDelete, "/api/v1/session/accounts/"+itoa64(ownerID), nil, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove owner dengan CSRF rotasi 409 gagal: %d %s", resp.StatusCode, body)
+	}
 }

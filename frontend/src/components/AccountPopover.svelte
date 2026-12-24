@@ -6,6 +6,7 @@
     switchAccount,
     removeSessionAccount,
     signOut,
+    applySessionPayload,
   } from '../lib/session.svelte';
   import { resetStorageJobStore, resumeStorageJob } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
@@ -74,6 +75,9 @@
         navigate('/player', { replace: true });
       }
     } catch (err) {
+      if (err instanceof ApiError && err.session) {
+        applySessionPayload(err.session);
+      }
       showToast(
         err instanceof ApiError ? err.detail || err.message : 'Gagal beralih akun.',
         'error',

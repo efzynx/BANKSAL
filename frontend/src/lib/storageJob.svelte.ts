@@ -20,6 +20,7 @@ export const storageJob = $state<{
 });
 
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let jobGen = 0;
 const finishListeners = new Set<() => void>();
 
 function saveJobId(id: string | null) {
@@ -56,23 +57,26 @@ export function onStorageJobFinished(fn: () => void): () => void {
   return () => finishListeners.delete(fn);
 }
 
-function schedulePoll(jobId: string, delayMs = POLL_INTERVAL_MS) {
+function schedulePoll(jobId: string, gen: number, delayMs = POLL_INTERVAL_MS) {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(() => {
+    if (gen !== jobGen) return;
     void pollStorageJob(jobId);
   }, delayMs);
 }
 
 export async function pollStorageJob(jobId: string, opts?: { silent?: boolean }) {
   clearTimeout(pollTimer);
+  const gen = jobGen;
   try {
     const snap = await api.getStorageJob(jobId);
+    if (gen !== jobGen) return;
     storageJob.active = snap;
     storageJob.error = '';
 
     if (snap.status === 'running') {
       saveJobId(snap.id);
-      schedulePoll(snap.id, POLL_INTERVAL_MS);
+      schedulePoll(snap.id, gen, POLL_INTERVAL_MS);
       return;
     }
 
@@ -109,6 +113,7 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
     }
     notifyFinished();
   } catch (err) {
+    if (gen !== jobGen) return;
     if (err instanceof ApiError && err.status === 404) {
       saveJobId(null);
       if (storageJob.active?.id === jobId) {
@@ -127,19 +132,22 @@ export async function startStorageJob(input: {
   prefix?: string;
 }) {
   if (storageJob.starting || storageJob.active?.status === 'running') return;
+  const gen = jobGen;
   storageJob.starting = true;
   storageJob.error = '';
   try {
     const res = await api.startStorageIndex(input);
+    if (gen !== jobGen) return;
     storageJob.active = res.job;
     if (res.job.status === 'running') {
       saveJobId(res.job_id);
-      schedulePoll(res.job_id, POLL_INTERVAL_MS);
+      schedulePoll(res.job_id, gen, POLL_INTERVAL_MS);
     } else {
       saveJobId(null);
       notifyFinished();
     }
   } catch (err) {
+    if (gen !== jobGen) return;
     if (err instanceof ApiError && err.status === 409 && err.jobId) {
       showToast('Melanjutkan pemantauan job indeks yang masih berjalan.', 'info');
       saveJobId(err.jobId);
@@ -149,16 +157,20 @@ export async function startStorageJob(input: {
         err instanceof ApiError ? err.detail || err.message : 'Gagal memulai indeks.';
     }
   } finally {
-    storageJob.starting = false;
+    if (gen === jobGen) {
+      storageJob.starting = false;
+    }
   }
 }
 
 export async function startStorageOrganizeJob(prefix?: string): Promise<boolean> {
   if (storageJob.starting || storageJob.active?.status === 'running') return false;
+  const gen = jobGen;
   storageJob.starting = true;
   storageJob.error = '';
   try {
     const res = await api.startStorageOrganize(prefix);
+    if (gen !== jobGen) return false;
     if (res.already_organized || !res.job) {
       showToast(res.message || 'Semua lagu terindeks sudah rapi di folder Artis / Album.', 'info');
       return false;
@@ -166,13 +178,14 @@ export async function startStorageOrganizeJob(prefix?: string): Promise<boolean>
     storageJob.active = res.job;
     if (res.job.status === 'running') {
       saveJobId(res.job_id);
-      schedulePoll(res.job_id, POLL_INTERVAL_MS);
+      schedulePoll(res.job_id, gen, POLL_INTERVAL_MS);
     } else {
       saveJobId(null);
       notifyFinished();
     }
     return true;
   } catch (err) {
+    if (gen !== jobGen) return false;
     if (err instanceof ApiError && err.status === 409 && err.jobId) {
       showToast('Melanjutkan pemantauan job penyimpanan yang masih berjalan.', 'info');
       saveJobId(err.jobId);
@@ -183,18 +196,22 @@ export async function startStorageOrganizeJob(prefix?: string): Promise<boolean>
     }
     return false;
   } finally {
-    storageJob.starting = false;
+    if (gen === jobGen) {
+      storageJob.starting = false;
+    }
   }
 }
 
 export async function cancelStorageJob() {
   const current = storageJob.active;
   if (!current || current.status !== 'running' || storageJob.canceling) return;
+  const gen = jobGen;
   storageJob.canceling = true;
   storageJob.error = '';
   clearTimeout(pollTimer);
   try {
     const snap = await api.cancelStorageJob(current.id);
+    if (gen !== jobGen) return;
     storageJob.active = snap;
     saveJobId(null);
     const isOrg = snap.kind === 'organize';
@@ -210,29 +227,34 @@ export async function cancelStorageJob() {
     );
     notifyFinished();
   } catch (err) {
+    if (gen !== jobGen) return;
     storageJob.error =
       err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan job indeks.';
     if (storageJob.active?.status === 'running') {
-      schedulePoll(storageJob.active.id, POLL_INTERVAL_MS);
+      schedulePoll(storageJob.active.id, gen, POLL_INTERVAL_MS);
     }
   } finally {
-    storageJob.canceling = false;
+    if (gen === jobGen) {
+      storageJob.canceling = false;
+    }
   }
 }
 
 export async function resumeStorageJob() {
   if (storageJob.active?.status === 'running') return;
+  const gen = jobGen;
   const savedId = readJobId();
   if (savedId) {
     await pollStorageJob(savedId, { silent: true });
-    if (storageJob.active) return;
+    if (gen !== jobGen || storageJob.active) return;
   }
   try {
     const res = await api.getCurrentStorageJob();
+    if (gen !== jobGen) return;
     if (res.job && res.job.status === 'running') {
       storageJob.active = res.job;
       saveJobId(res.job.id);
-      schedulePoll(res.job.id, POLL_INTERVAL_MS);
+      schedulePoll(res.job.id, gen, POLL_INTERVAL_MS);
     }
   } catch {
     // Abaikan bila belum siap atau bukan owner.
@@ -247,6 +269,7 @@ export function dismissStorageJob() {
 }
 
 export function resetStorageJobStore() {
+  jobGen += 1;
   clearTimeout(pollTimer);
   pollTimer = undefined;
   storageJob.active = null;

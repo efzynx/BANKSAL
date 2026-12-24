@@ -95,3 +95,48 @@ type httpCookieWrap struct{ Token string }
 func (w httpCookieWrap) Cookie() *http.Cookie {
 	return &http.Cookie{Name: auth.CookieName, Value: w.Token}
 }
+
+func TestStaggeredExpiryKeepsValidPassiveSlotRecoverable(t *testing.T) {
+	clk := newClock()
+	m := auth.NewManager(false)
+	m.SetClock(clk.Now)
+	m.SetTTL(2 * time.Hour)
+
+	rec1 := httptest.NewRecorder()
+	s1 := m.NewSessionFor(rec1, nil, auth.Identity{UserID: 1, Username: "alice", Role: auth.RoleMember})
+
+	// Maju 90 menit: alice sisa 30 menit, lalu tambahkan bob dengan TTL penuh 2 jam.
+	clk.Advance(90 * time.Minute)
+	rec2 := httptest.NewRecorder()
+	s2, err := m.AddOrSwitchAccount(rec2, nil, s1.Token, auth.Identity{UserID: 2, Username: "bob", Role: auth.RoleMember})
+	if err != nil {
+		t.Fatalf("AddOrSwitchAccount bob: %v", err)
+	}
+	// Aktifkan alice kembali (slot alice kedaluwarsa lebih dulu daripada bob).
+	rec3 := httptest.NewRecorder()
+	s3, err := m.SwitchAccount(rec3, nil, s2.Token, 1)
+	if err != nil {
+		t.Fatalf("SwitchAccount alice: %v", err)
+	}
+
+	// Maju 45 menit: alice kedaluwarsa, bob masih berlaku 75 menit.
+	clk.Advance(45 * time.Minute)
+	req := newSessionRequest(t, httpCookieWrap{Token: s3.Token}.Cookie())
+
+	if _, ok := m.Get(req); ok {
+		t.Fatal("Get() harus menolak saat akun aktif sudah kedaluwarsa")
+	}
+	recov, ok := m.GetRecoverable(req)
+	if !ok || len(recov.Accounts) != 1 || recov.Accounts[0].Who.UserID != 2 || recov.CSRF == "" {
+		t.Fatalf("GetRecoverable() seharusnya mempertahankan bob: ok=%v recov=%+v", ok, recov)
+	}
+	// Pengguna dapat beralih eksplisit ke slot bob yang masih valid.
+	recSw := httptest.NewRecorder()
+	sBob, err := m.SwitchAccount(recSw, nil, recov.Token, 2)
+	if err != nil || sBob.Identity.UserID != 2 {
+		t.Fatalf("SwitchAccount recovery ke bob gagal: sBob=%+v err=%v", sBob, err)
+	}
+	if _, ok := m.Get(newSessionRequest(t, findCookie(t, recSw))); !ok {
+		t.Fatal("sesi bob setelah recovery harus aktif")
+	}
+}

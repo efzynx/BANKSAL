@@ -1,6 +1,7 @@
 // Pengelola Cache Offline PWA BANKSAL v2.
-// Menyimpan byte audio lossless (FLAC/ALAC/MP3) di Cache API (`banksal-offline-audio-v1`)
-// beserta metadata track di localStorage agar album & playlist dapat diputar tanpa internet.
+// Menyimpan byte audio lossless (FLAC/ALAC/MP3) di Cache API per akun
+// (`banksal-offline-audio-v2-<userId>`) beserta metadata track di localStorage
+// (`banksal_offline_tracks_v2:<userId>`) agar album & playlist dapat diputar tanpa internet.
 
 import {
   api,
@@ -13,13 +14,14 @@ const LEGACY_AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
 const LEGACY_META_STORAGE_KEY = 'banksal_offline_tracks_v1';
 
 let activeOfflineUserId: number | null = null;
+let accountGeneration = 0;
 
-function audioCacheName(): string {
-  return activeOfflineUserId ? `banksal-offline-audio-v2-${activeOfflineUserId}` : LEGACY_AUDIO_CACHE_NAME;
+function audioCacheNameFor(userId: number | null): string {
+  return userId ? `banksal-offline-audio-v2-${userId}` : LEGACY_AUDIO_CACHE_NAME;
 }
 
-function metaStorageKey(): string {
-  return activeOfflineUserId ? `banksal_offline_tracks_v2:${activeOfflineUserId}` : LEGACY_META_STORAGE_KEY;
+function metaStorageKeyFor(userId: number | null): string {
+  return userId ? `banksal_offline_tracks_v2:${userId}` : LEGACY_META_STORAGE_KEY;
 }
 
 // Mencatat origin bucket R2 (utama / BYO) yang memblokir fetch lintas origin
@@ -29,6 +31,24 @@ const corsBlockedOrigins = new Set<string>();
 
 export function resetOfflineCorsCache() {
   corsBlockedOrigins.clear();
+}
+
+async function purgeLegacyOfflineStore() {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.localStorage.getItem(LEGACY_META_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(LEGACY_META_STORAGE_KEY);
+    }
+  } catch {
+    // Abaikan bila localStorage dibatasi.
+  }
+  if (isCacheSupported()) {
+    try {
+      await window.caches.delete(LEGACY_AUDIO_CACHE_NAME);
+    } catch {
+      // Abaikan bila Cache API gagal menghapus cache lama.
+    }
+  }
 }
 
 async function fetchAudioStreamResponse(
@@ -90,7 +110,7 @@ function cacheKeyUrl(trackId: string): string {
   return `${origin}/__banksal_offline/audio/${encodeURIComponent(trackId)}`;
 }
 
-function readMeta(key = metaStorageKey()): Record<string, OfflineTrackRecord> {
+function readMeta(key: string): Record<string, OfflineTrackRecord> {
   if (typeof window === 'undefined') return {};
   try {
     const raw = window.localStorage.getItem(key);
@@ -102,7 +122,7 @@ function readMeta(key = metaStorageKey()): Record<string, OfflineTrackRecord> {
   }
 }
 
-function persistMeta(items: Record<string, OfflineTrackRecord>, key = metaStorageKey()) {
+function persistMeta(items: Record<string, OfflineTrackRecord>, key: string) {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(key, JSON.stringify(items));
@@ -113,7 +133,7 @@ function persistMeta(items: Record<string, OfflineTrackRecord>, key = metaStorag
 
 export const offlineState: OfflineState = $state({
   supported: isCacheSupported(),
-  items: readMeta(),
+  items: readMeta(metaStorageKeyFor(activeOfflineUserId)),
   downloading: {},
   storageUsedBytes: 0,
   storageQuotaBytes: 0,
@@ -122,21 +142,29 @@ export const offlineState: OfflineState = $state({
 /**
  * Mengisolasi metadata dan cache audio offline PWA per akun agar lagu Vault
  * pribadi akun sebelumnya tidak pernah terbaca setelah switch/logout akun.
+ * Cache legacy v1 (tanpa pemisahan akun) sengaja dibersihkan saat akun
+ * terautentikasi aktif agar tidak terjadi kebocoran lintas akun pada perangkat bersama.
  */
 export function setOfflineAccount(userId: number | null) {
   const next = userId && userId > 0 ? userId : null;
   if (next === activeOfflineUserId) return;
   activeOfflineUserId = next;
-  offlineState.items = readMeta(metaStorageKey());
+  accountGeneration += 1;
+  offlineState.items = readMeta(metaStorageKeyFor(next));
   offlineState.downloading = {};
   resetOfflineCorsCache();
+  if (next !== null) {
+    void purgeLegacyOfflineStore();
+  }
   void refreshOfflineEstimate();
 }
 
 export async function refreshOfflineEstimate() {
   if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
+  const gen = accountGeneration;
   try {
     const est = await navigator.storage.estimate();
+    if (gen !== accountGeneration) return;
     offlineState.storageUsedBytes = est.usage ?? 0;
     offlineState.storageQuotaBytes = est.quota ?? 0;
   } catch {
@@ -169,10 +197,16 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
   }
   if (offlineState.downloading[track.id] !== undefined) return;
 
+  const opGen = accountGeneration;
+  const opCacheName = audioCacheNameFor(activeOfflineUserId);
+  const opMetaKey = metaStorageKeyFor(activeOfflineUserId);
+
   offlineState.downloading[track.id] = 5;
   try {
     const stream = await api.getTrackStream(track.id);
+    if (opGen !== accountGeneration) return;
     const resp = await fetchAudioStreamResponse(track, stream);
+    if (opGen !== accountGeneration) return;
     if (!resp.ok) {
       throw new Error(`Gagal mengunduh audio (HTTP ${resp.status})`);
     }
@@ -185,6 +219,10 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
       let received = 0;
       for (;;) {
         const { done, value } = await reader.read();
+        if (opGen !== accountGeneration) {
+          void reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
         if (value) {
           chunks.push(value);
@@ -196,8 +234,10 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
     } else {
       blob = await resp.blob();
     }
+    if (opGen !== accountGeneration) return;
 
-    const cache = await window.caches.open(audioCacheName());
+    const cache = await window.caches.open(opCacheName);
+    if (opGen !== accountGeneration) return;
     await cache.put(
       cacheKeyUrl(track.id),
       new Response(blob, {
@@ -208,6 +248,10 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
         },
       }),
     );
+    if (opGen !== accountGeneration) {
+      await cache.delete(cacheKeyUrl(track.id)).catch(() => {});
+      return;
+    }
 
     offlineState.items[track.id] = {
       track: { ...track },
@@ -215,25 +259,31 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
       sizeBytes: blob.size || track.size_bytes,
       mimeType: stream.mime_type || blob.type || 'audio/flac',
     };
-    persistMeta(offlineState.items);
+    persistMeta(offlineState.items, opMetaKey);
     await refreshOfflineEstimate();
   } finally {
-    delete offlineState.downloading[track.id];
+    if (opGen === accountGeneration) {
+      delete offlineState.downloading[track.id];
+    }
   }
 }
 
 export async function saveTracksOffline(tracks: ApiPlayerTrack[]): Promise<{ saved: number; failed: number }> {
+  const opGen = accountGeneration;
   let saved = 0;
   let failed = 0;
   for (const t of tracks) {
+    if (opGen !== accountGeneration) break;
     if (isTrackOffline(t.id)) {
       saved++;
       continue;
     }
     try {
       await saveTrackOffline(t);
+      if (opGen !== accountGeneration) break;
       saved++;
     } catch {
+      if (opGen !== accountGeneration) break;
       failed++;
     }
   }
@@ -241,39 +291,62 @@ export async function saveTracksOffline(tracks: ApiPlayerTrack[]): Promise<{ sav
 }
 
 export async function removeTrackOffline(trackId: string): Promise<void> {
+  const opGen = accountGeneration;
+  const opCacheName = audioCacheNameFor(activeOfflineUserId);
+  const opMetaKey = metaStorageKeyFor(activeOfflineUserId);
+
   if (isCacheSupported()) {
     try {
-      const cache = await window.caches.open(audioCacheName());
+      const cache = await window.caches.open(opCacheName);
       await cache.delete(cacheKeyUrl(trackId));
     } catch {
       // Abaikan error cache saat bersih-bersih.
     }
   }
+  if (opGen !== accountGeneration) {
+    const otherMeta = readMeta(opMetaKey);
+    if (otherMeta[trackId]) {
+      delete otherMeta[trackId];
+      persistMeta(otherMeta, opMetaKey);
+    }
+    return;
+  }
   delete offlineState.items[trackId];
-  persistMeta(offlineState.items);
+  persistMeta(offlineState.items, opMetaKey);
   await refreshOfflineEstimate();
 }
 
 export async function clearAllOfflineTracks(): Promise<void> {
+  const opGen = accountGeneration;
+  const opCacheName = audioCacheNameFor(activeOfflineUserId);
+  const opMetaKey = metaStorageKeyFor(activeOfflineUserId);
+
   if (isCacheSupported()) {
     try {
-      await window.caches.delete(audioCacheName());
+      await window.caches.delete(opCacheName);
     } catch {
       // Abaikan error cache.
     }
   }
+  if (opGen !== accountGeneration) {
+    persistMeta({}, opMetaKey);
+    return;
+  }
   offlineState.items = {};
-  persistMeta(offlineState.items);
+  persistMeta(offlineState.items, opMetaKey);
   await refreshOfflineEstimate();
 }
 
 export async function getOfflineAudioBlobUrl(trackId: string): Promise<string | null> {
+  const opGen = accountGeneration;
+  const opCacheName = audioCacheNameFor(activeOfflineUserId);
   if (!isCacheSupported() || !offlineState.items[trackId]) return null;
   try {
-    const cache = await window.caches.open(audioCacheName());
+    const cache = await window.caches.open(opCacheName);
     const match = await cache.match(cacheKeyUrl(trackId));
-    if (!match) return null;
+    if (opGen !== accountGeneration || !match) return null;
     const blob = await match.blob();
+    if (opGen !== accountGeneration) return null;
     return URL.createObjectURL(blob);
   } catch {
     return null;

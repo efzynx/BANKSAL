@@ -597,6 +597,7 @@ export class ApiError extends Error {
   retryAfter?: number;
   jobId?: string;
   activeOrder?: ApiBillingOrder;
+  session?: ApiSessionResponse;
 
   constructor(opts: {
     status: number;
@@ -606,6 +607,7 @@ export class ApiError extends Error {
     retryAfter?: number;
     jobId?: string;
     activeOrder?: ApiBillingOrder;
+    session?: ApiSessionResponse;
   }) {
     super(opts.detail || opts.code || `HTTP ${opts.status}`);
     this.name = 'ApiError';
@@ -616,17 +618,21 @@ export class ApiError extends Error {
     this.retryAfter = opts.retryAfter;
     this.jobId = opts.jobId;
     this.activeOrder = opts.activeOrder;
+    this.session = opts.session;
   }
 }
 
 let csrfGetter: () => string = () => '';
+let sessionGenGetter: () => number = () => 0;
 let unauthorizedHandler: (() => void) | null = null;
 
 export function configureApi(opts: {
   getCsrf: () => string;
+  getSessionGen?: () => number;
   onUnauthorized?: () => void;
 }) {
   csrfGetter = opts.getCsrf;
+  sessionGenGetter = opts.getSessionGen ?? (() => 0);
   unauthorizedHandler = opts.onUnauthorized ?? null;
 }
 
@@ -662,6 +668,7 @@ export async function request<T>(
     }
   }
 
+  const reqGen = sessionGenGetter();
   let resp: Response;
   try {
     resp = await fetch(`${apiBase()}${path}`, {
@@ -691,7 +698,12 @@ export async function request<T>(
   if (!resp.ok) {
     const retryHeader = resp.headers.get('Retry-After');
     const retryNum = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
-    if (resp.status === 401 && !opts?.skipUnauthorizedHook && unauthorizedHandler) {
+    if (
+      resp.status === 401 &&
+      !opts?.skipUnauthorizedHook &&
+      unauthorizedHandler &&
+      reqGen === sessionGenGetter()
+    ) {
       unauthorizedHandler();
     }
     const rawActive = data.active_order;
@@ -702,6 +714,11 @@ export async function request<T>(
       typeof (rawActive as Record<string, unknown>).status === 'string'
         ? (rawActive as unknown as ApiBillingOrder)
         : undefined;
+    const rawSession = data.session;
+    const session =
+      rawSession && typeof rawSession === 'object' && 'authenticated' in rawSession
+        ? (rawSession as unknown as ApiSessionResponse)
+        : undefined;
     throw new ApiError({
       status: resp.status,
       code: typeof data.error === 'string' ? data.error : `http_${resp.status}`,
@@ -710,6 +727,7 @@ export async function request<T>(
       retryAfter: Number.isFinite(retryNum) && retryNum > 0 ? retryNum : undefined,
       jobId: typeof data.job_id === 'string' ? data.job_id : undefined,
       activeOrder,
+      session,
     });
   }
 
@@ -739,7 +757,12 @@ export const api = {
     ),
 
   switchAccount: (userId: number) =>
-    request<ApiSessionResponse>('POST', '/api/v1/session/switch', { user_id: userId }),
+    request<ApiSessionResponse>(
+      'POST',
+      '/api/v1/session/switch',
+      { user_id: userId },
+      { skipUnauthorizedHook: true },
+    ),
 
   removeSessionAccount: (userId: number) =>
     request<ApiSessionResponse>(
@@ -888,7 +911,8 @@ export const api = {
     };
     const token = csrfGetter();
     if (token) headers['X-CSRF-Token'] = token;
-    let resp: Response;
+    const reqGen = sessionGenGetter();
+  let resp: Response;
     try {
       resp = await fetch(`${apiBase()}/api/v1/me/avatar`, {
         method: 'PUT',
