@@ -412,3 +412,35 @@ func TestSearchLocalArtworkAndCoverEndpoint(t *testing.T) {
 		t.Fatalf("hash tidak ada = %d, mau 404", bad.Code)
 	}
 }
+
+func TestPublicBasePrefersAddonHostAndOverride(t *testing.T) {
+	// 1) Host cocok ADDON_HOSTS → memakai host addon, bukan PublicBaseURL konsol.
+	env := newTestEnv(t, func(cfg *config.Config) {
+		cfg.PublicBaseURL = "https://api.banksal.example"
+		cfg.AddonHosts = []string{"addon1.banksal.example"}
+	})
+	reqAddon := httptest.NewRequest(http.MethodGet, "http://addon1.banksal.example/test", nil)
+	reqAddon.Host = "addon1.banksal.example"
+	reqAddon.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqAddon); got != "https://addon1.banksal.example" {
+		t.Fatalf("publicBase addon host = %q, mau https://addon1.banksal.example", got)
+	}
+
+	// Host tidak ada di ADDON_HOSTS (mencegah spoof Host header) → fallback ke PublicBaseURL.
+	reqSpoof := httptest.NewRequest(http.MethodGet, "http://evil.example/test", nil)
+	reqSpoof.Host = "evil.example"
+	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
+	if got := env.srv.publicBase(reqSpoof); got != "https://api.banksal.example" {
+		t.Fatalf("publicBase spoofed host = %q, mau https://api.banksal.example", got)
+	}
+
+	// 2) BANKSAL_ADDON_PUBLIC_BASE_URL eksplisit selalu menang.
+	env2 := newTestEnv(t, func(cfg *config.Config) {
+		cfg.PublicBaseURL = "https://api.banksal.example"
+		cfg.AddonPublicBaseURL = "https://cdn-addon.banksal.example/"
+		cfg.AddonHosts = []string{"addon1.banksal.example"}
+	})
+	if got := env2.srv.publicBase(reqAddon); got != "https://cdn-addon.banksal.example" {
+		t.Fatalf("publicBase override = %q, mau https://cdn-addon.banksal.example", got)
+	}
+}

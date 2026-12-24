@@ -326,20 +326,68 @@ func (s *Server) settings() store.Settings {
 	return val
 }
 
-// publicBase mengembalikan dasar URL publik untuk signed link (§8.4).
+// publicBase mengembalikan dasar URL publik untuk tautan addon (/cover dan signed /media).
+// Urutan prioritas:
+//  1. BANKSAL_ADDON_PUBLIC_BASE_URL bila diisi eksplisit.
+//  2. Host request saat ini bila cocok dengan daftar tepercaya ADDON_HOSTS (mencegah
+//     URL addon dibajak oleh BANKSAL_PUBLIC_BASE_URL milik konsol/API utama).
+//  3. BANKSAL_PUBLIC_BASE_URL sebagai fallback bila diisi.
+//  4. Skema + r.Host (mode dev lokal).
 func (s *Server) publicBase(r *http.Request) string {
+	proto := "http"
+	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
+		cand := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+		if cand == "https" || cand == "http" {
+			proto = cand
+		}
+	} else if r.TLS != nil {
+		proto = "https"
+	}
 	if s.cfg != nil {
+		if v := strings.TrimSpace(s.cfg.AddonPublicBaseURL); v != "" {
+			return strings.TrimRight(v, "/")
+		}
+		if hostMatchesAddonHosts(r.Host, s.cfg.AddonHosts) {
+			return proto + "://" + r.Host
+		}
 		if v := strings.TrimSpace(s.cfg.PublicBaseURL); v != "" {
 			return strings.TrimRight(v, "/")
 		}
 	}
-	proto := "http"
-	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-		proto = strings.TrimSpace(strings.Split(v, ",")[0])
-	} else if r.TLS != nil {
-		proto = "https"
-	}
 	return proto + "://" + r.Host
+}
+
+func hostMatchesAddonHosts(rawHost string, allowed []string) bool {
+	if rawHost == "" || len(allowed) == 0 {
+		return false
+	}
+	host := rawHost
+	if h, _, err := net.SplitHostPort(rawHost); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if host == "" {
+		return false
+	}
+	for _, entry := range allowed {
+		cand := strings.ToLower(strings.TrimSpace(entry))
+		if cand == "" {
+			continue
+		}
+		cand = strings.TrimPrefix(cand, "https://")
+		cand = strings.TrimPrefix(cand, "http://")
+		if idx := strings.IndexByte(cand, '/'); idx >= 0 {
+			cand = cand[:idx]
+		}
+		if h, _, err := net.SplitHostPort(cand); err == nil {
+			cand = h
+		}
+		cand = strings.Trim(cand, "[]")
+		if cand != "" && host == cand {
+			return true
+		}
+	}
+	return false
 }
 
 // signMedia menghitung exp + sig untuk satu path media (§8.4).
