@@ -362,3 +362,169 @@ func jsonNumber(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestSingleFlightChannelsAndStaleFallback(t *testing.T) {
+	db, _, _ := openBillingTestDB(t)
+	var mu sync.Mutex
+	calls := 0
+	failNext := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		fail := failNext
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		if fail {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"statusCode":502,"messages":"upstream down"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"config":[{"name":"QRIS","status":true,"type":"qris","code":"QRIS"}]}}`))
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1_750_000_000, 0)
+	svc := NewService(ServiceConfig{
+		DB:     db,
+		Client: NewClient(ClientConfig{APIKey: "k", BaseURL: srv.URL, Now: func() time.Time { return now }}),
+		Now:    func() time.Time { return now },
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			chs, err := svc.ListChannels(context.Background())
+			if err != nil || len(chs) != 1 {
+				t.Errorf("unexpected channels: %v %+v", err, chs)
+			}
+		}()
+	}
+	wg.Wait()
+	if calls != 1 {
+		t.Fatalf("expected single-flight 1 upstream call, got %d", calls)
+	}
+
+	// Expire cache dan simulasikan provider gagal -> harus fallback ke cache lama.
+	now = now.Add(10 * time.Minute)
+	mu.Lock()
+	failNext = true
+	mu.Unlock()
+	chs, err := svc.ListChannels(context.Background())
+	if err != nil || len(chs) != 1 {
+		t.Fatalf("expected stale cache fallback, got %v %+v", err, chs)
+	}
+}
+
+func TestTierSwitchManualProtectionMissingTxIDAndWebhookRecovery(t *testing.T) {
+	db, member, _ := openBillingTestDB(t)
+	_, err := store.CreateTier(db, store.TierInput{
+		Name: "Ultra", Slug: "ultra", BadgeColor: "gold", SortOrder: 30,
+		CanStream: true, CanDownload: true, BYOEnabled: true, VaultQuotaGB: 50,
+		KeyDays: 30, PriceMonthlyIDR: 100_000, PriceYearlyIDR: 1_000_000, IsPurchasable: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTier ultra: %v", err)
+	}
+
+	now := int64(1_750_000_000)
+	// 1. User memiliki langganan Pro aktif 20 hari lagi.
+	oPro := &store.BillingTransaction{
+		ID: "ord_pro1", UserID: member.ID, Kind: "subscription", TierSlug: "pro",
+		BillingPeriod: "monthly", AmountIDR: 25_000, ChannelCode: "qris", Status: "pending",
+		MayarTransactionID: "tx-pro-1", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.CreateBillingTransaction(db, oPro); err != nil {
+		t.Fatalf("create pro order: %v", err)
+	}
+	s1, err := store.ApplyBillingFulfillment(db, "tx-pro-1", 25_000, now)
+	if err != nil {
+		t.Fatalf("fulfill pro: %v", err)
+	}
+
+	// 2. Ganti tier ke Ultra saat Pro masih aktif -> periode Ultra dimulai dari now+100, bukan curEnd!
+	oUltra := &store.BillingTransaction{
+		ID: "ord_ultra1", UserID: member.ID, Kind: "subscription", TierSlug: "ultra",
+		BillingPeriod: "monthly", AmountIDR: 100_000, ChannelCode: "qris", Status: "pending",
+		MayarTransactionID: "tx-ultra-1", CreatedAt: now + 100, UpdatedAt: now + 100,
+	}
+	if err := store.CreateBillingTransaction(db, oUltra); err != nil {
+		t.Fatalf("create ultra order: %v", err)
+	}
+	s2, err := store.ApplyBillingFulfillment(db, "tx-ultra-1", 100_000, now+100)
+	if err != nil {
+		t.Fatalf("fulfill ultra: %v", err)
+	}
+	if s2.PeriodStart != now+100 || s2.PeriodStart == s1.PeriodEnd {
+		t.Fatalf("ganti tier harus mulai dari now, got start=%d (old end=%d)", s2.PeriodStart, s1.PeriodEnd)
+	}
+
+	// 3. Recovery order 'creating' melalui extraData.orderId.
+	oOrphan := &store.BillingTransaction{
+		ID: "ord_orphan1", UserID: member.ID, Kind: "donation", TierSlug: "",
+		BillingPeriod: "once", AmountIDR: 50_000, ChannelCode: "qris", Status: "creating",
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store.CreateBillingTransaction(db, oOrphan); err != nil {
+		t.Fatalf("create orphan: %v", err)
+	}
+	attached, err := store.AttachMayarTxToOrder(db, "ord_orphan1", "tx-recovered-1", now+5)
+	if err != nil || attached.MayarTransactionID != "tx-recovered-1" || attached.Status != "pending" {
+		t.Fatalf("AttachMayarTxToOrder failed: %v %+v", err, attached)
+	}
+
+	// 4. Missing transactionId & malformed 2xx envelope ditolak eksplisit.
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/payment-channels":
+			_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"config":[{"name":"QRIS","status":true,"type":"qris","code":"QRIS"}]}}`))
+		case "/payments/create":
+			_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"id":"req-notx","link":"https://sandbox.myr.id/pl/x"}}`))
+		case "/invoices/create":
+			_, _ = w.Write([]byte(`not-json`))
+		}
+	}))
+	defer badSrv.Close()
+
+	svc := NewService(ServiceConfig{
+		DB:     db,
+		Client: NewClient(ClientConfig{APIKey: "k", BaseURL: badSrv.URL, Now: func() time.Time { return time.Unix(now, 0) }}),
+		Now:    func() time.Time { return time.Unix(now, 0) },
+	})
+	if _, err := svc.CreateCheckout(context.Background(), member, CheckoutRequest{
+		Kind: "donation", AmountIDR: 20_000, ChannelCode: "qris", Mobile: "081234567890",
+	}); !errors.Is(err, ErrInvalidProvider) {
+		t.Fatalf("expected ErrInvalidProvider for empty transactionId, got %v", err)
+	}
+	if _, err := svc.client.CreateInvoice(context.Background(), CreateInvoiceRequest{}); err == nil {
+		t.Fatal("malformed 2xx JSON body harus mengembalikan error")
+	}
+
+	// 5. Tier manual non-default tidak boleh tertimpa checkout / fulfillment.
+	pro := store.TierPro
+	manual := "manual"
+	if err := store.UpdateUserQuota(db, member.ID, store.UserQuotaPatch{Tier: &pro, TierSource: &manual}); err != nil {
+		t.Fatalf("set manual pro: %v", err)
+	}
+	memberManual, _ := store.UserByID(db, member.ID)
+	if _, err := svc.CreateCheckout(context.Background(), memberManual, CheckoutRequest{
+		Kind: "subscription", TierSlug: "ultra", BillingPeriod: "monthly", ChannelCode: "qris", Mobile: "081234567890",
+	}); !errors.Is(err, ErrInvalidCheckout) {
+		t.Fatalf("expected ErrInvalidCheckout for manual non-default user, got %v", err)
+	}
+
+	// 6. ExpireAbandonedPendingOrders menandai order yang melewati batas waktu.
+	oOld := &store.BillingTransaction{
+		ID: "ord_old1", UserID: member.ID, Kind: "donation", BillingPeriod: "once",
+		AmountIDR: 15_000, ChannelCode: "qris", Status: "pending", MayarTransactionID: "tx-old-1",
+		InvoiceExpiresAt: (now - 1000) * 1000, CreatedAt: now - 5000, UpdatedAt: now - 5000,
+	}
+	if err := store.CreateBillingTransaction(db, oOld); err != nil {
+		t.Fatalf("create old order: %v", err)
+	}
+	n, err := store.ExpireAbandonedPendingOrders(db, now, now*1000)
+	if err != nil || n != 1 {
+		t.Fatalf("ExpireAbandonedPendingOrders = %d err=%v, mau 1", n, err)
+	}
+}

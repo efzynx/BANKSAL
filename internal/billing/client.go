@@ -192,7 +192,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 
 	var env envelope
 	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &env)
+		if err := json.Unmarshal(raw, &env); err != nil {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return fmt.Errorf("billing: respons Mayar bukan JSON valid: %w", err)
+			}
+		}
 	}
 	statusCode := env.StatusCode
 	if statusCode == 0 {

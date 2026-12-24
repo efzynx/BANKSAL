@@ -298,6 +298,9 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	if !validChoice(cfg.MayarEnv, "sandbox", "production") {
 		problems = append(problems, fmt.Sprintf("MAYAR_ENV: %q tidak dikenal (pilih sandbox|production)", cfg.MayarEnv))
 	}
+	if cfg.MayarConfigured() && cfg.MayarEnv == "production" && strings.TrimSpace(cfg.MayarWebhookSecret) == "" {
+		problems = append(problems, "MAYAR_WEBHOOK_SECRET: wajib diisi saat MAYAR_ENV=production dan MAYAR_API_KEY aktif")
+	}
 	if cfg.AppURL != "" {
 		problems = append(problems, checkBaseURL("APP_URL", cfg.AppURL)...)
 	}

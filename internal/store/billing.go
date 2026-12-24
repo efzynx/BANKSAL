@@ -43,8 +43,16 @@ const (
 
 var (
 	ErrBillingOrderNotFound = errors.New("store: order billing tidak ditemukan")
+	ErrCheckoutInProgress   = errors.New("store: checkout sedang diproses")
 	ErrWebhookAlreadyDone   = errors.New("store: webhook sudah selesai diproses")
 	ErrWebhookLeaseActive   = errors.New("store: webhook sedang diproses worker lain")
+)
+
+const (
+	// CreatingReservationTTLSeconds adalah batas waktu reservasi 'creating' sebelum dianggap stale.
+	CreatingReservationTTLSeconds int64 = 120
+	// MaxAuditOnlyWebhooks membatasi jumlah baris audit webhook tanpa txID agar DB tidak membengkak.
+	MaxAuditOnlyWebhooks = 1000
 )
 
 // BillingTransaction adalah satu baris pada tabel billing_transactions.
@@ -339,17 +347,158 @@ func ListAllBillingTransactions(db *sql.DB, limit int) ([]*BillingTransaction, e
 	return out, rows.Err()
 }
 
-// ListPendingBillingTransactions mengembalikan transaksi pending untuk reconciler.
-func ListPendingBillingTransactions(db *sql.DB, limit int) ([]*BillingTransaction, error) {
+// ReserveBillingOrder secara atomik mengembalikan order pending yang masih berlaku,
+// menolak bila reservasi 'creating' segar masih berjalan, atau membuat reservasi
+// baru setelah menandai reservasi lama yang kedaluwarsa/stale.
+func ReserveBillingOrder(db *sql.DB, order *BillingTransaction, nowUnix, nowMs int64) (existing *BillingTransaction, err error) {
+	if db == nil {
+		return nil, errors.New("store: ReserveBillingOrder: db nil")
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	if nowMs <= 0 {
+		nowMs = nowUnix * 1000
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Bersihkan reservasi lama yang sudah kedaluwarsa atau stale sebelum cek/insert.
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'reservasi kedaluwarsa', updated_at = ?
+		WHERE user_id = ? AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND amount_idr = ?
+		  AND status = 'pending'
+		  AND (
+		    (instrument_expires_at > 0 AND instrument_expires_at <= ?)
+		    OR (instrument_expires_at = 0 AND invoice_expires_at > 0 AND invoice_expires_at <= ?)
+		  )`,
+		nowUnix, order.UserID, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.AmountIDR,
+		nowMs, nowMs,
+	)
+	staleCutoff := nowUnix - CreatingReservationTTLSeconds
+	_, _ = tx.Exec(`
+		UPDATE billing_transactions
+		SET status = 'failed', last_error = 'reservasi creating kedaluwarsa', updated_at = ?
+		WHERE user_id = ? AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND amount_idr = ?
+		  AND status = 'creating' AND updated_at <= ?`,
+		nowUnix, order.UserID, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.AmountIDR,
+		staleCutoff,
+	)
+
+	cur, serr := scanBillingTx(tx.QueryRow(`
+		SELECT `+billingTxColumns+`
+		FROM billing_transactions
+		WHERE user_id = ? AND kind = ? AND tier_slug = ? AND billing_period = ? AND channel_code = ? AND amount_idr = ?
+		  AND status IN ('creating', 'pending')
+		ORDER BY created_at DESC
+		LIMIT 1`,
+		order.UserID, order.Kind, order.TierSlug, order.BillingPeriod, order.ChannelCode, order.AmountIDR,
+	))
+	if serr == nil {
+		if cur.Status == BillingStatusPending && cur.MayarTransactionID != "" {
+			if cerr := tx.Commit(); cerr != nil {
+				return nil, cerr
+			}
+			return cur, nil
+		}
+		return nil, ErrCheckoutInProgress
+	}
+	if !errors.Is(serr, sql.ErrNoRows) {
+		return nil, serr
+	}
+
+	order.CreatedAt = nowUnix
+	order.UpdatedAt = nowUnix
+	if _, err := tx.Exec(`
+		INSERT INTO billing_transactions (
+			id, user_id, kind, tier_slug, billing_period, amount_idr, channel_code,
+			status, mayar_invoice_id, mayar_transaction_id, payment_link, instrument_json,
+			instrument_expires_at, invoice_expires_at, period_start, period_end,
+			last_polled_at, poll_count, last_error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		order.ID, order.UserID, order.Kind, order.TierSlug, order.BillingPeriod, order.AmountIDR, order.ChannelCode,
+		order.Status, order.MayarInvoiceID, order.MayarTransactionID, order.PaymentLink, order.InstrumentJSON,
+		order.InstrumentExpiresAt, order.InvoiceExpiresAt, order.PeriodStart, order.PeriodEnd,
+		order.LastPolledAt, order.PollCount, order.LastError, order.CreatedAt, order.UpdatedAt,
+	); err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrCheckoutInProgress
+		}
+		return nil, fmt.Errorf("store: reservasi billing_transaction %q: %w", order.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// AttachMayarTxToOrder memulihkan order 'creating' yang kehilangan write metadata
+// menggunakan orderId dari extraData webhook.
+func AttachMayarTxToOrder(db *sql.DB, orderID, mayarTxID string, nowUnix int64) (*BillingTransaction, error) {
+	if db == nil || strings.TrimSpace(orderID) == "" || strings.TrimSpace(mayarTxID) == "" {
+		return nil, ErrBillingOrderNotFound
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	res, err := db.Exec(`
+		UPDATE billing_transactions
+		SET mayar_transaction_id = ?,
+		    status = CASE WHEN status = 'creating' THEN 'pending' ELSE status END,
+		    updated_at = ?
+		WHERE id = ? AND status IN ('creating', 'pending', 'failed')
+		  AND (mayar_transaction_id = '' OR mayar_transaction_id = ?)`,
+		mayarTxID, nowUnix, orderID, mayarTxID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrBillingOrderNotFound
+	}
+	return BillingTransactionByID(db, orderID)
+}
+
+// ExpireAbandonedPendingOrders menandai order pending yang melewati invoice_expires_at
+// (dengan grace period tambahan) sebagai expired agar reconciler berhenti polling.
+func ExpireAbandonedPendingOrders(db *sql.DB, nowUnix, nowMs int64) (int64, error) {
+	if db == nil {
+		return 0, errors.New("store: ExpireAbandonedPendingOrders: db nil")
+	}
+	res, err := db.Exec(`
+		UPDATE billing_transactions
+		SET status = 'expired', last_error = 'invoice melewati batas waktu', updated_at = ?
+		WHERE status = 'pending'
+		  AND invoice_expires_at > 0
+		  AND (
+		    (invoice_expires_at <= ? AND last_polled_at * 1000 >= invoice_expires_at)
+		    OR (invoice_expires_at + 900000 <= ?)
+		  )`,
+		nowUnix, nowMs, nowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ListPendingBillingTransactions mengembalikan transaksi pending yang belum expired untuk reconciler.
+func ListPendingBillingTransactions(db *sql.DB, nowMs int64, limit int) ([]*BillingTransaction, error) {
 	if limit <= 0 || limit > 100 {
-		limit = 25
+		limit = 4
 	}
 	rows, err := db.Query(`
 		SELECT `+billingTxColumns+`
 		FROM billing_transactions
-		WHERE status = 'pending' AND mayar_transaction_id != ''
+		WHERE status = 'pending'
+		  AND mayar_transaction_id != ''
+		  AND (invoice_expires_at = 0 OR invoice_expires_at + 900000 > ?)
 		ORDER BY last_polled_at ASC, created_at ASC
-		LIMIT ?`, limit)
+		LIMIT ?`, nowMs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +535,8 @@ func SubscriptionByUser(db *sql.DB, userID int64) (*Subscription, error) {
 	return &sub, nil
 }
 
-// RecordWebhookAudit mencatat webhook yang belum terverifikasi atau hanya untuk audit.
+// RecordWebhookAudit mencatat webhook yang belum terverifikasi atau hanya untuk audit
+// serta memangkas baris audit_only lama agar ukuran tabel tetap terbatas.
 func RecordWebhookAudit(db *sql.DB, eventType, sanitizedPayload string, nowUnix int64) error {
 	if nowUnix <= 0 {
 		nowUnix = time.Now().Unix()
@@ -402,7 +552,19 @@ func RecordWebhookAudit(db *sql.DB, eventType, sanitizedPayload string, nowUnix 
 		nowUnix,
 		nowUnix,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	_, _ = db.Exec(`
+		DELETE FROM webhook_deliveries
+		WHERE status = ?
+		  AND id NOT IN (
+		    SELECT id FROM webhook_deliveries
+		    WHERE status = ?
+		    ORDER BY id DESC
+		    LIMIT ?
+		  )`, WebhookStatusAuditOnly, WebhookStatusAuditOnly, MaxAuditOnlyWebhooks)
+	return nil
 }
 
 // ClaimWebhookDelivery melakukan klaim atomik untuk satu transaction_id dengan lease.
@@ -585,10 +747,14 @@ func ApplyBillingFulfillment(db *sql.DB, mayarTxID string, verifiedAmount int64,
 			vaultGB, vaultUnl, byoEnabled          int
 			dailyTracks, tracksUnl, dailyMB, mbUnl int
 			slots, slotsUnl, keyUnl                int
-			roleStr                                string
+			roleStr, curTier, curTierSource        string
 		)
-		if err := tx.QueryRow(`SELECT role FROM users WHERE id = ?`, order.UserID).Scan(&roleStr); err != nil {
+		if err := tx.QueryRow(`SELECT role, tier, tier_source FROM users WHERE id = ?`, order.UserID).Scan(&roleStr, &curTier, &curTierSource); err != nil {
 			return nil, fmt.Errorf("store: baca user fulfillment #%d: %w", order.UserID, err)
+		}
+		var defaultSlug string
+		if derr := tx.QueryRow(`SELECT slug FROM tiers WHERE is_default = 1 ORDER BY sort_order ASC, slug ASC LIMIT 1`).Scan(&defaultSlug); derr != nil {
+			defaultSlug = string(TierFree)
 		}
 		if err := tx.QueryRow(`
 			SELECT vault_quota_gb, vault_unlimited, byo_enabled,
@@ -603,14 +769,19 @@ func ApplyBillingFulfillment(db *sql.DB, mayarTxID string, verifiedAmount int64,
 			return nil, fmt.Errorf("store: baca tier fulfillment %q: %w", order.TierSlug, err)
 		}
 
-		// Perpanjangan sebelum habis menambahkan dari current_period_end.
+		// Perpanjangan sebelum habis menambahkan dari current_period_end HANYA untuk tier yang sama.
+		// Ganti tier memulai periode baru dari nowUnix agar tidak ada hari gratis di tier lebih mahal
+		// maupun kehilangan sisa hari saat downgrade.
 		var curEnd int64
-		var curStatus string
+		var curStatus, curSubSlug string
 		subErr := tx.QueryRow(`
-			SELECT status, current_period_end FROM subscriptions WHERE user_id = ?`, order.UserID).
-			Scan(&curStatus, &curEnd)
+			SELECT tier_slug, status, current_period_end FROM subscriptions WHERE user_id = ?`, order.UserID).
+			Scan(&curSubSlug, &curStatus, &curEnd)
 		startBase := nowUnix
-		if subErr == nil && (curStatus == SubStatusActive || curStatus == SubStatusGrace) && curEnd > nowUnix {
+		if subErr == nil &&
+			NormalizeTierSlug(curSubSlug) == NormalizeTierSlug(order.TierSlug) &&
+			(curStatus == SubStatusActive || curStatus == SubStatusGrace) &&
+			curEnd > nowUnix {
 			startBase = curEnd
 		} else if subErr != nil && !errors.Is(subErr, sql.ErrNoRows) {
 			return nil, subErr
@@ -646,7 +817,9 @@ func ApplyBillingFulfillment(db *sql.DB, mayarTxID string, verifiedAmount int64,
 			return nil, fmt.Errorf("store: upsert subscription user #%d: %w", order.UserID, err)
 		}
 
-		if Role(roleStr) != RoleOwner {
+		// Jangan timpa tier manual non-default yang diberikan admin agar tidak terhapus saat expiry.
+		hasManualNonDefault := curTierSource == "manual" && NormalizeTierSlug(curTier) != NormalizeTierSlug(defaultSlug)
+		if Role(roleStr) != RoleOwner && !hasManualNonDefault {
 			tierDef := TierDef{
 				VaultQuotaGB:         vaultGB,
 				VaultUnlimited:       vaultUnl != 0,

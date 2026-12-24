@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QRCode from 'qrcode';
   import ModalDialog from './ModalDialog.svelte';
   import Alert from './Alert.svelte';
   import Icon from './Icon.svelte';
@@ -36,6 +37,7 @@
   let submitting = $state(false);
   let errorMsg = $state('');
   let order = $state<ApiBillingOrder | null>(null);
+  let generatedQrDataUrl = $state('');
   let nowMs = $state(Date.now());
 
   const ALLOWED_SCHEMES = new Set([
@@ -89,6 +91,29 @@
     const s = diff % 60;
     const pad = (n: number) => String(n).padStart(2, '0');
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  });
+
+  // Generate QR image dari qr_string saat provider tidak memberi qr_image_url
+  // (berlaku untuk QRIS maupun instrumen e-wallet berbasis QR).
+  $effect(() => {
+    const inst = order?.instrument;
+    const raw = inst?.qr_string ?? '';
+    const hasImg = Boolean(safeUrl(inst?.qr_image_url));
+    if (!raw || hasImg) {
+      generatedQrDataUrl = '';
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(raw, { width: 240, margin: 2, errorCorrectionLevel: 'M' })
+      .then((url) => {
+        if (!cancelled) generatedQrDataUrl = url;
+      })
+      .catch(() => {
+        if (!cancelled) generatedQrDataUrl = '';
+      });
+    return () => {
+      cancelled = true;
+    };
   });
 
   // Reset saat modal dibuka untuk target baru.
@@ -272,6 +297,8 @@
             <div class="co-instrument">
               {#if safeUrl(order.instrument.qr_image_url)}
                 <img class="co-qr" src={safeUrl(order.instrument.qr_image_url)} alt="Kode QRIS pembayaran" />
+              {:else if generatedQrDataUrl}
+                <img class="co-qr" src={generatedQrDataUrl} alt="Kode QRIS pembayaran" />
               {/if}
               {#if order.instrument.qr_string}
                 <p class="t-body-sm muted">Payload QRIS:</p>
@@ -303,10 +330,26 @@
                 </button>
               </div>
             </div>
-          {:else if order.instrument.kind === 'ewallet' && safeUrl(order.instrument.action_url)}
-            <a class="btn btn--primary btn--block" href={safeUrl(order.instrument.action_url)} target="_blank" rel="noopener noreferrer">
-              Buka Aplikasi E-Wallet
-            </a>
+          {:else if order.instrument.kind === 'ewallet'}
+            <div class="co-instrument">
+              {#if safeUrl(order.instrument.action_url)}
+                <a class="btn btn--primary btn--block" href={safeUrl(order.instrument.action_url)} target="_blank" rel="noopener noreferrer">
+                  Buka Aplikasi E-Wallet
+                </a>
+              {/if}
+              {#if order.instrument.qr_string}
+                {#if generatedQrDataUrl}
+                  <img class="co-qr" src={generatedQrDataUrl} alt="Kode QR pembayaran e-wallet" />
+                {/if}
+                <p class="t-body-sm muted">Payload QR E-Wallet:</p>
+                <div class="co-code-row">
+                  <code class="co-code-trunc">{order.instrument.qr_string}</code>
+                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.qr_string!, 'Payload QR')}>
+                    Salin
+                  </button>
+                </div>
+              {/if}
+            </div>
           {/if}
         {:else}
           <Alert

@@ -433,15 +433,23 @@ func TestMayarConfigValidation(t *testing.T) {
 	}
 
 	cfg, err := load(lookup(map[string]string{
-		"MAYAR_API_KEY": "test-key",
-		"MAYAR_ENV":     "production",
-		"APP_URL":       "https://banksal.example",
+		"MAYAR_API_KEY":        "test-key",
+		"MAYAR_ENV":            "production",
+		"MAYAR_WEBHOOK_SECRET": "test-wh-secret",
+		"APP_URL":              "https://banksal.example",
 	}))
 	if err != nil {
 		t.Fatalf("valid mayar config ditolak: %v", err)
 	}
 	if !cfg.MayarConfigured() || cfg.MayarEnv != "production" {
 		t.Fatalf("mayar config salah: %+v", cfg)
+	}
+
+	if _, err := load(lookup(map[string]string{
+		"MAYAR_API_KEY": "test-key",
+		"MAYAR_ENV":     "production",
+	})); err == nil {
+		t.Fatal("production tanpa MAYAR_WEBHOOK_SECRET seharusnya ditolak")
 	}
 
 	if _, err := load(lookup(map[string]string{"MAYAR_ENV": "staging"})); err == nil {

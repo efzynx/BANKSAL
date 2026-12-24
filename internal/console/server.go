@@ -73,6 +73,8 @@ type server struct {
 	login             *auth.LoginLimiter
 	pwFail            *auth.LoginLimiter
 	status            *auth.WindowLimiter
+	billingChan       *auth.WindowLimiter
+	webhookLim        *auth.WindowLimiter
 	dummyPHC          string
 	now               func() time.Time
 	startAt           time.Time
@@ -163,6 +165,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		login:           auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
 		pwFail:          auth.NewLoginLimiter(auth.LoginMaxFails, auth.LoginLockout),
 		status:          auth.NewWindowLimiter(),
+		billingChan:     auth.NewWindowLimiter(),
+		webhookLim:      auth.NewWindowLimiter(),
 		dummyPHC:        dummyPHC,
 		now:             time.Now,
 		startAt:         time.Now(),
@@ -180,6 +184,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		s.login.SetClock(opts.Now)
 		s.pwFail.SetClock(opts.Now)
 		s.status.SetClock(opts.Now)
+		s.billingChan.SetClock(opts.Now)
+		s.webhookLim.SetClock(opts.Now)
 	}
 	if db != nil {
 		if salt, err := store.IPSalt(db); err == nil {

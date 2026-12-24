@@ -468,6 +468,9 @@ CREATE TABLE IF NOT EXISTS billing_transactions (
 CREATE UNIQUE INDEX IF NOT EXISTS billing_tx_mayar_tx_unique
   ON billing_transactions(mayar_transaction_id)
   WHERE mayar_transaction_id != '';
+CREATE UNIQUE INDEX IF NOT EXISTS billing_tx_active_unique
+  ON billing_transactions(user_id, kind, tier_slug, billing_period, channel_code, amount_idr)
+  WHERE status IN ('creating', 'pending');
 CREATE INDEX IF NOT EXISTS billing_tx_user_created
   ON billing_transactions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS billing_tx_status_updated

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/billing"
@@ -69,6 +70,15 @@ func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
+	if ok, wait := s.billingChan.Allow(s.clientIP(r), 30, time.Minute); !ok {
+		secs := max(int64(1), int64(wait.Seconds()))
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+		writeJSON(w, http.StatusTooManyRequests, apiError{
+			Error:  "rate limited",
+			Detail: "Terlalu banyak permintaan daftar metode pembayaran. Coba lagi sebentar.",
+		})
+		return
+	}
 	channels, err := s.billing.ListChannels(r.Context())
 	if err != nil {
 		slogWarn(r, err)
@@ -122,6 +132,17 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusServiceUnavailable, apiError{
 				Error:  "billing disabled",
 				Detail: "Pembayaran belum diaktifkan pada server ini.",
+			})
+		case errors.Is(err, store.ErrCheckoutInProgress):
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "checkout in progress",
+				Detail: "Transaksi yang sama sedang diproses. Mohon tunggu sebentar.",
+			})
+		case errors.Is(err, billing.ErrInvalidProvider):
+			slogWarn(r, err)
+			writeJSON(w, http.StatusBadGateway, apiError{
+				Error:  "invalid provider response",
+				Detail: "Respons dari Mayar tidak lengkap. Periksa riwayat transaksi sebelum mencoba ulang.",
 			})
 		case errors.Is(err, billing.ErrInvalidCheckout):
 			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidCheckout.Error()+": ")
@@ -246,6 +267,12 @@ func (s *server) handleAPIBillingSubscriptionGet(w http.ResponseWriter, r *http.
 func (s *server) handleAPIMayarWebhook(w http.ResponseWriter, r *http.Request) {
 	if s.billing == nil {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "billing unavailable"})
+		return
+	}
+	if ok, wait := s.webhookLim.Allow(s.clientIP(r), 30, time.Minute); !ok {
+		secs := max(int64(1), int64(wait.Seconds()))
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "rate limited"})
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBodyBytes+1))

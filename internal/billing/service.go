@@ -29,7 +29,14 @@ const (
 var (
 	ErrInvalidCheckout = errors.New("billing: permintaan checkout tidak valid")
 	ErrWebhookAuth     = errors.New("billing: webhook secret tidak valid")
+	ErrInvalidProvider = errors.New("billing: respons provider pembayaran tidak valid")
 )
+
+type channelFlight struct {
+	done     chan struct{}
+	channels []PaymentChannel
+	err      error
+}
 
 // Service mengoordinasikan checkout, verifikasi transaksi, polling, reconciler,
 // webhook fail-closed, dan sweep kedaluwarsa langganan.
@@ -39,9 +46,10 @@ type Service struct {
 	webhookSecret string
 	now           func() time.Time
 
-	chanMu     sync.Mutex
-	chanAt     time.Time
-	chanCached []PaymentChannel
+	chanMu       sync.Mutex
+	chanAt       time.Time
+	chanCached   []PaymentChannel
+	chanInflight *channelFlight
 }
 
 // ServiceConfig mengatur dependensi Service.
@@ -70,7 +78,7 @@ func (s *Service) Enabled() bool {
 }
 
 // ListChannels mengambil daftar kanal aktif dari Mayar V2 dengan cache 5 menit
-// agar hemat kuota 50 req/menit.
+// dan single-flight agar burst request publik tidak menguras kuota 50 req/menit.
 func (s *Service) ListChannels(ctx context.Context) ([]PaymentChannel, error) {
 	if !s.Enabled() {
 		return nil, ErrNotConfigured
@@ -81,31 +89,68 @@ func (s *Service) ListChannels(ctx context.Context) ([]PaymentChannel, error) {
 		s.chanMu.Unlock()
 		return out, nil
 	}
+	if flight := s.chanInflight; flight != nil {
+		stale := append([]PaymentChannel(nil), s.chanCached...)
+		hasStale := s.chanCached != nil
+		s.chanMu.Unlock()
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				if hasStale {
+					return stale, nil
+				}
+				return nil, flight.err
+			}
+			return append([]PaymentChannel(nil), flight.channels...), nil
+		case <-ctx.Done():
+			if hasStale {
+				return stale, nil
+			}
+			return nil, ctx.Err()
+		}
+	}
+	flight := &channelFlight{done: make(chan struct{})}
+	s.chanInflight = flight
+	stale := append([]PaymentChannel(nil), s.chanCached...)
+	hasStale := s.chanCached != nil
 	s.chanMu.Unlock()
 
 	resp, err := s.client.GetPaymentChannels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]PaymentChannel, 0, len(resp.Config))
-	seen := make(map[string]bool)
-	for _, c := range resp.Config {
-		code := ""
-		if c.Code != nil {
-			code = *c.Code
+	var out []PaymentChannel
+	if err == nil {
+		out = make([]PaymentChannel, 0, len(resp.Config))
+		seen := make(map[string]bool)
+		for _, c := range resp.Config {
+			code := ""
+			if c.Code != nil {
+				code = *c.Code
+			}
+			mapped, ok := MapProviderChannel(c.Type, code, c.Name, c.Img, c.Status)
+			if !ok || seen[mapped.Code] {
+				continue
+			}
+			seen[mapped.Code] = true
+			out = append(out, mapped)
 		}
-		mapped, ok := MapProviderChannel(c.Type, code, c.Name, c.Img, c.Status)
-		if !ok || seen[mapped.Code] {
-			continue
-		}
-		seen[mapped.Code] = true
-		out = append(out, mapped)
 	}
 
 	s.chanMu.Lock()
-	s.chanCached = out
-	s.chanAt = s.now()
+	flight.channels = out
+	flight.err = err
+	if err == nil {
+		s.chanCached = out
+		s.chanAt = s.now()
+	}
+	s.chanInflight = nil
+	close(flight.done)
 	s.chanMu.Unlock()
+
+	if err != nil {
+		if hasStale {
+			return stale, nil
+		}
+		return nil, err
+	}
 	return append([]PaymentChannel(nil), out...), nil
 }
 
@@ -256,6 +301,16 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	)
 	switch kind {
 	case store.BillingKindSubscription:
+		if !u.IsOwner() && u.TierSource == "manual" {
+			defTier, derr := store.DefaultTier(s.db)
+			defSlug := string(store.TierFree)
+			if derr == nil && defTier != nil {
+				defSlug = defTier.Slug
+			}
+			if store.NormalizeTierSlug(string(u.Tier)) != store.NormalizeTierSlug(defSlug) {
+				return nil, fmt.Errorf("%w: akun Anda memakai tier manual dari admin; hubungi admin sebelum mengganti paket", ErrInvalidCheckout)
+			}
+		}
 		tierSlug = store.NormalizeTierSlug(req.TierSlug)
 		tier, terr := store.TierBySlug(s.db, tierSlug)
 		if terr != nil || !tier.IsPurchasable {
@@ -289,15 +344,6 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	}
 
 	now := s.now()
-	reused, err := store.FindReusablePendingOrder(s.db, u.ID, kind, tierSlug, period, channel, amountIDR, now.UnixMilli())
-	if err != nil {
-		return nil, err
-	}
-	if reused != nil {
-		v := ToOrderView(reused, true)
-		return &v, nil
-	}
-
 	orderID, err := newOrderID()
 	if err != nil {
 		return nil, err
@@ -314,9 +360,14 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		CreatedAt:     now.Unix(),
 		UpdatedAt:     now.Unix(),
 	}
-	// Wajib simpan order sebelum memanggil API Mayar.
-	if err := store.CreateBillingTransaction(s.db, order); err != nil {
+	// Reservasi atomik sebelum memanggil API Mayar untuk mencegah tagihan duplikat.
+	reused, err := store.ReserveBillingOrder(s.db, order, now.Unix(), now.UnixMilli())
+	if err != nil {
 		return nil, err
+	}
+	if reused != nil {
+		v := ToOrderView(reused, true)
+		return &v, nil
 	}
 
 	expiredISO := now.Add(invoiceTTL).UTC().Format("2006-01-02T15:04:05.000Z")
@@ -390,6 +441,18 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		return nil, createError
 	}
 
+	mayarTxID = strings.TrimSpace(mayarTxID)
+	invID = strings.TrimSpace(invID)
+	if mayarTxID == "" {
+		diag := fmt.Sprintf("missing transactionId (invoice=%s link=%s)", invID, link)
+		_ = store.UpdateBillingTransactionProvider(
+			s.db, orderID, store.BillingStatusFailed,
+			invID, "", link, "", 0, invExpMs, now.Unix(),
+		)
+		_ = store.MarkBillingTransactionStatus(s.db, orderID, store.BillingStatusFailed, diag, now.Unix())
+		return nil, fmt.Errorf("%w: ID transaksi tidak dikembalikan oleh Mayar", ErrInvalidProvider)
+	}
+
 	if invExpMs == 0 {
 		invExpMs = now.Add(invoiceTTL).UnixMilli()
 	}
@@ -403,11 +466,23 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		}
 	}
 
-	if err := store.UpdateBillingTransactionProvider(
-		s.db, orderID, store.BillingStatusPending,
-		invID, mayarTxID, link, instJSON, instExpMs, invExpMs, now.Unix(),
-	); err != nil {
-		return nil, err
+	var persistErr error
+	for attempt, wait := range []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond} {
+		if attempt > 0 {
+			time.Sleep(wait)
+		}
+		if err := store.UpdateBillingTransactionProvider(
+			s.db, orderID, store.BillingStatusPending,
+			invID, mayarTxID, link, instJSON, instExpMs, invExpMs, now.Unix(),
+		); err == nil {
+			persistErr = nil
+			break
+		} else {
+			persistErr = err
+		}
+	}
+	if persistErr != nil {
+		return nil, fmt.Errorf("billing: order %s dibuat di provider (tx=%s) namun gagal disimpan lokal: %w", orderID, mayarTxID, persistErr)
 	}
 
 	order.Status = store.BillingStatusPending
@@ -422,16 +497,21 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 	return &v, nil
 }
 
-// shouldPoll menentukan interval polling hemat kuota 50 req/menit:
-// 15 detik dalam 2 menit pertama, lalu 60 detik sesudahnya.
+// shouldPoll menentukan interval polling hemat kuota 50 req/menit dengan backoff progresif:
+// < 2 mnt: 15 dtk, < 15 mnt: 60 dtk, < 2 jam: 5 mnt, lebih lama: 15 mnt.
 func shouldPoll(order *store.BillingTransaction, nowUnix int64) bool {
 	if order.Status != store.BillingStatusPending || order.MayarTransactionID == "" {
 		return false
 	}
 	age := nowUnix - order.CreatedAt
-	interval := int64(60)
-	if age < 120 {
+	interval := int64(900)
+	switch {
+	case age < 120:
 		interval = 15
+	case age < 900:
+		interval = 60
+	case age < 7200:
+		interval = 300
 	}
 	return order.LastPolledAt == 0 || (nowUnix-order.LastPolledAt) >= interval
 }
@@ -537,15 +617,32 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSec
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
-	if _, err := store.BillingTransactionByMayarTxID(s.db, txID); err != nil {
+	ord, err := store.BillingTransactionByMayarTxID(s.db, txID)
+	if err != nil {
+		// Recovery order 'creating' bila penulisan metadata provider gagal sesaat setelah create.
+		if extraOrderID := extractWebhookOrderID(payload); extraOrderID != "" {
+			if attached, aerr := store.AttachMayarTxToOrder(s.db, extraOrderID, txID, nowUnix); aerr == nil && attached != nil {
+				ord = attached
+				err = nil
+			}
+		}
+	}
+	if err != nil || ord == nil {
 		// ID transaksi tidak dikenal di DB kita: catat untuk audit tanpa provisioning.
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
+	}
+	if ord.Status != store.BillingStatusPending {
+		return "ignored", nil
 	}
 	if !s.Enabled() {
 		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
 		return "audit_only", nil
 	}
+	if !shouldPoll(ord, nowUnix) {
+		return "throttled", nil
+	}
+	_ = store.TouchBillingTransactionPoll(s.db, ord.ID, nowUnix)
 	updated, err := s.SettleTransaction(ctx, txID, "webhook")
 	if err != nil {
 		return "deferred", err
@@ -554,6 +651,21 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSec
 		return "settled", nil
 	}
 	return "checked", nil
+}
+
+func extractWebhookOrderID(payload map[string]any) string {
+	data, ok := payload["data"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if extra, ok := data["extraData"].(map[string]any); ok {
+		if s, ok := extra["orderId"].(string); ok {
+			if t := strings.TrimSpace(s); strings.HasPrefix(t, "ord_") {
+				return t
+			}
+		}
+	}
+	return ""
 }
 
 func extractWebhookTxID(payload map[string]any) string {
@@ -589,16 +701,20 @@ func sanitizeWebhookPayload(eventType, txID string, payload map[string]any) stri
 	return string(b)
 }
 
-// RunReconciler memeriksa order pending yang sudah masuk jadwal polling.
+// RunReconciler memeriksa maksimal 4 order pending per tick (hemat kuota 50 req/menit)
+// setelah terlebih dahulu menandai order melewati batas waktu sebagai expired.
 func (s *Service) RunReconciler(ctx context.Context) int {
+	now := s.now()
+	nowUnix := now.Unix()
+	nowMs := now.UnixMilli()
+	_, _ = store.ExpireAbandonedPendingOrders(s.db, nowUnix, nowMs)
 	if !s.Enabled() {
 		return 0
 	}
-	orders, err := store.ListPendingBillingTransactions(s.db, 15)
+	orders, err := store.ListPendingBillingTransactions(s.db, nowMs, 4)
 	if err != nil {
 		return 0
 	}
-	nowUnix := s.now().Unix()
 	checked := 0
 	for _, ord := range orders {
 		if ctx.Err() != nil {
