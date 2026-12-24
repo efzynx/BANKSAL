@@ -82,6 +82,19 @@ func ClientIP(r *http.Request, trusted []*net.IPNet) string {
 	return remoteStr
 }
 
+// IsTrustedProxy melaporkan apakah remote peer request berada di salah satu
+// jaringan proxy tepercaya. Daftar kosong selalu mengembalikan false.
+func IsTrustedProxy(r *http.Request, trusted []*net.IPNet) bool {
+	if r == nil || len(trusted) == 0 {
+		return false
+	}
+	remote := parseIP(r.RemoteAddr)
+	if remote == nil {
+		return false
+	}
+	return isTrusted(remote, trusted)
+}
+
 // isTrusted melaporkan apakah ip berada di salah satu jaringan tepercaya.
 func isTrusted(ip net.IP, trusted []*net.IPNet) bool {
 	for _, n := range trusted {

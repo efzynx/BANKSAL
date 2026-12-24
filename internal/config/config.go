@@ -67,8 +67,9 @@ type Config struct {
 	MediaSecret   string // BANKSAL_MEDIA_SECRET — kosong = nanti dibaca/dibuat di .media-secret
 	// EncryptionKey adalah kunci master 32-byte (hex 64 / base64) untuk
 	// mengenkripsi kredensial BYO R2 dan token OpenSubsonic di SQLite.
-	EncryptionKey string // BANKSAL_ENCRYPTION_KEY
-	PublicBaseURL string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
+	EncryptionKey      string // BANKSAL_ENCRYPTION_KEY
+	PublicBaseURL      string // BANKSAL_PUBLIC_BASE_URL — kosong = dari request
+	AddonPublicBaseURL string // BANKSAL_ADDON_PUBLIC_BASE_URL — opsional, khusus URL publik listener addon
 	// WebOrigins adalah origin frontend SPA yang boleh memanggil /api/v1/*
 	// dengan kredensial (BANKSAL_WEB_ORIGINS, dipisah koma). Kosong = tidak ada
 	// origin lintas-situs yang diizinkan.
@@ -214,27 +215,28 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	l := &loader{lookup: lookup}
 
 	cfg := &Config{
-		PortalAddr:        l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
-		AddonAddr:         l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
-		DBPath:            l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
-		AdminPassword:     l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
-		Insecure:          l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
-		MediaSecret:       l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
-		EncryptionKey:     l.raw("BANKSAL_ENCRYPTION_KEY", ""),
-		PublicBaseURL:     l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
-		WebOrigins:        l.list("BANKSAL_WEB_ORIGINS"),
-		TrustedProxies:    l.list("TRUSTED_PROXIES"),
-		AddonAuthMode:     l.strAliased("ADDON_AUTH_MODE", []string{"BITCHORD_AUTH_MODE"}, defaultAddonAuthMode),
-		AddonHosts:        l.listAliased("ADDON_HOSTS", []string{"BITCHORD_HOSTS"}),
-		LibraryMode:       l.str("LIBRARY_MODE", defaultLibraryMode),
-		LibraryDir:        l.str("BANKSAL_LIBRARY_DIR", ""),
-		PresignTTLSeconds: l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
-		R2AccountID:       l.rawAliased("R2_ACCOUNT_ID", nil, ""),
-		R2AccessKeyID:     l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
-		R2SecretAccessKey: l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
-		R2Bucket:          l.str("R2_BUCKET", ""),
-		R2Endpoint:        l.str("R2_ENDPOINT", ""),
-		R2Prefix:          l.str("R2_PREFIX", ""),
+		PortalAddr:         l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
+		AddonAddr:          l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
+		DBPath:             l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
+		AdminPassword:      l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
+		Insecure:           l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
+		MediaSecret:        l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
+		EncryptionKey:      l.raw("BANKSAL_ENCRYPTION_KEY", ""),
+		PublicBaseURL:      l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
+		AddonPublicBaseURL: l.str("BANKSAL_ADDON_PUBLIC_BASE_URL", ""),
+		WebOrigins:         l.list("BANKSAL_WEB_ORIGINS"),
+		TrustedProxies:     l.list("TRUSTED_PROXIES"),
+		AddonAuthMode:      l.strAliased("ADDON_AUTH_MODE", []string{"BITCHORD_AUTH_MODE"}, defaultAddonAuthMode),
+		AddonHosts:         l.listAliased("ADDON_HOSTS", []string{"BITCHORD_HOSTS"}),
+		LibraryMode:        l.str("LIBRARY_MODE", defaultLibraryMode),
+		LibraryDir:         l.str("BANKSAL_LIBRARY_DIR", ""),
+		PresignTTLSeconds:  l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
+		R2AccountID:        l.rawAliased("R2_ACCOUNT_ID", nil, ""),
+		R2AccessKeyID:      l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
+		R2SecretAccessKey:  l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
+		R2Bucket:           l.str("R2_BUCKET", ""),
+		R2Endpoint:         l.str("R2_ENDPOINT", ""),
+		R2Prefix:           l.str("R2_PREFIX", ""),
 
 		SMTPHost:     l.str("BANKSAL_SMTP_HOST", ""),
 		SMTPPort:     l.positiveInt("BANKSAL_SMTP_PORT", defaultSMTPPort),
@@ -281,6 +283,9 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
 	if cfg.PublicBaseURL != "" {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
+	}
+	if cfg.AddonPublicBaseURL != "" {
+		problems = append(problems, checkAddonBaseURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
 	}
 	if cfg.EncryptionKey != "" {
 		if _, err := secretbox.ParseKey(cfg.EncryptionKey); err != nil {
@@ -641,6 +646,32 @@ func checkURL(name, v string) []string {
 		return []string{fmt.Sprintf("%s: %q tidak punya host", name, v)}
 	}
 	return nil
+}
+
+// checkAddonBaseURL memastikan v adalah base URL http(s) yang aman untuk
+// konkatenasi route addon: tanpa userinfo, query string, atau fragment.
+func checkAddonBaseURL(name, v string) []string {
+	if errs := checkURL(name, v); len(errs) > 0 {
+		return errs
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %q bukan URL valid (%v)", name, v, err)}
+	}
+	var errs []string
+	if u.Hostname() == "" {
+		errs = append(errs, fmt.Sprintf("%s: %q tidak punya hostname valid", name, v))
+	}
+	if u.User != nil {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat kredensial userinfo", name))
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat query string", name))
+	}
+	if u.Fragment != "" || strings.Contains(v, "#") {
+		errs = append(errs, fmt.Sprintf("%s: tidak boleh memuat fragment (#)", name))
+	}
+	return errs
 }
 
 func validChoice(v string, allowed ...string) bool {
