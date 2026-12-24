@@ -326,20 +326,120 @@ func (s *Server) settings() store.Settings {
 	return val
 }
 
-// publicBase mengembalikan dasar URL publik untuk signed link (§8.4).
+// publicBase mengembalikan dasar URL publik untuk tautan addon (/cover dan signed /media).
+// Urutan prioritas:
+//  1. BANKSAL_ADDON_PUBLIC_BASE_URL bila diisi eksplisit.
+//  2. Host request saat ini bila cocok dengan daftar tepercaya ADDON_HOSTS (mencegah
+//     URL addon dibajak oleh BANKSAL_PUBLIC_BASE_URL milik konsol/API utama).
+//  3. BANKSAL_PUBLIC_BASE_URL sebagai fallback bila diisi.
+//  4. Skema + r.Host (mode dev lokal).
 func (s *Server) publicBase(r *http.Request) string {
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
+	}
+	if httpx.IsTrustedProxy(r, s.trusted) {
+		if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
+			cand := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+			if cand == "https" || cand == "http" {
+				proto = cand
+			}
+		}
+	}
 	if s.cfg != nil {
+		if v := strings.TrimSpace(s.cfg.AddonPublicBaseURL); v != "" {
+			return strings.TrimRight(v, "/")
+		}
+		if authority, ok := matchAddonHost(r.Host, s.cfg.AddonHosts, proto); ok {
+			return proto + "://" + authority
+		}
 		if v := strings.TrimSpace(s.cfg.PublicBaseURL); v != "" {
 			return strings.TrimRight(v, "/")
 		}
 	}
-	proto := "http"
-	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-		proto = strings.TrimSpace(strings.Split(v, ",")[0])
-	} else if r.TLS != nil {
-		proto = "https"
-	}
 	return proto + "://" + r.Host
+}
+
+func defaultPortForProto(proto string) string {
+	if proto == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+func parseAuthority(raw string) (host, port string, ok bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.ContainsAny(v, " \t\r\n/@?#") {
+		return "", "", false
+	}
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", "", false
+		}
+		h = strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]"))
+		if h == "" {
+			return "", "", false
+		}
+		return h, strconv.Itoa(n), true
+	}
+	if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+		h := strings.ToLower(strings.TrimSpace(v[1 : len(v)-1]))
+		if net.ParseIP(h) == nil {
+			return "", "", false
+		}
+		return h, "", true
+	}
+	if strings.Contains(v, ":") {
+		if net.ParseIP(v) == nil {
+			return "", "", false
+		}
+		return strings.ToLower(v), "", true
+	}
+	return strings.ToLower(v), "", true
+}
+
+func formatAuthority(host, port string) string {
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func matchAddonHost(rawHost string, allowed []string, proto string) (string, bool) {
+	reqHost, reqPort, ok := parseAuthority(rawHost)
+	if !ok || len(allowed) == 0 {
+		return "", false
+	}
+	defPort := defaultPortForProto(proto)
+	for _, entry := range allowed {
+		cand := strings.ToLower(strings.TrimSpace(entry))
+		if cand == "" {
+			continue
+		}
+		cand = strings.TrimPrefix(cand, "https://")
+		cand = strings.TrimPrefix(cand, "http://")
+		if idx := strings.IndexByte(cand, '/'); idx >= 0 {
+			cand = cand[:idx]
+		}
+		allowedHost, allowedPort, ok := parseAuthority(cand)
+		if !ok || reqHost != allowedHost {
+			continue
+		}
+		if allowedPort == "" {
+			if reqPort == "" || reqPort == defPort {
+				return formatAuthority(allowedHost, ""), true
+			}
+			continue
+		}
+		if reqPort == allowedPort {
+			return formatAuthority(allowedHost, allowedPort), true
+		}
+	}
+	return "", false
 }
 
 // signMedia menghitung exp + sig untuk satu path media (§8.4).
