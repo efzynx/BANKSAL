@@ -111,6 +111,12 @@ type Config struct {
 	SMTPFrom     string // BANKSAL_SMTP_FROM
 	SMTPFromName string // BANKSAL_SMTP_FROM_NAME (default BANKSAL)
 
+	// Konfigurasi billing Mayar V2 (server-only, tidak pernah dikirim ke klien).
+	MayarAPIKey        string // MAYAR_API_KEY
+	MayarEnv           string // MAYAR_ENV — sandbox (default) | production
+	AppURL             string // APP_URL — URL publik aplikasi untuk referensi checkout/webhook
+	MayarWebhookSecret string // MAYAR_WEBHOOK_SECRET — token opsional verifikasi tambahan webhook
+
 	DailyTracksPerIP  int // DAILY_TRACKS_PER_IP
 	DailyBudgetGB     int // DAILY_BUDGET_GB
 	MediaConcurrency  int // MEDIA_CONCURRENCY
@@ -151,6 +157,11 @@ func (c *Config) SMTPAnySet() bool {
 		strings.TrimSpace(c.SMTPUser) != "" ||
 		strings.TrimSpace(c.SMTPPass) != "" ||
 		strings.TrimSpace(c.SMTPFrom) != ""
+}
+
+// MayarConfigured melaporkan apakah integrasi billing Mayar V2 memiliki API key.
+func (c *Config) MayarConfigured() bool {
+	return c != nil && strings.TrimSpace(c.MayarAPIKey) != ""
 }
 
 // Durations mengubah field detik menjadi time.Duration.
@@ -245,6 +256,11 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 		SMTPFrom:     l.str("BANKSAL_SMTP_FROM", ""),
 		SMTPFromName: l.str("BANKSAL_SMTP_FROM_NAME", defaultSMTPFromName),
 
+		MayarAPIKey:        l.raw("MAYAR_API_KEY", ""),
+		MayarEnv:           strings.ToLower(l.str("MAYAR_ENV", "sandbox")),
+		AppURL:             l.str("APP_URL", ""),
+		MayarWebhookSecret: l.raw("MAYAR_WEBHOOK_SECRET", ""),
+
 		DailyTracksPerIP:  l.positiveInt("DAILY_TRACKS_PER_IP", defaultDailyTracksPerIP),
 		DailyBudgetGB:     l.positiveInt("DAILY_BUDGET_GB", defaultDailyBudgetGB),
 		MediaConcurrency:  l.positiveInt("MEDIA_CONCURRENCY", defaultMediaConcurrency),
@@ -281,11 +297,20 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	problems = append(problems, checkAddr("BANKSAL_PORTAL_ADDR", cfg.PortalAddr)...)
 	problems = append(problems, checkAddr("BANKSAL_ADDON_ADDR", cfg.AddonAddr)...)
+	if !validChoice(cfg.MayarEnv, "sandbox", "production") {
+		problems = append(problems, fmt.Sprintf("MAYAR_ENV: %q tidak dikenal (pilih sandbox|production)", cfg.MayarEnv))
+	}
+	if cfg.MayarConfigured() && cfg.MayarEnv == "production" && strings.TrimSpace(cfg.MayarWebhookSecret) == "" {
+		problems = append(problems, "MAYAR_WEBHOOK_SECRET: wajib diisi saat MAYAR_ENV=production dan MAYAR_API_KEY aktif")
+	}
+	if cfg.AppURL != "" {
+		problems = append(problems, checkBaseURL("APP_URL", cfg.AppURL)...)
+	}
 	if cfg.PublicBaseURL != "" {
 		problems = append(problems, checkURL("BANKSAL_PUBLIC_BASE_URL", cfg.PublicBaseURL)...)
 	}
 	if cfg.AddonPublicBaseURL != "" {
-		problems = append(problems, checkAddonBaseURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
+		problems = append(problems, checkBaseURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
 	}
 	if cfg.EncryptionKey != "" {
 		if _, err := secretbox.ParseKey(cfg.EncryptionKey); err != nil {
@@ -648,9 +673,9 @@ func checkURL(name, v string) []string {
 	return nil
 }
 
-// checkAddonBaseURL memastikan v adalah base URL http(s) yang aman untuk
-// konkatenasi route addon: tanpa userinfo, query string, atau fragment.
-func checkAddonBaseURL(name, v string) []string {
+// checkBaseURL memastikan v adalah base URL http(s) absolut yang aman untuk
+// konkatenasi route: tanpa userinfo, query string, atau fragment.
+func checkBaseURL(name, v string) []string {
 	if errs := checkURL(name, v); len(errs) > 0 {
 		return errs
 	}

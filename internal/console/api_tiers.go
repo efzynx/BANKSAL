@@ -28,6 +28,10 @@ type apiTierBody struct {
 	Slots                int    `json:"slots"`
 	SlotsUnlimited       bool   `json:"slots_unlimited"`
 	KeyUnlimited         bool   `json:"key_unlimited"`
+	PriceMonthlyIDR      int64  `json:"price_monthly_idr"`
+	PriceYearlyIDR       int64  `json:"price_yearly_idr"`
+	IsPurchasable        bool   `json:"is_purchasable"`
+	Description          string `json:"description"`
 }
 
 func (b apiTierBody) toInput(slug string) store.TierInput {
@@ -51,6 +55,10 @@ func (b apiTierBody) toInput(slug string) store.TierInput {
 		Slots:                b.Slots,
 		SlotsUnlimited:       b.SlotsUnlimited,
 		KeyUnlimited:         b.KeyUnlimited,
+		PriceMonthlyIDR:      b.PriceMonthlyIDR,
+		PriceYearlyIDR:       b.PriceYearlyIDR,
+		IsPurchasable:        b.IsPurchasable,
+		Description:          b.Description,
 	}
 }
 

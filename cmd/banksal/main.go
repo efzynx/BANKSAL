@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/addon"
+	"github.com/efzynx/banksal/internal/billing"
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/console"
 	"github.com/efzynx/banksal/internal/library"
@@ -300,7 +301,43 @@ func run() (err error) {
 		"bucket", cfg.R2Bucket,
 		"presign_ttl", cfg.PresignTTLSeconds)
 
-	portalHandler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Storage: st})
+	billSvc := billing.NewService(billing.ServiceConfig{
+		DB: db,
+		Client: billing.NewClient(billing.ClientConfig{
+			APIKey: cfg.MayarAPIKey,
+			Env:    cfg.MayarEnv,
+		}),
+		WebhookSecret: cfg.MayarWebhookSecret,
+	})
+	if graced, downgraded, berr := billSvc.RunExpirySweep(); berr != nil {
+		logger.Warn("sweep langganan awal gagal", "error", berr.Error())
+	} else if graced > 0 || downgraded > 0 {
+		logger.Info("sweep langganan awal selesai", "graced", graced, "downgraded", downgraded)
+	}
+	go func() {
+		reconcileTicker := time.NewTicker(30 * time.Second)
+		expiryTicker := time.NewTicker(15 * time.Minute)
+		defer reconcileTicker.Stop()
+		defer expiryTicker.Stop()
+		for {
+			select {
+			case <-baseCtx.Done():
+				return
+			case <-reconcileTicker.C:
+				if billSvc.Enabled() {
+					billSvc.RunReconciler(baseCtx)
+				}
+			case <-expiryTicker.C:
+				if g, d, berr := billSvc.RunExpirySweep(); berr != nil {
+					logger.Warn("sweep langganan berkala gagal", "error", berr.Error())
+				} else if g > 0 || d > 0 {
+					logger.Info("sweep langganan berkala selesai", "graced", g, "downgraded", d)
+				}
+			}
+		}
+	}()
+
+	portalHandler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Storage: st, Billing: billSvc})
 	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{
 		Limits:  lim,
 		Version: console.Version,

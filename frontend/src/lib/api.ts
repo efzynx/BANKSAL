@@ -19,6 +19,7 @@ export interface ApiUser {
   tier?: UserTier;
   tier_name?: string;
   tier_color?: TierBadgeColor;
+  tier_source?: 'manual' | 'subscription';
   can_stream?: boolean;
   can_download?: boolean;
   storage_quota_bytes?: number;
@@ -34,6 +35,7 @@ export interface ApiServerInfo {
   dashboard?: string;
   registration_open?: boolean;
   email_configured?: boolean;
+  billing_enabled?: boolean;
 }
 
 export interface ApiSessionResponse {
@@ -217,6 +219,10 @@ export interface ApiTierDef {
   slots: number;
   slots_unlimited: boolean;
   key_unlimited: boolean;
+  price_monthly_idr?: number;
+  price_yearly_idr?: number;
+  is_purchasable?: boolean;
+  description?: string;
   user_count: number;
   created_at?: number;
   updated_at?: number;
@@ -1361,4 +1367,138 @@ export const api = {
       'DELETE',
       `/api/v1/tiers/${encodeURIComponent(slug)}`,
     ),
+
+  // ---- Billing Mayar V2 (Native Checkout) -----------------------------------
+
+  getBillingPlans: () => request<ApiBillingPlansResponse>('GET', '/api/v1/billing/plans'),
+
+  getBillingChannels: () => request<ApiBillingChannelsResponse>('GET', '/api/v1/billing/channels'),
+
+  createBillingCheckout: (input: ApiBillingCheckoutInput) =>
+    request<{ order: ApiBillingOrder }>('POST', '/api/v1/billing/checkout', input),
+
+  listBillingOrders: () => request<{ orders: ApiBillingOrder[] }>('GET', '/api/v1/billing/orders'),
+
+  getBillingOrder: (id: string) =>
+    request<{ order: ApiBillingOrder }>('GET', `/api/v1/billing/orders/${encodeURIComponent(id)}`),
+
+  getBillingSubscription: () =>
+    request<ApiBillingSubscriptionResponse>('GET', '/api/v1/billing/subscription'),
+
+  listAdminBilling: () =>
+    request<{
+      billing_enabled: boolean;
+      transactions: ApiBillingOrder[];
+      webhook_deliveries: Array<{
+        id: number;
+        transaction_id?: string;
+        event_type: string;
+        verified: boolean;
+        status: string;
+        attempt_count: number;
+        last_error?: string;
+        created_at: number;
+      }>;
+    }>('GET', '/api/v1/admin/billing/transactions'),
 };
+
+export interface ApiBillingPlan {
+  slug: string;
+  name: string;
+  badge_color: TierBadgeColor;
+  description: string;
+  price_monthly_idr: number;
+  price_yearly_idr: number;
+  can_stream: boolean;
+  can_download: boolean;
+  exempt_stream_quota: boolean;
+  byo_enabled: boolean;
+  vault_quota_gb: number;
+  vault_unlimited: boolean;
+}
+
+export interface ApiBillingPlansResponse {
+  billing_enabled: boolean;
+  donation_min_idr: number;
+  donation_max_idr: number;
+  plans: ApiBillingPlan[];
+}
+
+export interface ApiBillingChannel {
+  code: string;
+  name: string;
+  type: string;
+  image_url?: string;
+}
+
+export interface ApiBillingChannelsResponse {
+  billing_enabled: boolean;
+  channels: ApiBillingChannel[];
+}
+
+export interface ApiBillingInstrument {
+  kind: 'qris' | 'va' | 'ewallet' | 'retail';
+  channel_code: string;
+  qr_string?: string;
+  qr_image_url?: string;
+  bank_code?: string;
+  va_number?: string;
+  payment_code?: string;
+  action_url?: string;
+  expires_at_ms?: number;
+}
+
+export interface ApiBillingOrder {
+  id: string;
+  kind: 'subscription' | 'donation';
+  tier_slug?: string;
+  billing_period?: 'monthly' | 'yearly' | 'once';
+  amount_idr: number;
+  channel_code: string;
+  status: 'creating' | 'pending' | 'paid' | 'expired' | 'failed' | 'cancelled';
+  mayar_transaction_id?: string;
+  payment_link?: string;
+  instrument?: ApiBillingInstrument | null;
+  instrument_expires_at?: number;
+  invoice_expires_at?: number;
+  period_start?: number;
+  period_end?: number;
+  reused?: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ApiBillingCheckoutInput {
+  kind: 'subscription' | 'donation';
+  tier_slug?: string;
+  billing_period?: 'monthly' | 'yearly' | 'once';
+  amount_idr?: number;
+  channel_code: string;
+  mobile: string;
+  email?: string;
+  cashtag?: string;
+}
+
+export interface ApiBillingSubscription {
+  user_id: number;
+  tier_slug: string;
+  status: 'active' | 'grace' | 'expired';
+  billing_period: string;
+  current_period_start: number;
+  current_period_end: number;
+  grace_until: number;
+  last_transaction_id?: string;
+  updated_at: number;
+}
+
+export interface ApiBillingSubscriptionResponse {
+  billing_enabled: boolean;
+  is_owner: boolean;
+  tier: string;
+  tier_name: string;
+  tier_color: TierBadgeColor;
+  tier_source: 'manual' | 'subscription';
+  access_active: boolean;
+  in_grace: boolean;
+  subscription: ApiBillingSubscription | null;
+}

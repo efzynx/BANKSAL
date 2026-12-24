@@ -24,6 +24,7 @@
     | 'koleksi'
     | 'vault'
     | 'offline'
+    | 'paket'
     | 'saya'
     | 'saya_key'
     | 'ringkasan'
@@ -138,6 +139,19 @@
           {/if}
         </span>
         <span class="rail-btn__label" aria-hidden="true">Offline</span>
+      </a>
+      <a
+        class="rail-btn"
+        href="/paket"
+        title="Paket & Donasi"
+        aria-label="Paket & Donasi"
+        aria-current={active === 'paket' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/paket')}
+      >
+        <span class="rail-btn__icon">
+          <Icon name="verified_user" size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">Paket</span>
       </a>
 
       {#if owner}

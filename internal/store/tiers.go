@@ -49,7 +49,7 @@ func IsValidTierSlug(slug string) bool {
 	return tierSlugRe.MatchString(NormalizeTierSlug(slug))
 }
 
-// TierDef merepresentasikan satu definisi tier dinamis pada tabel `tiers` (skema v12).
+// TierDef merepresentasikan satu definisi tier dinamis pada tabel `tiers` (skema v12/v13).
 type TierDef struct {
 	Slug                 string `json:"slug"`
 	Name                 string `json:"name"`
@@ -70,6 +70,10 @@ type TierDef struct {
 	Slots                int    `json:"slots"`
 	SlotsUnlimited       bool   `json:"slots_unlimited"`
 	KeyUnlimited         bool   `json:"key_unlimited"`
+	PriceMonthlyIDR      int64  `json:"price_monthly_idr"`
+	PriceYearlyIDR       int64  `json:"price_yearly_idr"`
+	IsPurchasable        bool   `json:"is_purchasable"`
+	Description          string `json:"description"`
 	UserCount            int    `json:"user_count"`
 	CreatedAt            int64  `json:"created_at"`
 	UpdatedAt            int64  `json:"updated_at"`
@@ -151,6 +155,10 @@ type TierInput struct {
 	Slots                int
 	SlotsUnlimited       bool
 	KeyUnlimited         bool
+	PriceMonthlyIDR      int64
+	PriceYearlyIDR       int64
+	IsPurchasable        bool
+	Description          string
 }
 
 const tierTTL = time.Second
@@ -231,6 +239,7 @@ const tierColumns = `slug, name, badge_color, sort_order, is_default,
   daily_tracks, daily_tracks_unlimited,
   daily_mb, daily_mb_unlimited,
   slots, slots_unlimited, key_unlimited,
+  price_monthly_idr, price_yearly_idr, is_purchasable, description,
   created_at, updated_at`
 
 func scanTier(row scanner) (TierDef, error) {
@@ -238,6 +247,7 @@ func scanTier(row scanner) (TierDef, error) {
 		d                                           TierDef
 		isDef, canStr, canDl, exempt, byo, vaultUnl int
 		tracksUnl, mbUnl, slotsUnl, keyUnl          int
+		purchasable                                 int
 	)
 	if err := row.Scan(
 		&d.Slug, &d.Name, &d.BadgeColor, &d.SortOrder, &isDef,
@@ -246,6 +256,7 @@ func scanTier(row scanner) (TierDef, error) {
 		&d.DailyTracks, &tracksUnl,
 		&d.DailyMB, &mbUnl,
 		&d.Slots, &slotsUnl, &keyUnl,
+		&d.PriceMonthlyIDR, &d.PriceYearlyIDR, &purchasable, &d.Description,
 		&d.CreatedAt, &d.UpdatedAt,
 	); err != nil {
 		return TierDef{}, err
@@ -260,6 +271,7 @@ func scanTier(row scanner) (TierDef, error) {
 	d.DailyMBUnlimited = mbUnl != 0
 	d.SlotsUnlimited = slotsUnl != 0
 	d.KeyUnlimited = keyUnl != 0
+	d.IsPurchasable = purchasable != 0
 	return d, nil
 }
 
@@ -312,6 +324,7 @@ func ListTiers(db *sql.DB) ([]TierDef, error) {
 		       t.daily_tracks, t.daily_tracks_unlimited,
 		       t.daily_mb, t.daily_mb_unlimited,
 		       t.slots, t.slots_unlimited, t.key_unlimited,
+		       t.price_monthly_idr, t.price_yearly_idr, t.is_purchasable, t.description,
 		       t.created_at, t.updated_at,
 		       (SELECT COUNT(*) FROM users u WHERE LOWER(u.tier) = LOWER(t.slug)) AS user_count
 		FROM tiers t
@@ -327,6 +340,7 @@ func ListTiers(db *sql.DB) ([]TierDef, error) {
 			d                                           TierDef
 			isDef, canStr, canDl, exempt, byo, vaultUnl int
 			tracksUnl, mbUnl, slotsUnl, keyUnl          int
+			purchasable                                 int
 		)
 		if err := rows.Scan(
 			&d.Slug, &d.Name, &d.BadgeColor, &d.SortOrder, &isDef,
@@ -335,6 +349,7 @@ func ListTiers(db *sql.DB) ([]TierDef, error) {
 			&d.DailyTracks, &tracksUnl,
 			&d.DailyMB, &mbUnl,
 			&d.Slots, &slotsUnl, &keyUnl,
+			&d.PriceMonthlyIDR, &d.PriceYearlyIDR, &purchasable, &d.Description,
 			&d.CreatedAt, &d.UpdatedAt,
 			&d.UserCount,
 		); err != nil {
@@ -350,6 +365,7 @@ func ListTiers(db *sql.DB) ([]TierDef, error) {
 		d.DailyMBUnlimited = mbUnl != 0
 		d.SlotsUnlimited = slotsUnl != 0
 		d.KeyUnlimited = keyUnl != 0
+		d.IsPurchasable = purchasable != 0
 		out = append(out, d)
 	}
 	if err := rows.Err(); err != nil {
@@ -460,6 +476,19 @@ func validateTierInput(in *TierInput, requireSlug bool) error {
 	if in.Slots < 0 || in.Slots > 64 {
 		return fmt.Errorf("%w: slots harus 0..64", ErrInvalid)
 	}
+	if in.PriceMonthlyIDR < 0 || in.PriceMonthlyIDR > 100_000_000 {
+		return fmt.Errorf("%w: price_monthly_idr harus 0..100000000", ErrInvalid)
+	}
+	if in.PriceYearlyIDR < 0 || in.PriceYearlyIDR > 1_000_000_000 {
+		return fmt.Errorf("%w: price_yearly_idr harus 0..1000000000", ErrInvalid)
+	}
+	in.Description = strings.TrimSpace(in.Description)
+	if utf8.RuneCountInString(in.Description) > 300 {
+		return fmt.Errorf("%w: description maksimal 300 karakter", ErrInvalid)
+	}
+	if in.IsPurchasable && in.PriceMonthlyIDR <= 0 && in.PriceYearlyIDR <= 0 {
+		return fmt.Errorf("%w: aktifkan is_purchasable hanya jika harga bulanan atau tahunan > 0", ErrInvalid)
+	}
 	return nil
 }
 
@@ -491,14 +520,16 @@ func CreateTier(db *sql.DB, in TierInput) (*TierDef, error) {
 			daily_tracks, daily_tracks_unlimited,
 			daily_mb, daily_mb_unlimited,
 			slots, slots_unlimited, key_unlimited,
+			price_monthly_idr, price_yearly_idr, is_purchasable, description,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.Slug, in.Name, in.BadgeColor, in.SortOrder, boolInt(in.IsDefault),
 		boolInt(in.CanStream), boolInt(in.CanDownload), boolInt(in.ExemptStreamQuota), boolInt(in.BYOEnabled),
 		in.VaultQuotaGB, boolInt(in.VaultUnlimited), in.KeyDays,
 		in.DailyTracks, boolInt(in.DailyTracksUnlimited),
 		in.DailyMB, boolInt(in.DailyMBUnlimited),
 		in.Slots, boolInt(in.SlotsUnlimited), boolInt(in.KeyUnlimited),
+		in.PriceMonthlyIDR, in.PriceYearlyIDR, boolInt(in.IsPurchasable), in.Description,
 		now, now,
 	)
 	if err != nil {
@@ -570,6 +601,7 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 			daily_tracks = ?, daily_tracks_unlimited = ?,
 			daily_mb = ?, daily_mb_unlimited = ?,
 			slots = ?, slots_unlimited = ?, key_unlimited = ?,
+			price_monthly_idr = ?, price_yearly_idr = ?, is_purchasable = ?, description = ?,
 			updated_at = ?
 		WHERE slug = ?`,
 		in.Name, in.BadgeColor, in.SortOrder, boolInt(in.IsDefault),
@@ -578,6 +610,7 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 		in.DailyTracks, boolInt(in.DailyTracksUnlimited),
 		in.DailyMB, boolInt(in.DailyMBUnlimited),
 		in.Slots, boolInt(in.SlotsUnlimited), boolInt(in.KeyUnlimited),
+		in.PriceMonthlyIDR, in.PriceYearlyIDR, boolInt(in.IsPurchasable), in.Description,
 		now, norm,
 	); err != nil {
 		return nil, fmt.Errorf("store: ubah tier %q: %w", norm, err)

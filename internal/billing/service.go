@@ -1,0 +1,736 @@
+package billing
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/efzynx/banksal/internal/store"
+)
+
+const (
+	// MinDonationIDR dan MaxDonationIDR membatasi nominal donasi sukarela.
+	MinDonationIDR int64 = 10_000
+	MaxDonationIDR int64 = 10_000_000
+
+	channelCacheTTL = 5 * time.Minute
+	invoiceTTL      = 24 * time.Hour
+	webhookLeaseSec = 60
+)
+
+var (
+	ErrInvalidCheckout = errors.New("billing: permintaan checkout tidak valid")
+	ErrWebhookAuth     = errors.New("billing: webhook secret tidak valid")
+	ErrInvalidProvider = errors.New("billing: respons provider pembayaran tidak valid")
+)
+
+type channelFlight struct {
+	done     chan struct{}
+	channels []PaymentChannel
+	err      error
+}
+
+// Service mengoordinasikan checkout, verifikasi transaksi, polling, reconciler,
+// webhook fail-closed, dan sweep kedaluwarsa langganan.
+type Service struct {
+	db            *sql.DB
+	client        *Client
+	webhookSecret string
+	now           func() time.Time
+
+	chanMu       sync.Mutex
+	chanAt       time.Time
+	chanCached   []PaymentChannel
+	chanInflight *channelFlight
+}
+
+// ServiceConfig mengatur dependensi Service.
+type ServiceConfig struct {
+	DB            *sql.DB
+	Client        *Client
+	WebhookSecret string
+	Now           func() time.Time
+}
+
+func NewService(cfg ServiceConfig) *Service {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{
+		db:            cfg.DB,
+		client:        cfg.Client,
+		webhookSecret: strings.TrimSpace(cfg.WebhookSecret),
+		now:           now,
+	}
+}
+
+func (s *Service) Enabled() bool {
+	return s != nil && s.client != nil && s.client.Configured()
+}
+
+// ListChannels mengambil daftar kanal aktif dari Mayar V2 dengan cache 5 menit
+// dan single-flight agar burst request publik tidak menguras kuota 50 req/menit.
+func (s *Service) ListChannels(ctx context.Context) ([]PaymentChannel, error) {
+	if !s.Enabled() {
+		return nil, ErrNotConfigured
+	}
+	s.chanMu.Lock()
+	if !s.chanAt.IsZero() && s.now().Sub(s.chanAt) < channelCacheTTL && s.chanCached != nil {
+		out := append([]PaymentChannel(nil), s.chanCached...)
+		s.chanMu.Unlock()
+		return out, nil
+	}
+	if flight := s.chanInflight; flight != nil {
+		stale := append([]PaymentChannel(nil), s.chanCached...)
+		hasStale := s.chanCached != nil
+		s.chanMu.Unlock()
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				if hasStale {
+					return stale, nil
+				}
+				return nil, flight.err
+			}
+			return append([]PaymentChannel(nil), flight.channels...), nil
+		case <-ctx.Done():
+			if hasStale {
+				return stale, nil
+			}
+			return nil, ctx.Err()
+		}
+	}
+	flight := &channelFlight{done: make(chan struct{})}
+	s.chanInflight = flight
+	stale := append([]PaymentChannel(nil), s.chanCached...)
+	hasStale := s.chanCached != nil
+	s.chanMu.Unlock()
+
+	resp, err := s.client.GetPaymentChannels(ctx)
+	var out []PaymentChannel
+	if err == nil {
+		out = make([]PaymentChannel, 0, len(resp.Config))
+		seen := make(map[string]bool)
+		for _, c := range resp.Config {
+			code := ""
+			if c.Code != nil {
+				code = *c.Code
+			}
+			mapped, ok := MapProviderChannel(c.Type, code, c.Name, c.Img, c.Status)
+			if !ok || seen[mapped.Code] {
+				continue
+			}
+			seen[mapped.Code] = true
+			out = append(out, mapped)
+		}
+	}
+
+	s.chanMu.Lock()
+	flight.channels = out
+	flight.err = err
+	if err == nil {
+		s.chanCached = out
+		s.chanAt = s.now()
+	}
+	s.chanInflight = nil
+	close(flight.done)
+	s.chanMu.Unlock()
+
+	if err != nil {
+		if hasStale {
+			return stale, nil
+		}
+		return nil, err
+	}
+	return append([]PaymentChannel(nil), out...), nil
+}
+
+// CheckoutRequest adalah input dari API checkout klien. Harga untuk langganan
+// selalu dibaca dari tabel tiers di server.
+type CheckoutRequest struct {
+	Kind          string // subscription | donation
+	TierSlug      string
+	BillingPeriod string // monthly | yearly | once
+	AmountIDR     int64  // hanya dipakai untuk donation
+	ChannelCode   string
+	Mobile        string
+	Email         string // opsional jika user sudah punya email
+	Cashtag       string // wajib untuk ewallet/jenius
+}
+
+// OrderView adalah representasi order yang aman dikirim ke klien.
+type OrderView struct {
+	ID                  string             `json:"id"`
+	Kind                string             `json:"kind"`
+	TierSlug            string             `json:"tier_slug,omitempty"`
+	BillingPeriod       string             `json:"billing_period,omitempty"`
+	AmountIDR           int64              `json:"amount_idr"`
+	ChannelCode         string             `json:"channel_code"`
+	Status              string             `json:"status"`
+	MayarTransactionID  string             `json:"mayar_transaction_id,omitempty"`
+	PaymentLink         string             `json:"payment_link,omitempty"`
+	Instrument          *PaymentInstrument `json:"instrument,omitempty"`
+	InstrumentExpiresAt int64              `json:"instrument_expires_at,omitempty"`
+	InvoiceExpiresAt    int64              `json:"invoice_expires_at,omitempty"`
+	PeriodStart         int64              `json:"period_start,omitempty"`
+	PeriodEnd           int64              `json:"period_end,omitempty"`
+	Reused              bool               `json:"reused,omitempty"`
+	CreatedAt           int64              `json:"created_at"`
+	UpdatedAt           int64              `json:"updated_at"`
+}
+
+func ToOrderView(tx *store.BillingTransaction, reused bool) OrderView {
+	var inst *PaymentInstrument
+	if tx.InstrumentJSON != "" {
+		var parsed PaymentInstrument
+		if err := json.Unmarshal([]byte(tx.InstrumentJSON), &parsed); err == nil {
+			inst = &parsed
+		}
+	}
+	return OrderView{
+		ID:                  tx.ID,
+		Kind:                tx.Kind,
+		TierSlug:            tx.TierSlug,
+		BillingPeriod:       tx.BillingPeriod,
+		AmountIDR:           tx.AmountIDR,
+		ChannelCode:         tx.ChannelCode,
+		Status:              tx.Status,
+		MayarTransactionID:  tx.MayarTransactionID,
+		PaymentLink:         SafeActionURL(tx.PaymentLink),
+		Instrument:          inst,
+		InstrumentExpiresAt: tx.InstrumentExpiresAt,
+		InvoiceExpiresAt:    tx.InvoiceExpiresAt,
+		PeriodStart:         tx.PeriodStart,
+		PeriodEnd:           tx.PeriodEnd,
+		Reused:              reused,
+		CreatedAt:           tx.CreatedAt,
+		UpdatedAt:           tx.UpdatedAt,
+	}
+}
+
+func normalizeMobile(raw string) (string, error) {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		} else if r == '+' && b.Len() == 0 {
+			b.WriteRune(r)
+		} else if r == ' ' || r == '-' {
+			continue
+		} else {
+			return "", fmt.Errorf("%w: nomor telepon hanya boleh angka", ErrInvalidCheckout)
+		}
+	}
+	digits := strings.TrimPrefix(b.String(), "+")
+	if len(digits) < 9 || len(digits) > 15 {
+		return "", fmt.Errorf("%w: nomor telepon harus 9-15 digit", ErrInvalidCheckout)
+	}
+	return b.String(), nil
+}
+
+func newOrderID() (string, error) {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "ord_" + hex.EncodeToString(buf[:]), nil
+}
+
+// CreateCheckout memvalidasi order, menggunakan ulang order pending identik
+// (produk + periode + kanal + nominal), atau membuat invoice/payment request
+// baru di Mayar V2.
+func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req CheckoutRequest) (*OrderView, error) {
+	if !s.Enabled() {
+		return nil, ErrNotConfigured
+	}
+	if u == nil {
+		return nil, fmt.Errorf("%w: user wajib login", ErrInvalidCheckout)
+	}
+
+	channel := strings.ToLower(strings.TrimSpace(req.ChannelCode))
+	if !IsSupportedMethod(channel) {
+		return nil, fmt.Errorf("%w: metode pembayaran tidak didukung", ErrInvalidCheckout)
+	}
+	mobile, err := normalizeMobile(req.Mobile)
+	if err != nil {
+		return nil, err
+	}
+	email := strings.TrimSpace(req.Email)
+	if email == "" {
+		email = strings.TrimSpace(u.Email)
+	}
+	if err := store.ValidateEmail(email); err != nil || email == "" {
+		return nil, fmt.Errorf("%w: alamat email valid wajib diisi", ErrInvalidCheckout)
+	}
+	cashtag := strings.TrimSpace(req.Cashtag)
+	if channel == "ewallet/jenius" && cashtag == "" {
+		return nil, fmt.Errorf("%w: cashtag wajib diisi untuk Jenius Pay", ErrInvalidCheckout)
+	}
+
+	// Validasi kanal terhadap konfigurasi aktif akun Mayar.
+	activeChannels, err := s.ListChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	channelEnabled := false
+	for _, ch := range activeChannels {
+		if ch.Code == channel {
+			channelEnabled = true
+			break
+		}
+	}
+	if !channelEnabled {
+		return nil, fmt.Errorf("%w: kanal pembayaran %s sedang tidak aktif", ErrInvalidCheckout, channel)
+	}
+
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	var (
+		tierSlug    string
+		period      string
+		amountIDR   int64
+		description string
+	)
+	switch kind {
+	case store.BillingKindSubscription:
+		if !u.IsOwner() && u.TierSource == "manual" {
+			defTier, derr := store.DefaultTier(s.db)
+			defSlug := string(store.TierFree)
+			if derr == nil && defTier != nil {
+				defSlug = defTier.Slug
+			}
+			if store.NormalizeTierSlug(string(u.Tier)) != store.NormalizeTierSlug(defSlug) {
+				return nil, fmt.Errorf("%w: akun Anda memakai tier manual dari admin; hubungi admin sebelum mengganti paket", ErrInvalidCheckout)
+			}
+		}
+		tierSlug = store.NormalizeTierSlug(req.TierSlug)
+		tier, terr := store.TierBySlug(s.db, tierSlug)
+		if terr != nil || !tier.IsPurchasable {
+			return nil, fmt.Errorf("%w: paket tier tidak tersedia untuk pembelian", ErrInvalidCheckout)
+		}
+		period = strings.ToLower(strings.TrimSpace(req.BillingPeriod))
+		switch period {
+		case store.BillingPeriodMonthly:
+			amountIDR = tier.PriceMonthlyIDR
+			description = fmt.Sprintf("Langganan BANKSAL %s (Bulanan)", tier.Name)
+		case store.BillingPeriodYearly:
+			amountIDR = tier.PriceYearlyIDR
+			description = fmt.Sprintf("Langganan BANKSAL %s (Tahunan)", tier.Name)
+		default:
+			return nil, fmt.Errorf("%w: periode harus monthly atau yearly", ErrInvalidCheckout)
+		}
+		if amountIDR <= 0 {
+			return nil, fmt.Errorf("%w: harga paket untuk periode tersebut belum tersedia", ErrInvalidCheckout)
+		}
+
+	case store.BillingKindDonation:
+		period = store.BillingPeriodOnce
+		if req.AmountIDR < MinDonationIDR || req.AmountIDR > MaxDonationIDR {
+			return nil, fmt.Errorf("%w: nominal donasi harus Rp%d - Rp%d", ErrInvalidCheckout, MinDonationIDR, MaxDonationIDR)
+		}
+		amountIDR = req.AmountIDR
+		description = "Donasi Sukarela BANKSAL"
+
+	default:
+		return nil, fmt.Errorf("%w: jenis transaksi harus subscription atau donation", ErrInvalidCheckout)
+	}
+
+	now := s.now()
+	orderID, err := newOrderID()
+	if err != nil {
+		return nil, err
+	}
+	order := &store.BillingTransaction{
+		ID:            orderID,
+		UserID:        u.ID,
+		Kind:          kind,
+		TierSlug:      tierSlug,
+		BillingPeriod: period,
+		AmountIDR:     amountIDR,
+		ChannelCode:   channel,
+		Status:        store.BillingStatusCreating,
+		CreatedAt:     now.Unix(),
+		UpdatedAt:     now.Unix(),
+	}
+	// Reservasi atomik sebelum memanggil API Mayar untuk mencegah tagihan duplikat.
+	reused, err := store.ReserveBillingOrder(s.db, order, now.Unix(), now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	if reused != nil {
+		v := ToOrderView(reused, true)
+		return &v, nil
+	}
+
+	expiredISO := now.Add(invoiceTTL).UTC().Format("2006-01-02T15:04:05.000Z")
+	extra := map[string]any{
+		"orderId":       orderID,
+		"userId":        u.ID,
+		"kind":          kind,
+		"tierSlug":      tierSlug,
+		"billingPeriod": period,
+	}
+	buyerName := strings.TrimSpace(u.DisplayName)
+	if buyerName == "" {
+		buyerName = u.Username
+	}
+
+	var (
+		invID       string
+		mayarTxID   string
+		link        string
+		invExpMs    int64
+		rawDetail   json.RawMessage
+		createError error
+	)
+	if kind == store.BillingKindSubscription {
+		res, cerr := s.client.CreateInvoice(ctx, CreateInvoiceRequest{
+			Name:          buyerName,
+			Email:         email,
+			Mobile:        mobile,
+			Description:   description,
+			ExpiredAt:     expiredISO,
+			Items:         []InvoiceItem{{Quantity: 1, Rate: amountIDR, Description: description}},
+			PaymentMethod: channel,
+			Cashtag:       cashtag,
+			ExtraData:     extra,
+		})
+		if cerr != nil {
+			createError = cerr
+		} else {
+			invID = res.ID
+			mayarTxID = res.TransactionID
+			link = res.Link
+			invExpMs = res.ExpiredAt
+			rawDetail = res.PaymentDetail
+		}
+	} else {
+		res, cerr := s.client.CreatePaymentRequest(ctx, CreatePaymentRequestBody{
+			Name:          description,
+			Amount:        amountIDR,
+			Email:         email,
+			Mobile:        mobile,
+			Description:   description,
+			Notes:         "Terima kasih atas dukungan untuk BANKSAL",
+			ExpiredAt:     expiredISO,
+			PaymentMethod: channel,
+			Cashtag:       cashtag,
+			ExtraData:     extra,
+		})
+		if cerr != nil {
+			createError = cerr
+		} else {
+			invID = res.ID
+			mayarTxID = res.TransactionID
+			link = res.Link
+			invExpMs = res.ExpiredAt
+			rawDetail = res.PaymentDetail
+		}
+	}
+
+	if createError != nil {
+		_ = store.MarkBillingTransactionStatus(s.db, orderID, store.BillingStatusFailed, createError.Error(), now.Unix())
+		return nil, createError
+	}
+
+	mayarTxID = strings.TrimSpace(mayarTxID)
+	invID = strings.TrimSpace(invID)
+	if mayarTxID == "" {
+		diag := fmt.Sprintf("missing transactionId (invoice=%s link=%s)", invID, link)
+		_ = store.UpdateBillingTransactionProvider(
+			s.db, orderID, store.BillingStatusFailed,
+			invID, "", link, "", 0, invExpMs, now.Unix(),
+		)
+		_ = store.MarkBillingTransactionStatus(s.db, orderID, store.BillingStatusFailed, diag, now.Unix())
+		return nil, fmt.Errorf("%w: ID transaksi tidak dikembalikan oleh Mayar", ErrInvalidProvider)
+	}
+
+	if invExpMs == 0 {
+		invExpMs = now.Add(invoiceTTL).UnixMilli()
+	}
+	inst := ParsePaymentDetail(rawDetail, channel)
+	var instJSON string
+	var instExpMs int64
+	if inst != nil {
+		instExpMs = inst.ExpiresAtMs
+		if b, merr := json.Marshal(inst); merr == nil {
+			instJSON = string(b)
+		}
+	}
+
+	var persistErr error
+	for attempt, wait := range []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond} {
+		if attempt > 0 {
+			time.Sleep(wait)
+		}
+		if err := store.UpdateBillingTransactionProvider(
+			s.db, orderID, store.BillingStatusPending,
+			invID, mayarTxID, link, instJSON, instExpMs, invExpMs, now.Unix(),
+		); err == nil {
+			persistErr = nil
+			break
+		} else {
+			persistErr = err
+		}
+	}
+	if persistErr != nil {
+		return nil, fmt.Errorf("billing: order %s dibuat di provider (tx=%s) namun gagal disimpan lokal: %w", orderID, mayarTxID, persistErr)
+	}
+
+	order.Status = store.BillingStatusPending
+	order.MayarInvoiceID = invID
+	order.MayarTransactionID = mayarTxID
+	order.PaymentLink = link
+	order.InstrumentJSON = instJSON
+	order.InstrumentExpiresAt = instExpMs
+	order.InvoiceExpiresAt = invExpMs
+	order.UpdatedAt = now.Unix()
+	v := ToOrderView(order, false)
+	return &v, nil
+}
+
+// shouldPoll menentukan interval polling hemat kuota 50 req/menit dengan backoff progresif:
+// < 2 mnt: 15 dtk, < 15 mnt: 60 dtk, < 2 jam: 5 mnt, lebih lama: 15 mnt.
+func shouldPoll(order *store.BillingTransaction, nowUnix int64) bool {
+	if order.Status != store.BillingStatusPending || order.MayarTransactionID == "" {
+		return false
+	}
+	age := nowUnix - order.CreatedAt
+	interval := int64(900)
+	switch {
+	case age < 120:
+		interval = 15
+	case age < 900:
+		interval = 60
+	case age < 7200:
+		interval = 300
+	}
+	return order.LastPolledAt == 0 || (nowUnix-order.LastPolledAt) >= interval
+}
+
+// PollOrder mengembalikan detail order milik userID dan memanggil SettleTransaction
+// jika interval polling sudah tercapai.
+func (s *Service) PollOrder(ctx context.Context, userID int64, orderID string) (*OrderView, error) {
+	order, err := store.BillingTransactionByID(s.db, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if order.UserID != userID {
+		return nil, store.ErrBillingOrderNotFound
+	}
+	nowUnix := s.now().Unix()
+	if s.Enabled() && shouldPoll(order, nowUnix) {
+		_ = store.TouchBillingTransactionPoll(s.db, order.ID, nowUnix)
+		if settled, serr := s.SettleTransaction(ctx, order.MayarTransactionID, "poll"); serr == nil && settled != nil {
+			order = settled
+		}
+	}
+	v := ToOrderView(order, false)
+	return &v, nil
+}
+
+// SettleTransaction adalah satu-satunya fungsi settlement untuk webhook, polling,
+// dan background reconciler. Akses hanya diberikan jika GET /transactions/{id}
+// mengembalikan status resmi "paid" dan nominal cocok dengan order lokal.
+func (s *Service) SettleTransaction(ctx context.Context, mayarTxID, source string) (*store.BillingTransaction, error) {
+	mayarTxID = strings.TrimSpace(mayarTxID)
+	if mayarTxID == "" {
+		return nil, errors.New("billing: mayarTxID kosong")
+	}
+	if !s.Enabled() {
+		return nil, ErrNotConfigured
+	}
+	order, err := store.BillingTransactionByMayarTxID(s.db, mayarTxID)
+	if err != nil {
+		return nil, err
+	}
+	if order.Status == store.BillingStatusPaid {
+		return order, nil
+	}
+
+	detail, err := s.client.GetTransaction(ctx, mayarTxID)
+	if err != nil {
+		return order, err
+	}
+	status := strings.ToLower(strings.TrimSpace(detail.Status))
+	nowUnix := s.now().Unix()
+	if status == "expired" || status == "closed" {
+		_ = store.MarkBillingTransactionStatus(s.db, order.ID, store.BillingStatusExpired, "provider status: "+status, nowUnix)
+		order.Status = store.BillingStatusExpired
+		return order, nil
+	}
+	if status != "paid" {
+		return order, nil
+	}
+	if detail.Amount != order.AmountIDR {
+		errMsg := fmt.Sprintf("nominal tidak cocok: lokal=%d mayar=%d", order.AmountIDR, detail.Amount)
+		_ = store.MarkBillingTransactionStatus(s.db, order.ID, store.BillingStatusFailed, errMsg, nowUnix)
+		return order, errors.New(errMsg)
+	}
+
+	if err := store.ClaimWebhookDelivery(s.db, mayarTxID, "settlement."+source, "", nowUnix, webhookLeaseSec); err != nil {
+		if errors.Is(err, store.ErrWebhookAlreadyDone) || errors.Is(err, store.ErrWebhookLeaseActive) {
+			return store.BillingTransactionByID(s.db, order.ID)
+		}
+		return order, err
+	}
+
+	updated, err := store.ApplyBillingFulfillment(s.db, mayarTxID, detail.Amount, nowUnix)
+	if err != nil {
+		_ = store.FailWebhookDelivery(s.db, mayarTxID, err.Error(), nowUnix)
+		return order, err
+	}
+	_ = store.CompleteWebhookDelivery(s.db, mayarTxID, nowUnix)
+	return updated, nil
+}
+
+// HandleWebhook menerapkan gerbang fail-closed: payload disimpan ter-sanitasi
+// sebagai audit, status payload TIDAK PERNAH dipercaya, dan SettleTransaction
+// hanya dipanggil bila transactionId cocok dengan order lokal kita.
+func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte, providedSecret string) (string, error) {
+	if s.webhookSecret != "" {
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(providedSecret)), []byte(s.webhookSecret)) != 1 {
+			return "", ErrWebhookAuth
+		}
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		return "", errors.New("billing: payload webhook bukan JSON valid")
+	}
+	eventType, _ := payload["event"].(string)
+	if eventType == "" {
+		eventType, _ = payload["type"].(string)
+	}
+	txID := extractWebhookTxID(payload)
+	sanitized := sanitizeWebhookPayload(eventType, txID, payload)
+	nowUnix := s.now().Unix()
+
+	if txID == "" {
+		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
+		return "audit_only", nil
+	}
+	ord, err := store.BillingTransactionByMayarTxID(s.db, txID)
+	if err != nil {
+		// Recovery order 'creating' bila penulisan metadata provider gagal sesaat setelah create.
+		if extraOrderID := extractWebhookOrderID(payload); extraOrderID != "" {
+			if attached, aerr := store.AttachMayarTxToOrder(s.db, extraOrderID, txID, nowUnix); aerr == nil && attached != nil {
+				ord = attached
+				err = nil
+			}
+		}
+	}
+	if err != nil || ord == nil {
+		// ID transaksi tidak dikenal di DB kita: catat untuk audit tanpa provisioning.
+		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
+		return "audit_only", nil
+	}
+	if ord.Status != store.BillingStatusPending {
+		return "ignored", nil
+	}
+	if !s.Enabled() {
+		_ = store.RecordWebhookAudit(s.db, eventType, sanitized, nowUnix)
+		return "audit_only", nil
+	}
+	if !shouldPoll(ord, nowUnix) {
+		return "throttled", nil
+	}
+	_ = store.TouchBillingTransactionPoll(s.db, ord.ID, nowUnix)
+	updated, err := s.SettleTransaction(ctx, txID, "webhook")
+	if err != nil {
+		return "deferred", err
+	}
+	if updated != nil && updated.Status == store.BillingStatusPaid {
+		return "settled", nil
+	}
+	return "checked", nil
+}
+
+func extractWebhookOrderID(payload map[string]any) string {
+	data, ok := payload["data"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if extra, ok := data["extraData"].(map[string]any); ok {
+		if s, ok := extra["orderId"].(string); ok {
+			if t := strings.TrimSpace(s); strings.HasPrefix(t, "ord_") {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func extractWebhookTxID(payload map[string]any) string {
+	data, ok := payload["data"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	for _, key := range []string{"transactionId", "paymentLinkTransactionId"} {
+		if s, ok := data[key].(string); ok {
+			if t := strings.TrimSpace(s); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func sanitizeWebhookPayload(eventType, txID string, payload map[string]any) string {
+	out := map[string]any{
+		"event": eventType,
+	}
+	if txID != "" {
+		out["transactionId"] = txID
+	}
+	if data, ok := payload["data"].(map[string]any); ok {
+		for _, k := range []string{"amount", "status", "transactionStatus", "paymentMethod", "productType"} {
+			if v, exists := data[k]; exists && v != nil {
+				out[k] = v
+			}
+		}
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
+// RunReconciler memeriksa maksimal 4 order pending per tick (hemat kuota 50 req/menit)
+// setelah terlebih dahulu menandai order melewati batas waktu sebagai expired.
+func (s *Service) RunReconciler(ctx context.Context) int {
+	now := s.now()
+	nowUnix := now.Unix()
+	nowMs := now.UnixMilli()
+	_, _ = store.ExpireAbandonedPendingOrders(s.db, nowUnix, nowMs)
+	if !s.Enabled() {
+		return 0
+	}
+	orders, err := store.ListPendingBillingTransactions(s.db, nowMs, 4)
+	if err != nil {
+		return 0
+	}
+	checked := 0
+	for _, ord := range orders {
+		if ctx.Err() != nil {
+			break
+		}
+		if !shouldPoll(ord, nowUnix) {
+			continue
+		}
+		_ = store.TouchBillingTransactionPoll(s.db, ord.ID, nowUnix)
+		_, _ = s.SettleTransaction(ctx, ord.MayarTransactionID, "reconciler")
+		checked++
+	}
+	return checked
+}
+
+// RunExpirySweep menjalankan transisi masa tenggang 3 hari dan downgrade otomatis.
+func (s *Service) RunExpirySweep() (graced, downgraded int, err error) {
+	return store.RunBillingExpirySweep(s.db, s.now().Unix())
+}

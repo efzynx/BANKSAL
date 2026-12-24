@@ -460,6 +460,10 @@
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--primary" href="/paket" onclick={(e) => linkClick(e, '/paket')}>
+        <Icon name="verified_user" size={15} />
+        <span>Paket &amp; Donasi</span>
+      </a>
       <button type="button" class="btn btn--secondary" onclick={handleLogout}>
         <Icon name="logout" size={15} />
         <span>Keluar</span>

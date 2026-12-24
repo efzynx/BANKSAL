@@ -1,0 +1,478 @@
+<script lang="ts">
+  import QRCode from 'qrcode';
+  import ModalDialog from './ModalDialog.svelte';
+  import Alert from './Alert.svelte';
+  import Icon from './Icon.svelte';
+  import {
+    api,
+    ApiError,
+    type ApiBillingChannel,
+    type ApiBillingOrder,
+  } from '../lib/api';
+  import { session, loadSession } from '../lib/session.svelte';
+  import { showToast } from '../lib/toast.svelte';
+
+  export interface CheckoutTarget {
+    kind: 'subscription' | 'donation';
+    title: string;
+    tier_slug?: string;
+    billing_period?: 'monthly' | 'yearly' | 'once';
+    amount_idr: number;
+  }
+
+  interface Props {
+    open: boolean;
+    target: CheckoutTarget | null;
+    channels: ApiBillingChannel[];
+    onClose: () => void;
+    onSettled?: (order: ApiBillingOrder) => void;
+  }
+
+  let { open, target, channels, onClose, onSettled }: Props = $props();
+
+  let selectedChannel = $state('');
+  let mobile = $state('');
+  let email = $state('');
+  let cashtag = $state('');
+  let submitting = $state(false);
+  let errorMsg = $state('');
+  let order = $state<ApiBillingOrder | null>(null);
+  let generatedQrDataUrl = $state('');
+  let nowMs = $state(Date.now());
+
+  const ALLOWED_SCHEMES = new Set([
+    'https:',
+    'gopay:',
+    'dana:',
+    'linkaja:',
+    'shopeepay:',
+    'ovo:',
+    'jeniuspay:',
+  ]);
+
+  function safeUrl(raw?: string): string {
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      return ALLOWED_SCHEMES.has(u.protocol.toLowerCase()) ? raw : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function fmtIDR(v: number): string {
+    return new Intl.NumberFormat('id-ID', {
+      style: 'currency',
+      currency: 'IDR',
+      maximumFractionDigits: 0,
+    }).format(v);
+  }
+
+  function fmtDate(epochSec?: number): string {
+    if (!epochSec) return '-';
+    return new Date(epochSec * 1000).toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
+  let effectiveExpiryMs = $derived(
+    order?.instrument_expires_at && order.instrument_expires_at > 0
+      ? order.instrument_expires_at
+      : order?.invoice_expires_at ?? 0,
+  );
+
+  let countdownText = $derived.by(() => {
+    if (!effectiveExpiryMs || order?.status !== 'pending') return '';
+    const diff = Math.max(0, Math.floor((effectiveExpiryMs - nowMs) / 1000));
+    const h = Math.floor(diff / 3600);
+    const m = Math.floor((diff % 3600) / 60);
+    const s = diff % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  });
+
+  // Generate QR image dari qr_string saat provider tidak memberi qr_image_url
+  // (berlaku untuk QRIS maupun instrumen e-wallet berbasis QR).
+  $effect(() => {
+    const inst = order?.instrument;
+    const raw = inst?.qr_string ?? '';
+    const hasImg = Boolean(safeUrl(inst?.qr_image_url));
+    if (!raw || hasImg) {
+      generatedQrDataUrl = '';
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(raw, { width: 240, margin: 2, errorCorrectionLevel: 'M' })
+      .then((url) => {
+        if (!cancelled) generatedQrDataUrl = url;
+      })
+      .catch(() => {
+        if (!cancelled) generatedQrDataUrl = '';
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // Reset saat modal dibuka untuk target baru.
+  $effect(() => {
+    if (open) {
+      errorMsg = '';
+      order = null;
+      if (!selectedChannel && channels.length > 0) {
+        selectedChannel = channels[0].code;
+      }
+      if (!email && session.user?.email) {
+        email = session.user.email;
+      }
+    }
+  });
+
+  // Timer countdown & polling server hemat rate-limit (15s 2 menit pertama, lalu 60s).
+  $effect(() => {
+    if (!open || !order || order.status !== 'pending') return;
+    const currentId = order.id;
+    const createdAtMs = order.created_at * 1000;
+    const tick = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const schedulePoll = () => {
+      if (cancelled) return;
+      const ageSec = (Date.now() - createdAtMs) / 1000;
+      const delayMs = ageSec < 120 ? 15_000 : 60_000;
+      timer = setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          const res = await api.getBillingOrder(currentId);
+          if (cancelled) return;
+          order = res.order;
+          if (res.order.status === 'paid') {
+            await loadSession();
+            showToast('Pembayaran berhasil diverifikasi!', 'success');
+            onSettled?.(res.order);
+            return;
+          }
+          if (res.order.status === 'expired' || res.order.status === 'failed') {
+            return;
+          }
+        } catch {
+          // biarkan retry di siklus berikutnya
+        }
+        schedulePoll();
+      }, delayMs);
+    };
+
+    schedulePoll();
+    return () => {
+      cancelled = true;
+      clearInterval(tick);
+      if (timer) clearTimeout(timer);
+    };
+  });
+
+  async function submitCheckout(e: SubmitEvent) {
+    e.preventDefault();
+    if (!target || submitting) return;
+    if (!selectedChannel) {
+      errorMsg = 'Pilih salah satu metode pembayaran terlebih dahulu.';
+      return;
+    }
+    if (!mobile.trim()) {
+      errorMsg = 'Nomor telepon wajib diisi untuk membuat transaksi.';
+      return;
+    }
+    if (selectedChannel === 'ewallet/jenius' && !cashtag.trim()) {
+      errorMsg = 'Cashtag wajib diisi untuk Jenius Pay.';
+      return;
+    }
+    submitting = true;
+    errorMsg = '';
+    try {
+      const res = await api.createBillingCheckout({
+        kind: target.kind,
+        tier_slug: target.tier_slug,
+        billing_period: target.billing_period,
+        amount_idr: target.amount_idr,
+        channel_code: selectedChannel,
+        mobile: mobile.trim(),
+        email: email.trim() || undefined,
+        cashtag: selectedChannel === 'ewallet/jenius' ? cashtag.trim() : undefined,
+      });
+      order = res.order;
+      nowMs = Date.now();
+    } catch (err) {
+      errorMsg =
+        err instanceof ApiError
+          ? err.detail || err.message
+          : 'Gagal memulai checkout pembayaran.';
+    } finally {
+      submitting = false;
+    }
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label} disalin.`, 'success');
+    } catch {
+      showToast(`Gagal menyalin ${label}.`, 'error');
+    }
+  }
+
+  async function refreshStatusNow() {
+    if (!order) return;
+    try {
+      const res = await api.getBillingOrder(order.id);
+      order = res.order;
+      if (res.order.status === 'paid') {
+        await loadSession();
+        showToast('Pembayaran berhasil diverifikasi!', 'success');
+        onSettled?.(res.order);
+      } else {
+        showToast(`Status saat ini: ${res.order.status}`, 'info');
+      }
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal cek status.', 'error');
+    }
+  }
+</script>
+
+<ModalDialog
+  {open}
+  title={order?.status === 'paid' ? 'Pembayaran Berhasil' : target?.title || 'Checkout Pembayaran'}
+  subtitle={order ? `Order ${order.id}` : 'Pilih kanal pembayaran aktif via Mayar V2.'}
+  icon={order?.status === 'paid' ? 'check_circle' : 'verified_user'}
+  size="md"
+  lightDismiss={!submitting}
+  onClose={onClose}
+>
+  <div class="modal__body">
+    {#if !target}
+      <p class="muted">Tidak ada paket yang dipilih.</p>
+    {:else if order?.status === 'paid'}
+      <div class="co-success">
+        <div class="co-success__icon"><Icon name="check_circle" size={40} /></div>
+        <h3 class="t-title-lg">Terima kasih! Pembayaran terverifikasi.</h3>
+        <div class="co-summary">
+          <div><span class="muted">Nominal</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
+          <div><span class="muted">ID Transaksi</span><code>{order.mayar_transaction_id || order.id}</code></div>
+          {#if order.kind === 'subscription'}
+            <div><span class="muted">Aktif Mulai</span><strong>{fmtDate(order.period_start)}</strong></div>
+            <div><span class="muted">Berakhir</span><strong>{fmtDate(order.period_end)}</strong></div>
+          {:else}
+            <div><span class="muted">Jenis</span><strong>Donatur Sukarela</strong></div>
+          {/if}
+        </div>
+        <p class="t-body-sm muted">
+          {order.kind === 'subscription'
+            ? 'Tier akun, kuota Vault, dan akses fitur Anda sudah diperbarui secara otomatis.'
+            : 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL!'}
+        </p>
+        <div class="modal__footer">
+          <button type="button" class="btn btn--primary btn--block" onclick={onClose}>
+            Selesai
+          </button>
+        </div>
+      </div>
+    {:else if order}
+      <div class="co-pending">
+        <div class="co-summary">
+          <div><span class="muted">Total Tagihan</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
+          <div><span class="muted">Metode</span><strong>{order.channel_code.toUpperCase()}</strong></div>
+          {#if countdownText}
+            <div><span class="muted">Batas Waktu</span><strong class="mono">{countdownText}</strong></div>
+          {/if}
+        </div>
+
+        {#if order.status === 'expired' || order.status === 'failed'}
+          <Alert kind="error" text={`Transaksi ${order.status}. Silakan tutup dan buat transaksi baru.`} />
+        {:else if order.instrument}
+          {#if order.instrument.kind === 'qris'}
+            <div class="co-instrument">
+              {#if safeUrl(order.instrument.qr_image_url)}
+                <img class="co-qr" src={safeUrl(order.instrument.qr_image_url)} alt="Kode QRIS pembayaran" />
+              {:else if generatedQrDataUrl}
+                <img class="co-qr" src={generatedQrDataUrl} alt="Kode QRIS pembayaran" />
+              {/if}
+              {#if order.instrument.qr_string}
+                <p class="t-body-sm muted">Payload QRIS:</p>
+                <div class="co-code-row">
+                  <code class="co-code-trunc">{order.instrument.qr_string}</code>
+                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.qr_string!, 'Payload QRIS')}>
+                    Salin
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {:else if order.instrument.kind === 'va' && order.instrument.va_number}
+            <div class="co-instrument">
+              <span class="t-label-sm muted">Virtual Account {order.instrument.bank_code}</span>
+              <div class="co-code-row">
+                <strong class="mono co-va">{order.instrument.va_number}</strong>
+                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.va_number!, 'Nomor VA')}>
+                  Salin
+                </button>
+              </div>
+            </div>
+          {:else if order.instrument.kind === 'retail' && order.instrument.payment_code}
+            <div class="co-instrument">
+              <span class="t-label-sm muted">Kode Pembayaran Gerai</span>
+              <div class="co-code-row">
+                <strong class="mono co-va">{order.instrument.payment_code}</strong>
+                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.payment_code!, 'Kode Pembayaran')}>
+                  Salin
+                </button>
+              </div>
+            </div>
+          {:else if order.instrument.kind === 'ewallet'}
+            <div class="co-instrument">
+              {#if safeUrl(order.instrument.action_url)}
+                <a class="btn btn--primary btn--block" href={safeUrl(order.instrument.action_url)} target="_blank" rel="noopener noreferrer">
+                  Buka Aplikasi E-Wallet
+                </a>
+              {/if}
+              {#if order.instrument.qr_string}
+                {#if generatedQrDataUrl}
+                  <img class="co-qr" src={generatedQrDataUrl} alt="Kode QR pembayaran e-wallet" />
+                {/if}
+                <p class="t-body-sm muted">Payload QR E-Wallet:</p>
+                <div class="co-code-row">
+                  <code class="co-code-trunc">{order.instrument.qr_string}</code>
+                  <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.qr_string!, 'Payload QR')}>
+                    Salin
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {:else}
+          <Alert
+            kind="info"
+            text="Instrumen pembayaran langsung tidak tersedia dari provider untuk kanal ini. Gunakan tautan pembayaran resmi di bawah."
+          />
+        {/if}
+
+        {#if safeUrl(order.payment_link)}
+          <a class="btn btn--secondary btn--block" href={safeUrl(order.payment_link)} target="_blank" rel="noopener noreferrer">
+            Buka Halaman Pembayaran Mayar
+          </a>
+        {/if}
+
+        <div class="modal__footer">
+          <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
+          <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
+            <Icon name="refresh" size={14} />
+            <span>Cek Status</span>
+          </button>
+        </div>
+      </div>
+    {:else}
+      <form class="co-form" onsubmit={submitCheckout}>
+        {#if errorMsg}
+          <Alert kind="error" text={errorMsg} />
+        {/if}
+
+        <div class="co-summary">
+          <div><span class="muted">Pembelian</span><strong>{target.title}</strong></div>
+          <div><span class="muted">Total</span><strong>{fmtIDR(target.amount_idr)}</strong></div>
+        </div>
+
+        <div class="field">
+          <span class="field__label field__label--sm">Metode Pembayaran</span>
+          {#if channels.length === 0}
+            <Alert kind="warning" text="Belum ada kanal pembayaran aktif yang terdeteksi dari Mayar." />
+          {:else}
+            <div class="co-channels">
+              {#each channels as ch (ch.code)}
+                <button
+                  type="button"
+                  class="co-channel-btn"
+                  class:is-active={selectedChannel === ch.code}
+                  onclick={() => (selectedChannel = ch.code)}
+                >
+                  <span>{ch.name || ch.code}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <label class="field">
+          <span class="field__label field__label--sm">Nomor WhatsApp / HP (wajib)</span>
+          <input class="input" type="tel" bind:value={mobile} placeholder="081234567890" required />
+        </label>
+
+        <label class="field">
+          <span class="field__label field__label--sm">Email Struk</span>
+          <input class="input" type="email" bind:value={email} placeholder="nama@email.com" required />
+        </label>
+
+        {#if selectedChannel === 'ewallet/jenius'}
+          <label class="field">
+            <span class="field__label field__label--sm">Cashtag Jenius</span>
+            <input class="input" type="text" bind:value={cashtag} placeholder="$username" required />
+          </label>
+        {/if}
+
+        <div class="modal__footer">
+          <button type="button" class="btn btn--secondary" disabled={submitting} onclick={onClose}>
+            Batal
+          </button>
+          <button type="submit" class="btn btn--primary" disabled={submitting || channels.length === 0}>
+            {submitting ? 'Membuat transaksi...' : 'Lanjut Bayar'}
+          </button>
+        </div>
+      </form>
+    {/if}
+  </div>
+</ModalDialog>
+
+<style>
+  .co-form, .co-pending, .co-success { display: flex; flex-direction: column; gap: 14px; }
+  .co-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--border, rgba(255,255,255,0.12));
+    border-radius: 12px;
+    background: var(--surface-2, rgba(255,255,255,0.03));
+  }
+  .co-summary > div { display: flex; flex-direction: column; gap: 2px; font-size: 0.9rem; }
+  .co-channels { display: flex; flex-wrap: wrap; gap: 8px; }
+  .co-channel-btn {
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--surface-2, transparent);
+    color: var(--ink, inherit);
+    cursor: pointer;
+    font-size: 0.85rem;
+  }
+  .co-channel-btn.is-active {
+    border-color: var(--accent, #e4b467);
+    background: color-mix(in srgb, var(--accent, #e4b467) 16%, transparent);
+    font-weight: 600;
+  }
+  .co-instrument {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+  }
+  .co-qr { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 10px; object-fit: contain; }
+  .co-code-row { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: space-between; }
+  .co-code-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; }
+  .co-va { font-size: 1.15rem; letter-spacing: 0.06em; }
+  .co-success { align-items: center; text-align: center; }
+  .co-success__icon { color: #34d399; }
+</style>

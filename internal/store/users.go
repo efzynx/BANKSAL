@@ -93,6 +93,7 @@ type User struct {
 	PasswordHash      string
 	Role              Role
 	Tier              Tier
+	TierSource        string // "manual" | "subscription"
 	Bio               string
 	Email             string
 	EmailVerifiedAt   int64
@@ -138,6 +139,7 @@ type UserKeySyncLimits struct {
 // UserQuotaPatch adalah perubahan parsial kuota, tier, dan hak BYO oleh admin.
 type UserQuotaPatch struct {
 	Tier              *Tier
+	TierSource        *string // bila nil & Tier != nil, diset ke "manual"
 	StorageQuotaBytes *int64
 	BYOStorageEnabled *bool
 	BYOExpiresAt      **int64 // nil = tidak diubah, pointer ke nil = hapus kedaluwarsa
@@ -672,6 +674,12 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 		}
 		sets = append(sets, "tier = ?")
 		args = append(args, string(norm))
+		src := "manual"
+		if patch.TierSource != nil && (*patch.TierSource == "manual" || *patch.TierSource == "subscription") {
+			src = *patch.TierSource
+		}
+		sets = append(sets, "tier_source = ?")
+		args = append(args, src)
 	}
 	if patch.StorageQuotaBytes != nil {
 		if *patch.StorageQuotaBytes < 0 {
@@ -801,7 +809,7 @@ func RecalcUserStorageUsed(db *sql.DB, userID int64) (int64, error) {
 }
 
 // userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
-const userColumns = `id, username, display_name, password_hash, role, tier,
+const userColumns = `id, username, display_name, password_hash, role, tier, tier_source,
 	bio, email, email_verified_at, pending_email, avatar_updated_at,
 	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at,
 	created_at, disabled_at, last_login_at`
@@ -812,13 +820,14 @@ func scanUser(s scanner) (*User, error) {
 		u          User
 		role       string
 		tier       string
+		tierSource string
 		byoEnabled int64
 		byoExpires sql.NullInt64
 		disabled   sql.NullInt64
 		lastSeen   sql.NullInt64
 	)
 	if err := s.Scan(
-		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier,
+		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier, &tierSource,
 		&u.Bio, &u.Email, &u.EmailVerifiedAt, &u.PendingEmail, &u.AvatarUpdatedAt,
 		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires,
 		&u.CreatedAt, &disabled, &lastSeen,
@@ -829,6 +838,11 @@ func scanUser(s scanner) (*User, error) {
 	u.Tier = Tier(tier)
 	if u.Tier == "" {
 		u.Tier = TierFree
+	}
+	if tierSource == "subscription" {
+		u.TierSource = "subscription"
+	} else {
+		u.TierSource = "manual"
 	}
 	u.BYOStorageEnabled = byoEnabled != 0
 	if byoExpires.Valid {
