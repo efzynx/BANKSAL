@@ -214,6 +214,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.HandleFunc("POST /api/v1/password-reset/request", s.handleAPIPasswordResetRequest)
 	api.HandleFunc("POST /api/v1/password-reset/confirm", s.handleAPIPasswordResetConfirm)
 	api.HandleFunc("POST /api/v1/session", s.handleAPISessionPost)
+	api.HandleFunc("POST /api/v1/session/accounts", s.handleAPISessionAddAccount)
+	api.HandleFunc("POST /api/v1/session/switch", s.handleAPISessionSwitch)
+	api.HandleFunc("DELETE /api/v1/session/accounts/{id}", s.handleAPISessionAccountDelete)
 	api.HandleFunc("DELETE /api/v1/session", s.handleAPISessionDelete)
 
 	// Katalog & API key

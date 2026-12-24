@@ -397,10 +397,35 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name"`
 		Email       string `json:"email"`
+		AddAccount  bool   `json:"add_account"`
 	}
 	if err := decodeStrictAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
+	}
+	var existingSess auth.Session
+	if body.AddAccount {
+		if isBearerRequest(r) {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+			return
+		}
+		var ok bool
+		existingSess, ok = s.sess.Get(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: "Sesi belum aktif."})
+			return
+		}
+		if !apiCheckCSRF(r, existingSess) {
+			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
+			return
+		}
+		if len(existingSess.Accounts) >= auth.MaxSessionAccounts {
+			writeJSON(w, http.StatusConflict, apiError{
+				Error:  "account_limit_reached",
+				Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+			})
+			return
+		}
 	}
 	username := strings.TrimSpace(body.Username)
 	email := strings.TrimSpace(body.Email)
@@ -448,11 +473,47 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 			u = fresh
 		}
 	}
-	sess := s.sess.NewSessionFor(w, r, auth.Identity{
-		UserID:   u.ID,
-		Username: u.Username,
-		Role:     string(u.Role),
-	})
+	var sess auth.Session
+	if body.AddAccount {
+		var aerr error
+		sess, aerr = s.sess.AddOrSwitchAccount(w, r, existingSess.Token, auth.Identity{
+			UserID:   u.ID,
+			Username: u.Username,
+			Role:     string(u.Role),
+		})
+		if aerr != nil {
+			if errors.Is(aerr, auth.ErrSessionAccountLimit) {
+				if _, derr := store.DeleteUserPermanent(s.db, u.ID, nil); derr != nil {
+					slogError(r, derr)
+				}
+				writeJSON(w, http.StatusConflict, apiError{
+					Error:  "account_limit_reached",
+					Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+				})
+				return
+			}
+			if errors.Is(aerr, auth.ErrSessionNotFound) {
+				sess = s.sess.NewSessionFor(w, r, auth.Identity{
+					UserID:   u.ID,
+					Username: u.Username,
+					Role:     string(u.Role),
+				})
+			} else {
+				if _, derr := store.DeleteUserPermanent(s.db, u.ID, nil); derr != nil {
+					slogError(r, derr)
+				}
+				slogError(r, aerr)
+				writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to attach account"})
+				return
+			}
+		}
+	} else {
+		sess = s.sess.NewSessionFor(w, r, auth.Identity{
+			UserID:   u.ID,
+			Username: u.Username,
+			Role:     string(u.Role),
+		})
+	}
 	_ = store.TouchUserLogin(s.db, u.ID)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, s.sessionPayloadFor(sess, true))
