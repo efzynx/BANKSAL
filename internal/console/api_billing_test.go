@@ -31,9 +31,34 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 	// Cek endpoint dengan billing disabled dulu.
 	owner := newAPIClient(t, h)
 	owner.login(testOwnerUsername, testAdminPassword)
+	_, _ = store.UpdateTier(h.db, "pro", store.TierInput{
+		Name: "Pro", BadgeColor: "blue", SortOrder: 20, CanStream: true, CanDownload: true,
+		ExemptStreamQuota: false, VaultQuotaGB: 10, KeyDays: 30, PriceMonthlyIDR: 10_000, PriceYearlyIDR: 100_000, IsPurchasable: true,
+	})
+	_, _ = store.UpdateTier(h.db, "premium", store.TierInput{
+		Name: "Premium", BadgeColor: "amber", SortOrder: 30, CanStream: true, CanDownload: true,
+		ExemptStreamQuota: true, VaultQuotaGB: 30, KeyDays: 30, PriceMonthlyIDR: 25_000, PriceYearlyIDR: 250_000, IsPurchasable: true,
+	})
 	resp, body := owner.do(http.MethodGet, "/api/v1/billing/plans", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"billing_enabled":false`) {
 		t.Fatalf("plans disabled = %d %s", resp.StatusCode, body)
+	}
+	var plansDoc struct {
+		Plans []struct {
+			Slug            string `json:"slug"`
+			DailyTrackQuota int    `json:"daily_track_quota"`
+		} `json:"plans"`
+	}
+	if err := json.Unmarshal([]byte(body), &plansDoc); err != nil {
+		t.Fatalf("decode plans: %v", err)
+	}
+	for _, pl := range plansDoc.Plans {
+		if pl.Slug == "pro" && pl.DailyTrackQuota != h.cfg.DailyTracksPerIP {
+			t.Fatalf("pro daily_track_quota = %d, want %d", pl.DailyTrackQuota, h.cfg.DailyTracksPerIP)
+		}
+		if pl.Slug == "premium" && pl.DailyTrackQuota != 0 {
+			t.Fatalf("premium daily_track_quota = %d, want 0 (exempt)", pl.DailyTrackQuota)
+		}
 	}
 
 	// Buat harness terpisah dengan mock Mayar aktif.
