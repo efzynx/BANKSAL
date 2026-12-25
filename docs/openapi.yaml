@@ -6,7 +6,10 @@ info:
     Kontrak REST API resmi BANKSAL v2 untuk Web Player / PWA (Svelte 5) dan klien
     Desktop/Mobile Native Full Rust (`banksal-player`). Mendukung autentikasi
     cookie sesi (`banksal_session` + header `X-CSRF-Token` untuk mutasi) serta
-    Bearer Token (`Authorization: Bearer bks_pat_...`) untuk klien native.
+    Bearer Token (`Authorization: Bearer bks_pat_...` scope `player` atau `account`)
+    untuk klien native. Endpoint admin, manajemen API key, token, dan BYO R2 hanya
+    menerima sesi cookie browser (+ `X-CSRF-Token` untuk mutasi); scope `admin`
+    pada Bearer token sudah dinonaktifkan.
 servers:
   - url: https://api.banksal.example
     description: Produksi
@@ -380,26 +383,31 @@ paths:
 
   /api/v1/me/subsonic-token:
     get:
-      summary: Status App Password OpenSubsonic akun aktif
+      summary: Status App Password OpenSubsonic akun aktif (cookie session only)
+      security: [{ sessionCookie: [] }]
       responses: { "200": { description: Status token Subsonic } }
     post:
-      summary: Buat/reset App Password OpenSubsonic (tampil sekali)
+      summary: Buat/reset App Password OpenSubsonic (tampil sekali; cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       responses: { "201": { description: App Password baru } }
     delete:
-      summary: Cabut akses OpenSubsonic
+      summary: Cabut akses OpenSubsonic (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       responses: { "200": { description: Dicabut } }
 
   /api/v1/me/tokens:
     get:
-      summary: Daftar Bearer token API native milik akun aktif
+      summary: Daftar Bearer token API native milik akun aktif (cookie session only)
+      security: [{ sessionCookie: [] }]
       responses: { "200": { description: Daftar token } }
     post:
-      summary: Terbitkan Bearer token bks_pat_ baru untuk klien Rust/native
+      summary: Terbitkan Bearer token bks_pat_ (scope `player` via cookie session, atau step-up `account` via Bearer `player` + kata sandi; scope `admin` dinonaktifkan)
       responses: { "201": { description: Token baru (plain tampil sekali) } }
 
   /api/v1/me/tokens/{id}:
     delete:
-      summary: Cabut satu Bearer token API native
+      summary: Cabut satu Bearer token API native (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: Dicabut } }
 
@@ -499,10 +507,12 @@ paths:
 
   /api/v1/me/byo-storage:
     get:
-      summary: Daftar konfigurasi BYO R2 milik akun (tanpa kredensial mentah)
+      summary: Daftar konfigurasi BYO R2 milik akun (tanpa kredensial mentah; cookie session only)
+      security: [{ sessionCookie: [] }]
       responses: { "200": { description: Daftar BYO storage } }
     put:
-      summary: Simpan/perbarui konfigurasi BYO R2 terenkripsi AES-256-GCM
+      summary: Simpan/perbarui konfigurasi BYO R2 terenkripsi AES-256-GCM (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       responses:
         "200": { description: BYO storage tersimpan }
         "400": { description: Endpoint ditolak aturan anti-SSRF atau kredensial kurang }
@@ -510,41 +520,47 @@ paths:
 
   /api/v1/me/byo-storage/{id}:
     delete:
-      summary: Hapus konfigurasi BYO R2 beserta indeks track-nya
+      summary: Hapus konfigurasi BYO R2 beserta indeks track-nya (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: Dihapus } }
 
   /api/v1/me/byo-storage/{id}/test:
     post:
-      summary: Uji koneksi ke bucket BYO R2 memakai klien HTTP anti-SSRF
+      summary: Uji koneksi ke bucket BYO R2 memakai klien HTTP anti-SSRF (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: Koneksi terverifikasi } }
 
   /api/v1/me/byo-storage/{id}/sync:
     post:
-      summary: Mulai job asinkron untuk mengindeks audio pada bucket BYO R2
+      summary: Mulai job asinkron untuk mengindeks audio pada bucket BYO R2 (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "202": { description: Job indeks dimulai } }
 
   /api/v1/me/byo-storage/jobs/{id}:
     get:
-      summary: Cek progres realtime job sync BYO R2
+      summary: Cek progres realtime job sync BYO R2 (cookie session only)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: Snapshot progres job } }
 
   /api/v1/me/byo-storage/jobs/{id}/cancel:
     post:
-      summary: Batalkan job sync BYO R2 yang sedang berjalan
+      summary: Batalkan job sync BYO R2 yang sedang berjalan (cookie session + X-CSRF-Token)
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: Job dibatalkan } }
 
   /api/v1/users/{id}/quota:
     patch:
-      summary: "(Owner-only) Atur tier, batas kuota GB, dan unlock BYO R2 satu akun"
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Atur tier, batas kuota GB, dan unlock BYO R2 satu akun"
+      security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
         "200": { description: Kuota & tier akun diperbarui }
-        "403": { description: Khusus owner }
+        "403": { description: Khusus owner melalui sesi cookie }
 
   /api/v1/me/email/request:
     post:

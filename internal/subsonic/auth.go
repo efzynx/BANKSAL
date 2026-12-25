@@ -19,9 +19,9 @@ import (
 //  2. Token MD5 Subsonic (u + t + s, dengan t = md5(appPassword + s))
 //  3. Password langsung atau hex-encoded (u + p / p=enc:<hex>) terhadap App Password
 //
-// Nilai boolean kedua (isAdmin) hanya true untuk App Password milik owner atau
-// Bearer/apiKey yang memiliki scope "admin". Kata sandi utama web (argon2id)
-// tidak pernah diterima di endpoint /rest/*.
+// Nilai boolean kedua (isAdmin) hanya true untuk App Password milik owner.
+// Token API dengan scope "admin" tidak lagi diterima di endpoint /rest/*.
+// Kata sandi utama web (argon2id) tidak pernah diterima di endpoint /rest/*.
 func (s *Server) authenticate(params paramBag) (*store.User, bool, int, string) {
 	apiKey := strings.TrimSpace(params.get("apiKey"))
 	username := strings.TrimSpace(params.get("u"))
@@ -39,7 +39,7 @@ func (s *Server) authenticate(params paramBag) (*store.User, bool, int, string) 
 		if err != nil {
 			return nil, false, ErrInvalidAPIKey, "Invalid API key"
 		}
-		if !tok.HasScope("player") && !tok.HasScope("admin") {
+		if tok.HasScope("admin") || !tok.HasScope("player") {
 			return nil, false, ErrInvalidAPIKey, "Invalid API key"
 		}
 		u, err := store.UserByID(s.db, tok.UserID)
@@ -47,7 +47,7 @@ func (s *Server) authenticate(params paramBag) (*store.User, bool, int, string) 
 			return nil, false, ErrInvalidAPIKey, "Invalid API key"
 		}
 		store.TouchAPIToken(s.db, tok.ID)
-		return u, u.IsOwner() && tok.HasScope("admin"), 0, ""
+		return u, false, 0, ""
 	}
 
 	if username == "" {
