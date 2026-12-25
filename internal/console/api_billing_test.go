@@ -32,7 +32,7 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 	owner := newAPIClient(t, h)
 	owner.login(testOwnerUsername, testAdminPassword)
 	resp, body := owner.do(http.MethodGet, "/api/v1/billing/plans", nil, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"billing_enabled":false`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"billing_enabled":false`) || !strings.Contains(body, `"standard_daily_tracks":`) {
 		t.Fatalf("plans disabled = %d %s", resp.StatusCode, body)
 	}
 

@@ -61,11 +61,12 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 		activeProviders = s.billing.ActiveProviders()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled":  s.billing != nil && s.billing.Enabled(),
-		"active_providers": activeProviders,
-		"donation_min_idr": billing.MinDonationIDR,
-		"donation_max_idr": billing.MaxDonationIDR,
-		"plans":            plans,
+		"billing_enabled":       s.billing != nil && s.billing.Enabled(),
+		"active_providers":      activeProviders,
+		"donation_min_idr":      billing.MinDonationIDR,
+		"donation_max_idr":      billing.MaxDonationIDR,
+		"standard_daily_tracks": s.settings().KuotaPerIP,
+		"plans":                 plans,
 	})
 }
 
