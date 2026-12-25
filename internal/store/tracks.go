@@ -859,6 +859,9 @@ func PruneOrphanCovers(db *sql.DB) (int64, error) {
 	return n, nil
 }
 
+// ErrBYOStreamOnly is returned when attempting to mark a BYO R2 track as public_stream.
+var ErrBYOStreamOnly = errors.New("store: public_stream tidak didukung untuk track BYO R2")
+
 // SetTracksVisibility mengubah visibilitas banyak track Vault Pribadi milik
 // ownerUserID sekaligus. Mengembalikan jumlah track yang berubah.
 func SetTracksVisibility(db *sql.DB, ownerUserID int64, trackIDs []string, visibility string) (int64, error) {
@@ -882,6 +885,25 @@ func SetTracksVisibility(db *sql.DB, ownerUserID int64, trackIDs []string, visib
 		return 0, fmt.Errorf("store: mulai ubah visibilitas: %w", err)
 	}
 	defer tx.Rollback()
+	if visibility == TrackVisibilityPublicStream {
+		for _, raw := range trackIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			var byo int
+			err := tx.QueryRow(
+				`SELECT 1 FROM tracks WHERE id = ? AND scope = 'personal' AND owner_user_id = ? AND storage_id IS NOT NULL AND TRIM(storage_id) <> '' LIMIT 1`,
+				id, ownerUserID,
+			).Scan(&byo)
+			if err == nil {
+				return 0, ErrBYOStreamOnly
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return 0, fmt.Errorf("store: cek storage visibilitas %s: %w", id, err)
+			}
+		}
+	}
 	for _, raw := range trackIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {

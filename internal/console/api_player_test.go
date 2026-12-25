@@ -3,7 +3,10 @@ package console_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -1395,5 +1398,150 @@ func TestAPIDownloadDenyReasonDistinction(t *testing.T) {
 	resp, body = cPro.do(http.MethodGet, "/api/v1/library/tracks/tr-dl-owner-stream", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_deny_reason":"owner_stream_only"`) {
 		t.Fatalf("pro owner stream_only track = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestStreamWorkerSigningAndBYOPublicDownload(t *testing.T) {
+	fakeMain := newMemR2Store()
+	fakeBYO := newMemR2Store()
+	payload := append([]byte("fLaC"), bytes.Repeat([]byte{9}, 64)...)
+	fakeMain.seed("global/Worker.flac", payload)
+	fakeBYO.seed("byo/Shared.flac", payload)
+
+	encKeyStr, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerSecret := strings.Join([]string{"worker", "test", "secret", "0123456789abcdef012345"}, "-")
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.R2AccountID = "acct"
+		c.R2Endpoint = "https://r2.test"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "bkt"
+		c.R2Prefix = "music"
+		c.EncryptionKey = encKeyStr
+		c.StreamWorkerURL = "https://stream.banksal.my.id"
+		c.StreamWorkerSecret = workerSecret
+		c.StreamWorkerTTLSeconds = 600
+		c.StreamWorkerMaxChunkBytes = 2 * 1024 * 1024
+	}, fakeMain)
+	h.srv.Config.Handler = console.NewWithOptions(h.db, h.cfg, console.Options{
+		Limits:  h.lim,
+		Storage: fakeMain,
+		BYOStorageFactor: func(_ store.UserStorage, _, _ string) (storage.Store, error) {
+			return fakeBYO, nil
+		},
+		Now: h.clock.Now,
+	})
+
+	alicePw := strings.Join([]string{"rahasia", "alice", "worker"}, "-")
+	bobPw := strings.Join([]string{"rahasia", "bob", "worker"}, "-")
+	alice := h.newMember("w_alice", alicePw)
+	_ = h.newMember("w_bob", bobPw)
+	byoOn := true
+	if err := store.UpdateUserQuota(h.db, alice.ID, store.UserQuotaPatch{BYOStorageEnabled: &byoOn}); err != nil {
+		t.Fatal(err)
+	}
+	encKey, _ := secretbox.ParseKey(encKeyStr)
+	akEnc, _ := secretbox.Seal(encKey, []byte("byo-ak"), []byte("user:"+strconv.FormatInt(alice.ID, 10)+":byo:access_key"))
+	skEnc, _ := secretbox.Seal(encKey, []byte("byo-sk"), []byte("user:"+strconv.FormatInt(alice.ID, 10)+":byo:secret_key"))
+	byoSt, err := store.UpsertUserStorage(h.db, store.UserStorage{
+		UserID: alice.ID, Label: "Alice R2", Provider: "r2",
+		Endpoint: "https://alice.r2.cloudflarestorage.com", Bucket: "alice-bkt", Region: "auto",
+		AccessKeyEnc: akEnc, SecretKeyEnc: skEnc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-w-global", Path: "global/Worker.flac", Title: "Worker Song",
+		Artist: "Global", Album: "Catalog", Codec: "flac",
+		SizeBytes: int64(len(payload)), ContentHash: "h-w-global",
+		Scope: store.TrackScopeGlobal,
+	})
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-w-byo", Path: "byo/Shared.flac", Title: "BYO Song",
+		Artist: "Alice", Album: "BYO", Codec: "flac",
+		SizeBytes: int64(len(payload)), ContentHash: "h-w-byo",
+		Scope: store.TrackScopePersonal, OwnerUserID: &alice.ID, StorageID: &byoSt.ID,
+	})
+
+	cAlice := newAPIClient(t, h)
+	cAlice.login("w_alice", alicePw)
+	cBob := newAPIClient(t, h)
+	cBob.login("w_bob", bobPw)
+
+	// Free user Bob streaming Global catalog must receive a valid signed Worker URL with R2Prefix.
+	resp, body := cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-w-global/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob global stream = %d %s", resp.StatusCode, body)
+	}
+	var stResp struct {
+		URL       string `json:"url"`
+		Direct    bool   `json:"direct"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal([]byte(body), &stResp); err != nil {
+		t.Fatal(err)
+	}
+	if stResp.Direct || !strings.HasPrefix(stResp.URL, "https://stream.banksal.my.id/stream?") || stResp.ExpiresIn != 600 {
+		t.Fatalf("unexpected worker stream response: %+v", stResp)
+	}
+	if strings.Contains(stResp.URL, "r2.signed.example") {
+		t.Fatalf("raw R2 URL leaked in worker response: %s", stResp.URL)
+	}
+	parsed, err := url.Parse(stResp.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := parsed.Query()
+	if q.Get("key") != "music/global/Worker.flac" {
+		t.Fatalf("worker key = %q, want music/global/Worker.flac", q.Get("key"))
+	}
+	mac := hmac.New(sha256.New, []byte(workerSecret))
+	mac.Write([]byte(q.Get("key") + "\n" + q.Get("tid") + "\n" + q.Get("uid") + "\n" + q.Get("exp") + "\n" + q.Get("max")))
+	wantSig := hex.EncodeToString(mac.Sum(nil))
+	if q.Get("sig") != wantSig {
+		t.Fatalf("worker sig = %q, want %q", q.Get("sig"), wantSig)
+	}
+	if fakeMain.openCalls != 0 || fakeMain.streamCalls != 0 {
+		t.Fatalf("server store touched for worker stream: opens=%d streams=%d", fakeMain.openCalls, fakeMain.streamCalls)
+	}
+
+	// BYO tracks must reject public_stream and accept public_download.
+	resp, body = cAlice.do(http.MethodPatch, "/api/v1/me/vault/visibility", map[string]any{
+		"track_ids":  []string{"tr-w-byo"},
+		"visibility": "public_stream",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"byo_stream_only_unsupported"`) {
+		t.Fatalf("BYO public_stream = %d %s, want 400 byo_stream_only_unsupported", resp.StatusCode, body)
+	}
+	resp, body = cAlice.do(http.MethodPatch, "/api/v1/me/vault/visibility", map[string]any{
+		"track_ids":  []string{"tr-w-byo"},
+		"visibility": "public_download",
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("BYO public_download = %d %s", resp.StatusCode, body)
+	}
+
+	// Free user Bob gets direct presigned URL to Alice's BYO R2 bucket for public_download without credentials.
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-w-byo", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"download_allowed":true`) {
+		t.Fatalf("bob BYO public_download track = %d %s", resp.StatusCode, body)
+	}
+	resp, body = cBob.do(http.MethodGet, "/api/v1/library/tracks/tr-w-byo/stream", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob BYO public_download stream = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"direct":true`) || !strings.Contains(body, "https://r2.signed.example/byo/Shared.flac") {
+		t.Fatalf("bob BYO stream should be direct presigned R2, got %s", body)
+	}
+	if strings.Contains(body, "byo-ak") || strings.Contains(body, "byo-sk") {
+		t.Fatalf("BYO credentials leaked in stream response: %s", body)
+	}
+	if fakeBYO.openCalls != 0 || fakeBYO.streamCalls != 0 {
+		t.Fatalf("BYO store proxied on VPS: opens=%d streams=%d", fakeBYO.openCalls, fakeBYO.streamCalls)
 	}
 }

@@ -1,0 +1,16 @@
+name = "banksal-stream-worker"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Comma-separated web origins allowed to fetch cross-origin audio ranges.
+ALLOWED_ORIGINS = "https://banksal.my.id"
+MAX_CHUNK_BYTES = "4194304"
+
+# Bind your primary BANKSAL R2 bucket here before deploying.
+[[r2_buckets]]
+binding = "R2"
+bucket_name = "REPLACE_WITH_YOUR_R2_BUCKET"
+
+# Set the shared signing secret via CLI (never commit it here):
+#   wrangler secret put BANKSAL_STREAM_WORKER_SECRET

@@ -1,12 +1,16 @@
 package console
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -75,13 +79,14 @@ func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64, tierCanDo
 		visibility = v
 	}
 	isOwner := viewerUserID > 0 && scope == store.TrackScopePersonal && t.OwnerUserID != nil && *t.OwnerUserID == viewerUserID
+	isBYOPublicDownload := scope == store.TrackScopePersonal && t.StorageID != nil && strings.TrimSpace(*t.StorageID) != "" && visibility == store.TrackVisibilityPublicDownload
 	downloadAllowed := true
 	denyReason := ""
 	if !isOwner {
 		if scope == store.TrackScopePersonal && visibility != store.TrackVisibilityPublicDownload {
 			downloadAllowed = false
 			denyReason = downloadDenyOwnerStreamOnly
-		} else if !tierCanDownload {
+		} else if !isBYOPublicDownload && !tierCanDownload {
 			downloadAllowed = false
 			denyReason = downloadDenyTierUpgrade
 		}
@@ -388,6 +393,51 @@ func writeStreamLimitDenied(w http.ResponseWriter, reason string, retryAfter int
 // handleAPILibraryTrackStream menghasilkan URL stream lossless untuk player:
 // direct presigned URL dari R2 (utama atau BYO milik user), atau fallback ke
 // /api/v1/library/tracks/{id}/media bila storage adalah disk lokal.
+func (s *server) signStreamWorkerURL(trackPath, trackID string, userID int64) (string, int, bool) {
+	base := strings.TrimRight(strings.TrimSpace(s.cfg.StreamWorkerURL), "/")
+	secret := strings.TrimSpace(s.cfg.StreamWorkerSecret)
+	if base == "" || len(secret) < 32 {
+		return "", 0, false
+	}
+	key := strings.TrimPrefix(strings.TrimSpace(trackPath), "/")
+	if p := strings.Trim(s.cfg.R2Prefix, "/"); p != "" && key != "" {
+		key = p + "/" + key
+	}
+	if key == "" || strings.Contains(key, "\\") || strings.Contains(key, "\x00") {
+		return "", 0, false
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if seg == ".." {
+			return "", 0, false
+		}
+	}
+	ttl := s.cfg.StreamWorkerTTLSeconds
+	if ttl <= 0 {
+		ttl = 900
+	}
+	maxChunk := s.cfg.StreamWorkerMaxChunkBytes
+	if maxChunk <= 0 {
+		maxChunk = 4 * 1024 * 1024
+	}
+	exp := s.now().Unix() + int64(ttl)
+	uid := strconv.FormatInt(userID, 10)
+	expStr := strconv.FormatInt(exp, 10)
+	maxStr := strconv.Itoa(maxChunk)
+	// Payload format must match stream-worker/src/index.mjs.
+	payload := key + "\n" + trackID + "\n" + uid + "\n" + expStr + "\n" + maxStr
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	q := url.Values{}
+	q.Set("key", key)
+	q.Set("tid", trackID)
+	q.Set("uid", uid)
+	q.Set("exp", expStr)
+	q.Set("max", maxStr)
+	q.Set("sig", sig)
+	return base + "/stream?" + q.Encode(), ttl, true
+}
+
 func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	t, err := store.GetTrackVisible(s.db, id, u.ID)
@@ -427,12 +477,21 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	ttlSec := s.presignTTLSeconds()
 	streamURL := ""
 	direct := false
+	workerServed := false
 	streamOnly := s.downloadDenyReason(r, u, t) != ""
+	isServerR2 := (t.StorageID == nil || strings.TrimSpace(*t.StorageID) == "") && s.cfg.R2Configured()
 	if streamOnly {
-		// Stream-only pemilik lagu atau akun tanpa izin unduh (tier Free) tidak
-		// boleh mendapat URL R2 langsung agar tidak bisa mengunduh penuh langsung dari R2.
-		// Paksa proxy /media agar server menegakkan kebijakan unduhan dan kuota.
-		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
+		// Offload server-R2 stream-only traffic to Cloudflare Worker when configured; fall back to VPS /media otherwise.
+		if isServerR2 {
+			if wURL, wTTL, ok := s.signStreamWorkerURL(t.Path, t.ID, u.ID); ok {
+				streamURL = wURL
+				ttlSec = wTTL
+				workerServed = true
+			}
+		}
+		if streamURL == "" {
+			streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
+		}
 	} else if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(ttlSec)*time.Second); perr != nil {
 		slogError(r, perr)
 		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
@@ -444,7 +503,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	}
 
-	if booked := s.lim.BookUser(actor, exempt, t.ID); direct && booked && t.SizeBytes > 0 {
+	if booked := s.lim.BookUser(actor, exempt, t.ID); (direct || workerServed) && booked && t.SizeBytes > 0 {
 		s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 	}
 
