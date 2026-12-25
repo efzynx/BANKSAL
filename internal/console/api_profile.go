@@ -256,19 +256,39 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
-		if errors.Is(err, store.ErrInvalid) {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
+	isBearer := isBearerRequest(r)
+	out := map[string]any{"ok": true}
+	if isBearer {
+		reqTok := apiTokenFromContext(r.Context())
+		if reqTok == nil {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
 			return
 		}
-		slogError(r, err)
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
-		return
-	}
-	s.pwFail.Reset(pwKey)
-	s.sess.DestroyUser(u.ID)
-	out := map[string]any{"ok": true}
-	if !isBearerRequest(r) {
+		plain, err := store.SetUserPasswordAndRotateToken(s.db, u.ID, body.NewPassword, reqTok.Name, reqTok.Scopes)
+		if err != nil {
+			if errors.Is(err, store.ErrInvalid) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
+			return
+		}
+		s.pwFail.Reset(pwKey)
+		s.sess.DestroyUser(u.ID)
+		out["token"] = plain
+	} else {
+		if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
+			if errors.Is(err, store.ErrInvalid) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
+			return
+		}
+		s.pwFail.Reset(pwKey)
+		s.sess.DestroyUser(u.ID)
 		freshSess := s.sess.NewSessionFor(w, r, auth.Identity{
 			UserID:   u.ID,
 			Username: u.Username,

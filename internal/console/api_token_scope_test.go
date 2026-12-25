@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -525,5 +526,108 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		if k.RevokedAt == nil {
 			t.Fatalf("addon key #%d masih aktif setelah reset password", k.ID)
 		}
+	}
+}
+
+func TestBearerPasswordChangeRotatesCurrentToken(t *testing.T) {
+	h := newHarness(t)
+	origPass := strings.Join([]string{"initial", "secret", "99"}, "-")
+	nextPass := strings.Join([]string{"updated", "secret", "99"}, "-")
+	u := h.newMember("rotator", origPass)
+
+	_, tokA, err := store.CreateAPIToken(h.db, u.ID, "BANKSAL Desktop", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokB, err := store.CreateAPIToken(h.db, u.ID, "BANKSAL Android", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doBearer := func(tok, method, path string, body any) (*http.Response, []byte) {
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, h.srv.URL+path, r)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp, raw
+	}
+
+	resp, raw := doBearer(tokA, http.MethodPost, "/api/v1/me/password", map[string]string{
+		"current_password": origPass,
+		"new_password":     nextPass,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("change password status = %d body=%s", resp.StatusCode, raw)
+	}
+	var out struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.Token == "" || out.Token == tokA {
+		t.Fatalf("expected rotated bearer token, got %+v", out)
+	}
+
+	if resp2, _ := doBearer(out.Token, http.MethodGet, "/api/v1/me/profile", nil); resp2.StatusCode != http.StatusOK {
+		t.Fatalf("replacement token status = %d, want 200", resp2.StatusCode)
+	}
+	if respOld, _ := doBearer(tokA, http.MethodGet, "/api/v1/me/profile", nil); respOld.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old caller token status = %d, want 401", respOld.StatusCode)
+	}
+	if respOther, _ := doBearer(tokB, http.MethodGet, "/api/v1/me/profile", nil); respOther.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("other device token status = %d, want 401", respOther.StatusCode)
+	}
+
+	// Account-scoped rotation keeps only "account" scope without elevating to "player".
+	_, acctTok, err := store.CreateAPIToken(h.db, u.ID, "Account Manager", "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdPass := strings.Join([]string{"third", "secret", "99"}, "-")
+	respAcct, rawAcct := doBearer(acctTok, http.MethodPost, "/api/v1/me/password", map[string]string{
+		"current_password": nextPass,
+		"new_password":     thirdPass,
+	})
+	if respAcct.StatusCode != http.StatusOK {
+		t.Fatalf("account token change password status = %d body=%s", respAcct.StatusCode, rawAcct)
+	}
+	var acctOut struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rawAcct, &acctOut); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.FindAPIToken(h.db, acctOut.Token)
+	if err != nil {
+		t.Fatalf("rotated account token lookup failed: %v", err)
+	}
+	if rec.Scopes != "account" || rec.Name != "Account Manager" {
+		t.Fatalf("rotated metadata = (%q, %q), want (Account Manager, account)", rec.Name, rec.Scopes)
+	}
+	if respPlayer, _ := doBearer(acctOut.Token, http.MethodGet, "/api/v1/library/albums", nil); respPlayer.StatusCode != http.StatusForbidden {
+		t.Fatalf("account-scoped replacement hit player endpoint status = %d, want 403", respPlayer.StatusCode)
+	}
+
+	// Failed token issuance inside rotation must roll back password and keep existing token valid.
+	if _, err := store.SetUserPasswordAndRotateToken(h.db, u.ID, strings.Join([]string{"should", "not", "save"}, "-"), "Bad", "invalid_scope"); err == nil {
+		t.Fatal("expected error for invalid scope during rotation")
+	}
+	if _, err := store.FindAPIToken(h.db, acctOut.Token); err != nil {
+		t.Fatalf("existing token should remain valid after failed rotation: %v", err)
 	}
 }
