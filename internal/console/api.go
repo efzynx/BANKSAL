@@ -559,19 +559,19 @@ func apiTokenFromContext(ctx context.Context) *store.APIToken {
 	return tok
 }
 
-// hasAdminAccess melaporkan apakah pemanggil berperan owner dan — jika memakai
-// Bearer token — token tersebut memiliki scope "admin".
+// hasAdminAccess melaporkan apakah pemanggil berperan owner melalui sesi browser konsol.
+// Token API Bearer tidak lagi diizinkan mengakses endpoint admin.
 func hasAdminAccess(r *http.Request, u *store.User) bool {
 	if !u.IsOwner() {
 		return false
 	}
-	if tok := apiTokenFromContext(r.Context()); tok != nil && !tok.HasScope("admin") {
+	if apiTokenFromContext(r.Context()) != nil || isBearerRequest(r) {
 		return false
 	}
 	return true
 }
 
-// apiPlayerGET mewajibkan sesi aktif atau Bearer token (scope "player" maupun "admin")
+// apiPlayerGET mewajibkan sesi aktif atau Bearer token dengan scope "player"
 // untuk endpoint katalog, playback, lirik, playlist, favorit, riwayat, statistik,
 // dan pembacaan read-only profil/kuota Vault.
 func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
@@ -581,7 +581,7 @@ func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
 			return
 		}
 		if tok != nil {
-			if !tok.HasScope("player") && !tok.HasScope("admin") {
+			if !tok.HasScope("player") {
 				writeJSON(w, http.StatusForbidden, apiError{
 					Error:  "insufficient scope",
 					Detail: "Token ini tidak memiliki izin untuk mengakses endpoint player.",
@@ -595,7 +595,7 @@ func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
 }
 
 // apiPlayerMutate mewajibkan sesi aktif (+ CSRF untuk cookie) atau Bearer token
-// (scope "player" maupun "admin").
+// (scope "player").
 func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
 	return s.apiPlayerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
@@ -607,10 +607,10 @@ func (s *server) apiPlayerMutate(h apiAuthHandler) http.Handler {
 }
 
 // apiAccountGET mewajibkan sesi cookie aktif atau Bearer token dengan scope
-// "player", "account", atau "admin" untuk membaca/mengelola profil dan Vault
-// pribadi. Operasi sensitif (ganti sandi, email terverifikasi, username) tetap
-// memvalidasi kata sandi/OTP di handler, sedangkan manajemen key, token,
-// BYO R2, dan admin tetap dibatasi pada apiUser*/apiOwner*.
+// "player" atau "account" untuk membaca/mengelola profil dan Vault pribadi.
+// Operasi sensitif (ganti sandi, email terverifikasi, username) tetap memvalidasi
+// kata sandi/OTP di handler, sedangkan manajemen key, token, BYO R2, dan admin
+// dibatasi khusus sesi browser konsol.
 func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, u, tok, ok := s.apiAuthenticate(w, r)
@@ -618,7 +618,7 @@ func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 			return
 		}
 		if tok != nil {
-			if !tok.HasScope("player") && !tok.HasScope("account") && !tok.HasScope("admin") {
+			if !tok.HasScope("player") && !tok.HasScope("account") {
 				writeJSON(w, http.StatusForbidden, apiError{
 					Error:  "insufficient scope",
 					Detail: "Token ini tidak memiliki izin untuk mengakses data akun.",
@@ -632,7 +632,7 @@ func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 }
 
 // apiAccountMutate mewajibkan sesi cookie (+ CSRF) atau Bearer token berscope
-// "player", "account", atau "admin".
+// "player" atau "account".
 func (s *server) apiAccountMutate(h apiAuthHandler) http.Handler {
 	return s.apiAccountGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
@@ -643,34 +643,30 @@ func (s *server) apiAccountMutate(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiUserGET mewajibkan sesi cookie aktif atau Bearer token dengan scope "admin".
-// Token "player" saja ditolak 403 agar tidak bisa mengakses manajemen akun, API key,
-// token Subsonic/native, mutasi profil/email/sandi, maupun mutasi Vault/BYO R2.
+// apiUserGET mewajibkan sesi cookie browser aktif. Token API Bearer (termasuk
+// token lama dengan scope "admin") ditolak agar manajemen key, token, dan BYO R2
+// hanya dapat dilakukan lewat web console.
 func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, u, tok, ok := s.apiAuthenticate(w, r)
 		if !ok {
 			return
 		}
-		if tok != nil {
-			if !tok.HasScope("admin") {
-				writeJSON(w, http.StatusForbidden, apiError{
-					Error:  "insufficient scope",
-					Detail: "Endpoint ini memerlukan sesi konsol atau token dengan izin admin.",
-				})
-				return
-			}
-			r = r.WithContext(context.WithValue(r.Context(), apiTokenCtxKey{}, tok))
+		if tok != nil || isBearerRequest(r) {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "cookie_session_required",
+				Detail: "Endpoint ini hanya dapat diakses melalui sesi browser di web console.",
+			})
+			return
 		}
 		h(w, r, sess, u)
 	})
 }
 
-// apiUserMutate mewajibkan sesi aktif + header X-CSRF-Token (untuk sesi cookie)
-// atau Bearer token API native (tanpa cookie, sehingga tidak rentan CSRF).
+// apiUserMutate mewajibkan sesi cookie aktif + header X-CSRF-Token.
 func (s *server) apiUserMutate(h apiAuthHandler) http.Handler {
 	return s.apiUserGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
-		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
+		if !apiCheckCSRF(r, sess) {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
 			return
 		}
@@ -678,8 +674,8 @@ func (s *server) apiUserMutate(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiOwnerGET mewajibkan sesi aktif berperan owner. Bila autentikasi memakai
-// Bearer token, token tersebut wajib memiliki scope "admin".
+// apiOwnerGET mewajibkan sesi cookie browser aktif berperan owner. Token API
+// Bearer (termasuk token lama dengan scope "admin") selalu ditolak.
 func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess, u, tok, ok := s.apiAuthenticate(w, r)
@@ -691,10 +687,10 @@ func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden"})
 			return
 		}
-		if tok != nil && !tok.HasScope("admin") {
+		if tok != nil || isBearerRequest(r) {
 			writeJSON(w, http.StatusForbidden, apiError{
-				Error:  "insufficient scope",
-				Detail: "Token ini tidak memiliki izin admin.",
+				Error:  "cookie_session_required",
+				Detail: "Akses admin hanya tersedia melalui sesi browser di web console.",
 			})
 			return
 		}
@@ -702,11 +698,10 @@ func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
 	})
 }
 
-// apiOwnerMutate mewajibkan sesi aktif berperan owner (dan scope "admin" bila
-// memakai Bearer token) + header X-CSRF-Token untuk sesi cookie.
+// apiOwnerMutate mewajibkan sesi cookie aktif berperan owner + header X-CSRF-Token.
 func (s *server) apiOwnerMutate(h apiAuthHandler) http.Handler {
 	return s.apiOwnerGET(func(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
-		if !isBearerRequest(r) && !apiCheckCSRF(r, sess) {
+		if !apiCheckCSRF(r, sess) {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "invalid csrf token"})
 			return
 		}

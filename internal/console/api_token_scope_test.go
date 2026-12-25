@@ -80,10 +80,10 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		t.Fatalf("decode player token: %v", err)
 	}
 
-	for _, ep := range []string{"/api/v1/users", "/api/v1/settings", "/api/v1/stats"} {
+	for _, ep := range []string{"/api/v1/users", "/api/v1/settings", "/api/v1/stats", "/api/v1/admin/billing/config", "/api/v1/storage"} {
 		resp, body = doBearer(playerTok.Plain, http.MethodGet, ep, nil)
-		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
-			t.Fatalf("player token GET %s = %d %s, mau 403 insufficient scope", ep, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "cookie_session_required") {
+			t.Fatalf("player token GET %s = %d %s, mau 403 cookie_session_required", ep, resp.StatusCode, body)
 		}
 	}
 
@@ -120,8 +120,8 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 	}
 	for _, tc := range deniedCases {
 		resp, body = doBearer(playerTok.Plain, tc.method, tc.path, tc.body)
-		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
-			t.Fatalf("player token %s %s = %d %s, mau 403 insufficient scope", tc.method, tc.path, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusForbidden || (!strings.Contains(body, "insufficient scope") && !strings.Contains(body, "cookie_session_required") && !strings.Contains(body, "admin_token_disabled")) {
+			t.Fatalf("player token %s %s = %d %s, mau 403 scope/cookie/admin_disabled", tc.method, tc.path, resp.StatusCode, body)
 		}
 	}
 	// Aksi sensitif pada token player tetap wajib verifikasi kata sandi saat ini di handler.
@@ -268,36 +268,51 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		t.Fatalf("member mint admin token = %d, mau 403", resp.StatusCode)
 	}
 
-	// 3. Owner tidak boleh menaikkan player token ke admin tanpa password valid.
+	// 3. Pembuatan token dengan scope "admin" dinonaktifkan sepenuhnya (baik via cookie maupun Bearer).
 	resp, body = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
-		"name":   "No Password Admin",
-		"scopes": "admin",
-	})
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "invalid current password") {
-		t.Fatalf("admin token tanpa sandi = %d %s, mau 403 invalid current password", resp.StatusCode, body)
-	}
-
-	// 4. Owner dapat menerbitkan token admin dengan password valid, lalu memakainya.
-	resp, body = doBearer(playerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
-		"name":     "Desktop Admin",
+		"name":     "No Admin Token",
 		"scopes":   "admin",
 		"password": testAdminPassword,
 	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("mint admin token = %d %s", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "admin_token_disabled") {
+		t.Fatalf("player token mint admin = %d %s, mau 403 admin_token_disabled", resp.StatusCode, body)
 	}
-	var adminTok struct {
-		Plain string `json:"plain"`
+	resp, body = owner.do(http.MethodPost, "/api/v1/me/tokens", map[string]any{
+		"name":     "Cookie Admin Token",
+		"scopes":   "admin",
+		"password": testAdminPassword,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "admin_token_disabled") {
+		t.Fatalf("owner cookie mint admin = %d %s, mau 403 admin_token_disabled", resp.StatusCode, body)
 	}
-	if err := json.Unmarshal([]byte(body), &adminTok); err != nil {
-		t.Fatalf("decode admin token: %v", err)
+
+	// 4. Token lama berscope "admin" yang tersimpan di DB tetap ditolak di semua
+	//    endpoint admin, console, maupun player/account, sedangkan sesi cookie owner tetap 200.
+	ownerUser, err := store.UserByName(h.db, testOwnerUsername)
+	if err != nil {
+		t.Fatalf("UserByName owner: %v", err)
 	}
-	for _, ep := range []string{"/api/v1/users", "/api/v1/settings", "/api/v1/stats"} {
-		resp, body = doBearer(adminTok.Plain, http.MethodGet, ep, nil)
+	_, legacyAdminPlain, err := store.CreateAPIToken(h.db, ownerUser.ID, "Legacy Admin", "admin")
+	if err != nil {
+		t.Fatalf("seed legacy admin token: %v", err)
+	}
+	for _, ep := range []string{"/api/v1/users", "/api/v1/settings", "/api/v1/stats", "/api/v1/keys", "/api/v1/me/byo-storage", "/api/v1/admin/billing/config", "/api/v1/storage"} {
+		resp, body = doBearer(legacyAdminPlain, http.MethodGet, ep, nil)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "cookie_session_required") {
+			t.Fatalf("legacy admin token GET %s = %d %s, mau 403 cookie_session_required", ep, resp.StatusCode, body)
+		}
+		resp, body = owner.do(http.MethodGet, ep, nil, nil)
 		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("admin token GET %s = %d %s, mau 200", ep, resp.StatusCode, body)
+			t.Fatalf("owner cookie GET %s = %d %s, mau 200", ep, resp.StatusCode, body)
 		}
 	}
+	for _, ep := range []string{"/api/v1/me/profile", "/api/v1/library/tracks"} {
+		resp, body = doBearer(legacyAdminPlain, http.MethodGet, ep, nil)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
+			t.Fatalf("legacy admin token GET %s = %d %s, mau 403 insufficient scope", ep, resp.StatusCode, body)
+		}
+	}
+	adminTok := struct{ Plain string }{Plain: legacyAdminPlain}
 
 	// 4b. Token "player" langsung bisa membaca & mengubah profil/Vault normal, tetapi tetap
 	//     diblokir dari BYO R2, API key, token management, dan admin. Token tunggal "account"
@@ -332,8 +347,8 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		t.Fatalf("player token ubah username tanpa sandi = %d %s, mau 403 invalid current password", resp.StatusCode, body)
 	}
 	resp, body = doBearer(mPlayerTok.Plain, http.MethodGet, "/api/v1/me/byo-storage", nil)
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient scope") {
-		t.Fatalf("player token GET /me/byo-storage = %d %s, mau 403 insufficient scope", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "cookie_session_required") {
+		t.Fatalf("player token GET /me/byo-storage = %d %s, mau 403 cookie_session_required", resp.StatusCode, body)
 	}
 
 	resp, body = doBearer(mPlayerTok.Plain, http.MethodPost, "/api/v1/me/tokens", map[string]any{
@@ -393,11 +408,11 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		body    any
 		wantSub string
 	}{
-		{http.MethodGet, "/api/v1/keys", nil, "insufficient scope"},
-		{http.MethodGet, "/api/v1/me/tokens", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/keys", nil, "cookie_session_required"},
+		{http.MethodGet, "/api/v1/me/tokens", nil, "cookie_session_required"},
 		{http.MethodPost, "/api/v1/me/tokens", map[string]any{"name": "Escalate", "scopes": "admin", "password": memberSecret}, "insufficient scope"},
-		{http.MethodGet, "/api/v1/me/subsonic-token", nil, "insufficient scope"},
-		{http.MethodGet, "/api/v1/me/byo-storage", nil, "insufficient scope"},
+		{http.MethodGet, "/api/v1/me/subsonic-token", nil, "cookie_session_required"},
+		{http.MethodGet, "/api/v1/me/byo-storage", nil, "cookie_session_required"},
 		{http.MethodGet, "/api/v1/users", nil, "forbidden"},
 		{http.MethodGet, "/api/v1/library/tracks", nil, "insufficient scope"},
 	} {
