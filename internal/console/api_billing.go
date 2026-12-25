@@ -26,6 +26,7 @@ type apiBillingPlan struct {
 	CanStream         bool   `json:"can_stream"`
 	CanDownload       bool   `json:"can_download"`
 	ExemptStreamQuota bool   `json:"exempt_stream_quota"`
+	DailyTrackQuota   int    `json:"daily_track_quota,omitempty"`
 	BYOEnabled        bool   `json:"byo_enabled"`
 	VaultQuotaGB      int    `json:"vault_quota_gb"`
 	VaultUnlimited    bool   `json:"vault_unlimited"`
@@ -38,8 +39,13 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load billing plans"})
 		return
 	}
+	dailyCap := s.settings().KuotaPerIP
 	plans := make([]apiBillingPlan, 0, len(tiers))
 	for _, t := range tiers {
+		planCap := 0
+		if !t.ExemptStreamQuota && dailyCap > 0 {
+			planCap = dailyCap
+		}
 		plans = append(plans, apiBillingPlan{
 			Slug:              t.Slug,
 			Name:              t.Name,
@@ -51,6 +57,7 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 			CanStream:         t.CanStream,
 			CanDownload:       t.CanDownload,
 			ExemptStreamQuota: t.ExemptStreamQuota,
+			DailyTrackQuota:   planCap,
 			BYOEnabled:        t.BYOEnabled,
 			VaultQuotaGB:      t.VaultQuotaGB,
 			VaultUnlimited:    t.VaultUnlimited,
@@ -61,12 +68,11 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 		activeProviders = s.billing.ActiveProviders()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"billing_enabled":       s.billing != nil && s.billing.Enabled(),
-		"active_providers":      activeProviders,
-		"donation_min_idr":      billing.MinDonationIDR,
-		"donation_max_idr":      billing.MaxDonationIDR,
-		"standard_daily_tracks": s.settings().KuotaPerIP,
-		"plans":                 plans,
+		"billing_enabled":  s.billing != nil && s.billing.Enabled(),
+		"active_providers": activeProviders,
+		"donation_min_idr": billing.MinDonationIDR,
+		"donation_max_idr": billing.MaxDonationIDR,
+		"plans":            plans,
 	})
 }
 
