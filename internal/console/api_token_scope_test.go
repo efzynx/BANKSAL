@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -525,5 +526,69 @@ func TestAPITokenAutoRevokeAndAdminScopeIsolation(t *testing.T) {
 		if k.RevokedAt == nil {
 			t.Fatalf("addon key #%d masih aktif setelah reset password", k.ID)
 		}
+	}
+}
+
+func TestBearerPasswordChangeRotatesCurrentToken(t *testing.T) {
+	h := newHarness(t)
+	origPass := strings.Join([]string{"initial", "secret", "99"}, "-")
+	nextPass := strings.Join([]string{"updated", "secret", "99"}, "-")
+	u := h.newMember("rotator", origPass)
+
+	_, tokA, err := store.CreateAPIToken(h.db, u.ID, "BANKSAL Desktop", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokB, err := store.CreateAPIToken(h.db, u.ID, "BANKSAL Android", "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doBearer := func(tok, method, path string, body any) (*http.Response, []byte) {
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, h.srv.URL+path, r)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp, raw
+	}
+
+	resp, raw := doBearer(tokA, http.MethodPost, "/api/v1/me/password", map[string]string{
+		"current_password": origPass,
+		"new_password":     nextPass,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("change password status = %d body=%s", resp.StatusCode, raw)
+	}
+	var out struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.Token == "" || out.Token == tokA {
+		t.Fatalf("expected rotated bearer token, got %+v", out)
+	}
+
+	if resp2, _ := doBearer(out.Token, http.MethodGet, "/api/v1/me/profile", nil); resp2.StatusCode != http.StatusOK {
+		t.Fatalf("replacement token status = %d, want 200", resp2.StatusCode)
+	}
+	if respOld, _ := doBearer(tokA, http.MethodGet, "/api/v1/me/profile", nil); respOld.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("old caller token status = %d, want 401", respOld.StatusCode)
+	}
+	if respOther, _ := doBearer(tokB, http.MethodGet, "/api/v1/me/profile", nil); respOther.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("other device token status = %d, want 401", respOther.StatusCode)
 	}
 }
