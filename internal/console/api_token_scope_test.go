@@ -591,4 +591,43 @@ func TestBearerPasswordChangeRotatesCurrentToken(t *testing.T) {
 	if respOther, _ := doBearer(tokB, http.MethodGet, "/api/v1/me/profile", nil); respOther.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("other device token status = %d, want 401", respOther.StatusCode)
 	}
+
+	// Account-scoped rotation keeps only "account" scope without elevating to "player".
+	_, acctTok, err := store.CreateAPIToken(h.db, u.ID, "Account Manager", "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdPass := strings.Join([]string{"third", "secret", "99"}, "-")
+	respAcct, rawAcct := doBearer(acctTok, http.MethodPost, "/api/v1/me/password", map[string]string{
+		"current_password": nextPass,
+		"new_password":     thirdPass,
+	})
+	if respAcct.StatusCode != http.StatusOK {
+		t.Fatalf("account token change password status = %d body=%s", respAcct.StatusCode, rawAcct)
+	}
+	var acctOut struct {
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rawAcct, &acctOut); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.FindAPIToken(h.db, acctOut.Token)
+	if err != nil {
+		t.Fatalf("rotated account token lookup failed: %v", err)
+	}
+	if rec.Scopes != "account" || rec.Name != "Account Manager" {
+		t.Fatalf("rotated metadata = (%q, %q), want (Account Manager, account)", rec.Name, rec.Scopes)
+	}
+	if respPlayer, _ := doBearer(acctOut.Token, http.MethodGet, "/api/v1/library/albums", nil); respPlayer.StatusCode != http.StatusForbidden {
+		t.Fatalf("account-scoped replacement hit player endpoint status = %d, want 403", respPlayer.StatusCode)
+	}
+
+	// Failed token issuance inside rotation must roll back password and keep existing token valid.
+	if _, err := store.SetUserPasswordAndRotateToken(h.db, u.ID, strings.Join([]string{"should", "not", "save"}, "-"), "Bad", "invalid_scope"); err == nil {
+		t.Fatal("expected error for invalid scope during rotation")
+	}
+	if _, err := store.FindAPIToken(h.db, acctOut.Token); err != nil {
+		t.Fatalf("existing token should remain valid after failed rotation: %v", err)
+	}
 }

@@ -256,43 +256,39 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	tokName := "BANKSAL Client"
-	tokScopes := "player"
 	isBearer := isBearerRequest(r)
-	if isBearer {
-		rawTok := strings.TrimSpace(r.Header.Get("Authorization"))
-		if len(rawTok) > 7 {
-			rawTok = strings.TrimSpace(rawTok[7:])
-		}
-		if existing, err := store.FindAPIToken(s.db, rawTok); err == nil && existing != nil {
-			if strings.TrimSpace(existing.Name) != "" {
-				tokName = existing.Name
-			}
-			if strings.TrimSpace(existing.Scopes) != "" {
-				tokScopes = existing.Scopes
-			}
-		}
-	}
-	if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
-		if errors.Is(err, store.ErrInvalid) {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
-			return
-		}
-		slogError(r, err)
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
-		return
-	}
-	s.pwFail.Reset(pwKey)
-	s.sess.DestroyUser(u.ID)
 	out := map[string]any{"ok": true}
 	if isBearer {
-		// Revoke all old devices above, then replace the caller's token so this device stays signed in.
-		if _, plain, err := store.CreateAPIToken(s.db, u.ID, tokName, tokScopes); err == nil {
-			out["token"] = plain
-		} else {
-			slogError(r, err)
+		reqTok := apiTokenFromContext(r.Context())
+		if reqTok == nil {
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
+			return
 		}
+		plain, err := store.SetUserPasswordAndRotateToken(s.db, u.ID, body.NewPassword, reqTok.Name, reqTok.Scopes)
+		if err != nil {
+			if errors.Is(err, store.ErrInvalid) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
+			return
+		}
+		s.pwFail.Reset(pwKey)
+		s.sess.DestroyUser(u.ID)
+		out["token"] = plain
 	} else {
+		if err := store.SetUserPassword(s.db, u.ID, body.NewPassword); err != nil {
+			if errors.Is(err, store.ErrInvalid) {
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: err.Error()})
+				return
+			}
+			slogError(r, err)
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update password"})
+			return
+		}
+		s.pwFail.Reset(pwKey)
+		s.sess.DestroyUser(u.ID)
 		freshSess := s.sess.NewSessionFor(w, r, auth.Identity{
 			UserID:   u.ID,
 			Username: u.Username,

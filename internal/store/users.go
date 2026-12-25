@@ -368,41 +368,59 @@ func RevokeAllUserCredentials(db *sql.DB, id int64) error {
 	return nil
 }
 
-// SetUserPassword mengganti kata sandi akun dan mencabut seluruh kredensial
-// turunan (API token, App Password Subsonic, addon key).
-func SetUserPassword(db *sql.DB, id int64, password string) error {
+func setUserPasswordTx(db *sql.DB, id int64, password string, rotateName, rotateScopes string, rotate bool) (string, error) {
 	if db == nil {
-		return errors.New("store: SetUserPassword: db nil")
+		return "", errors.New("store: SetUserPassword: db nil")
 	}
 	hash, err := hashNewPassword(password)
 	if err != nil {
-		return err
+		return "", err
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+		return "", fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
 	if err != nil {
-		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+		return "", fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
+		return "", fmt.Errorf("store: ubah sandi user #%d: %w", id, err)
 	}
 	if n == 0 {
-		return ErrUserNotFound
+		return "", ErrUserNotFound
 	}
 	if err := revokeUserCredentialsTx(tx, id, time.Now().Unix()); err != nil {
-		return err
+		return "", err
+	}
+	var plain string
+	if rotate {
+		_, plain, err = insertAPITokenTx(tx, id, rotateName, rotateScopes)
+		if err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit ubah sandi user #%d: %w", id, err)
+		return "", fmt.Errorf("store: commit ubah sandi user #%d: %w", id, err)
 	}
 	bumpKeysVersion()
 	LogEventUser(db, "user_password", &id, nil, nil, usernameOf(db, id))
-	return nil
+	return plain, nil
+}
+
+// SetUserPassword mengganti kata sandi akun dan mencabut seluruh kredensial
+// turunan (API token, App Password Subsonic, addon key).
+func SetUserPassword(db *sql.DB, id int64, password string) error {
+	_, err := setUserPasswordTx(db, id, password, "", "", false)
+	return err
+}
+
+// SetUserPasswordAndRotateToken updates the password, revokes all old credentials,
+// and inserts a replacement Bearer token atomically in one transaction.
+func SetUserPasswordAndRotateToken(db *sql.DB, id int64, password, tokenName, tokenScopes string) (string, error) {
+	return setUserPasswordTx(db, id, password, tokenName, tokenScopes, true)
 }
 
 // DisableUser menonaktifkan akun dan mencabut seluruh kredensial turunannya

@@ -364,12 +364,11 @@ func NormalizeAPITokenScopes(raw string) (string, error) {
 	return strings.Join(out, ","), nil
 }
 
-// CreateAPIToken menerbitkan Bearer token baru untuk userID dan mengembalikan
-// (record, plainToken).
-func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, string, error) {
-	if db == nil {
-		return nil, "", errors.New("store: CreateAPIToken: db nil")
-	}
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func insertAPITokenTx(execer sqlExecer, userID int64, name, scopes string) (*APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	if userID <= 0 || name == "" {
 		return nil, "", fmt.Errorf("%w: nama token wajib diisi", ErrInvalid)
@@ -400,7 +399,7 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 	}
 	expiresAt := now + int64(ttl/time.Second)
 
-	_, err = db.Exec(
+	_, err = execer.Exec(
 		`INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at, expires_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		id, userID, name, hash, scopes, now, expiresAt,
@@ -416,6 +415,15 @@ func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, s
 		CreatedAt: now,
 		ExpiresAt: &expiresAt,
 	}, plain, nil
+}
+
+// CreateAPIToken menerbitkan Bearer token baru untuk userID dan mengembalikan
+// (record, plainToken).
+func CreateAPIToken(db *sql.DB, userID int64, name, scopes string) (*APIToken, string, error) {
+	if db == nil {
+		return nil, "", errors.New("store: CreateAPIToken: db nil")
+	}
+	return insertAPITokenTx(db, userID, name, scopes)
 }
 
 // FindAPIToken memverifikasi Bearer token aktif dan belum kedaluwarsa lewat SHA-256.
