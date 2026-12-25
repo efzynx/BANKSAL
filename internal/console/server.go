@@ -257,8 +257,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("POST /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenCreate))
 	api.Handle("DELETE /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenDelete))
 	api.Handle("GET /api/v1/me/tokens", s.apiUserGET(s.handleAPITokensList))
-	// POST /me/tokens menerima token player HANYA untuk step-up owner -> scope "admin"
-	// (validasi ketat berada di handleAPITokensCreate).
+	// POST /me/tokens menerima token player HANYA untuk step-up ke scope "account"
+	// (scope "admin" dinonaktifkan; validasi ketat berada di handleAPITokensCreate).
 	api.Handle("POST /api/v1/me/tokens", s.apiPlayerMutate(s.handleAPITokensCreate))
 	api.Handle("DELETE /api/v1/me/tokens/{id}", s.apiUserMutate(s.handleAPITokensRevoke))
 

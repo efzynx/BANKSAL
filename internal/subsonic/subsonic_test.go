@@ -576,6 +576,19 @@ func TestOpenSubsonicBrowseIsolationMediaLyricsAndCollections(t *testing.T) {
 		t.Fatalf("owner player apiKey getUser(alice) must be denied (code 50), got %+v", guOwnerPlayerOther)
 	}
 
+	// Token lama berscope "admin" (baik murni maupun campuran) wajib ditolak di /rest/*.
+	_, ownerAdminKey, err := store.CreateAPIToken(env.db, env.owner.ID, "Legacy Admin", "admin")
+	if err != nil {
+		t.Fatalf("create legacy admin token: %v", err)
+	}
+	for _, ep := range []string{"getUser", "download"} {
+		qLegacyAdmin := url.Values{"apiKey": {ownerAdminKey}, "f": {"json"}, "id": {globalTrack.ID}}
+		resLegacy := env.getJSON(t, ep, qLegacyAdmin)
+		if resLegacy.Error == nil || resLegacy.Error.Code != subsonic.ErrInvalidAPIKey {
+			t.Fatalf("legacy admin apiKey %s must be denied (code %d), got %+v", ep, subsonic.ErrInvalidAPIKey, resLegacy)
+		}
+	}
+
 	// public_stream Vault track milik Alice: Bob tidak boleh mengunduh maupun mendapat 302.
 	pubStreamTrack := mustInsertTrack(t, env.db, store.Track{
 		Path:        "vault/alice/pubstream.flac",
