@@ -192,7 +192,20 @@ export default {
       ? { suffix: parsed.suffix }
       : { offset: parsed.start, length: parsed.end - parsed.start + 1 };
 
-    const obj = await env.R2.get(key, { range: r2Range });
+    let obj;
+    try {
+      obj = await env.R2.get(key, { range: r2Range });
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (msg.includes("10039") || /satisfiable/i.test(msg)) {
+        const meta = await env.R2.head(key);
+        if (!meta) return textResp(404, "Not found", request, env);
+        return textResp(416, "Range not satisfiable", request, env, {
+          "Content-Range": `bytes */${meta.size}`,
+        });
+      }
+      throw err;
+    }
     if (!obj) {
       return textResp(404, "Not found", request, env);
     }

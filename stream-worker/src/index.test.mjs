@@ -159,4 +159,15 @@ test("supports HEAD, suffix ranges, and returns 416 beyond EOF", async () => {
   );
   assert.equal(oob.status, 416);
   assert.equal(oob.headers.get("Content-Range"), "bytes */1024");
+
+  const throwingEnv = makeEnv({ "global/a.flac": data });
+  throwingEnv.R2.get = async () => {
+    throw new Error("The requested range is not satisfiable (10039)");
+  };
+  const oobThrow = await worker.fetch(
+    new Request(u, { headers: { Range: "bytes=5000-6000" } }),
+    throwingEnv,
+  );
+  assert.equal(oobThrow.status, 416);
+  assert.equal(oobThrow.headers.get("Content-Range"), "bytes */1024");
 });

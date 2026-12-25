@@ -503,6 +503,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	}
 
+	// Edge Worker and direct R2 bypass VPS byte counting, so charge SizeBytes once per issuance to preserve daily budgets.
 	if booked := s.lim.BookUser(actor, exempt, t.ID); (direct || workerServed) && booked && t.SizeBytes > 0 {
 		s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 	}

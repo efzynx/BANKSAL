@@ -330,6 +330,9 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if cfg.StreamWorkerURL != "" {
 		problems = append(problems, checkBaseURL("BANKSAL_STREAM_WORKER_URL", cfg.StreamWorkerURL)...)
+		if !cfg.Insecure && !strings.HasPrefix(strings.ToLower(cfg.StreamWorkerURL), "https://") {
+			problems = append(problems, "BANKSAL_STREAM_WORKER_URL: wajib https:// di produksi agar token HMAC tidak lewat plaintext (atau set BANKSAL_INSECURE=1 untuk dev lokal)")
+		}
 		if len(cfg.StreamWorkerSecret) < 32 {
 			problems = append(problems, "BANKSAL_STREAM_WORKER_SECRET: wajib minimal 32 karakter saat BANKSAL_STREAM_WORKER_URL diisi")
 		}
