@@ -778,6 +778,43 @@ type apiTopIP struct {
 	Tone   string `json:"tone"`
 }
 
+type apiR2StorageUsage struct {
+	Configured   bool   `json:"configured"`
+	Bucket       string `json:"bucket,omitempty"`
+	ServerBytes  int64  `json:"server_bytes"`
+	ServerTracks int64  `json:"server_tracks"`
+	GlobalBytes  int64  `json:"global_bytes"`
+	GlobalTracks int64  `json:"global_tracks"`
+	VaultBytes   int64  `json:"vault_bytes"`
+	VaultTracks  int64  `json:"vault_tracks"`
+	BYOBytes     int64  `json:"byo_bytes"`
+	BYOTracks    int64  `json:"byo_tracks"`
+}
+
+func (s *server) r2StorageUsage() (apiR2StorageUsage, error) {
+	u, err := store.GetStorageUsage(s.db)
+	if err != nil {
+		return apiR2StorageUsage{}, err
+	}
+	configured := s.cfg.R2Configured()
+	bucket := ""
+	if configured {
+		bucket = s.cfg.R2Bucket
+	}
+	return apiR2StorageUsage{
+		Configured:   configured,
+		Bucket:       bucket,
+		ServerBytes:  u.GlobalBytes + u.VaultBytes,
+		ServerTracks: u.GlobalTracks + u.VaultTracks,
+		GlobalBytes:  u.GlobalBytes,
+		GlobalTracks: u.GlobalTracks,
+		VaultBytes:   u.VaultBytes,
+		VaultTracks:  u.VaultTracks,
+		BYOBytes:     u.BYOBytes,
+		BYOTracks:    u.BYOTracks,
+	}, nil
+}
+
 // handleAPIStats mengembalikan KPI ringkasan, seri 7 hari, dan IP paling aktif
 // dari view model yang sama dengan halaman /admin.
 func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
@@ -787,6 +824,10 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load stats"})
 		return
+	}
+	r2Usage, r2Err := s.r2StorageUsage()
+	if r2Err != nil {
+		slogError(r, r2Err)
 	}
 	vm := p.Ringkasan
 	s.freshenStats(v.day(), &vm.BudgetUsed, &vm.TracksToday, &vm.UniqueIPs)
@@ -819,7 +860,7 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"keys": map[string]int64{
 			"total":   vm.Total,
 			"active":  vm.Aktif,
@@ -840,7 +881,11 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		"has_traffic": vm.HasTraffic,
 		"top_ips":     topIPs,
 		"uptime":      uptimeText(s.now().Sub(s.startAt)),
-	})
+	}
+	if r2Err == nil {
+		payload["r2_storage"] = r2Usage
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 type apiEvent struct {

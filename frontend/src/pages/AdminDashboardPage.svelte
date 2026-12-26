@@ -5,6 +5,7 @@
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import R2UsageCard from '../components/R2UsageCard.svelte';
   import { api, ApiError, type ApiEvent, type ApiStatsResponse } from '../lib/api';
   import { setUptime } from '../lib/session.svelte';
   import { linkClick } from '../lib/router.svelte';
@@ -113,6 +114,10 @@
         </div>
       </div>
     </div>
+
+    {#if stats.r2_storage}
+      <R2UsageCard usage={stats.r2_storage} showLink />
+    {/if}
 
     <div class="grid-12">
       <section class="card col-7" aria-labelledby="chart-title">

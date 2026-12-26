@@ -1048,3 +1048,36 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 	bumpTracksVersion()
 	return GetTrack(db, trackID)
 }
+
+type StorageUsage struct {
+	GlobalBytes  int64
+	GlobalTracks int64
+	VaultBytes   int64
+	VaultTracks  int64
+	BYOBytes     int64
+	BYOTracks    int64
+}
+
+func GetStorageUsage(db *sql.DB) (StorageUsage, error) {
+	if db == nil {
+		return StorageUsage{}, errors.New("store: GetStorageUsage: db nil")
+	}
+	var u StorageUsage
+	err := db.QueryRow(`
+		SELECT
+			COALESCE(SUM(CASE WHEN scope = 'global' AND storage_id IS NULL THEN size_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN scope = 'global' AND storage_id IS NULL THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN scope = 'personal' AND storage_id IS NULL THEN size_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN scope = 'personal' AND storage_id IS NULL THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN storage_id IS NOT NULL THEN size_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN storage_id IS NOT NULL THEN 1 ELSE 0 END), 0)
+		FROM tracks`).Scan(
+		&u.GlobalBytes, &u.GlobalTracks,
+		&u.VaultBytes, &u.VaultTracks,
+		&u.BYOBytes, &u.BYOTracks,
+	)
+	if err != nil {
+		return StorageUsage{}, fmt.Errorf("store: hitung pemakaian storage: %w", err)
+	}
+	return u, nil
+}
