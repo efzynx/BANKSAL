@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Batas produk (docs/ARCHITECTURE.md §7.5).
+// Batas produk.
 const (
 	// LoginMaxFails adalah jumlah kegagalan beruntun sebelum jeda.
 	LoginMaxFails = 5

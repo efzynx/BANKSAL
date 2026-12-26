@@ -1,7 +1,7 @@
 // Package auth menyediakan hash kata sandi argon2id. Dipakai untuk Password Key
 // (portal) dan, di fase berikutnya, kata sandi operator.
 //
-// Parameter mengikuti docs/ARCHITECTURE.md §2: argon2id, m=64 MiB, t=3, p=2,
+// Parameter argon2id, m=64 MiB, t=3, p=2,
 // salt 16 byte acak, key 32 byte, disimpan sebagai PHC string dengan base64 raw
 // standard encoding tanpa padding.
 package auth

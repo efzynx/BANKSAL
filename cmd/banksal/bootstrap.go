@@ -10,7 +10,7 @@ import (
 
 // bootstrapOwner menegakkan invarian "selalu ada akun owner" saat boot.
 //
-// Aturannya (docs/ARCHITECTURE.md §6):
+// Aturannya:
 //   - tabel users kosong → buat user `owner` (display "Owner", role owner)
 //     dengan kata sandi dari BANKSAL_ADMIN_PASSWORD. Ini yang membuat instalasi
 //     lama tetap bisa masuk setelah portal publik dimatikan.

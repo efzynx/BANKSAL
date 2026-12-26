@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Event adalah satu baris audit (docs/ARCHITECTURE.md §5). Detail boleh kosong
+// Event adalah satu baris audit. Detail boleh kosong
 // (NULL di DB); KeyID/IPHash NULL bila tidak relevan.
 type Event struct {
 	ID     int64

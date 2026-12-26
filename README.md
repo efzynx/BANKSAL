@@ -46,9 +46,7 @@ OpenSubsonic, backup/restore, upgrade): [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | Berkas | Isi |
 |---|---|
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | deploy & operasi produksi |
-| [`docs/BANKSAL-V2.md`](docs/BANKSAL-V2.md) | blueprint & roadmap v2 |
 | [`docs/openapi.yaml`](docs/openapi.yaml) | kontrak API `/api/v1/*` |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | arsitektur & keputusan desain |
 | [`CHANGELOG.md`](CHANGELOG.md) | riwayat perubahan & panduan upgrade |
 
 ## Pengembangan

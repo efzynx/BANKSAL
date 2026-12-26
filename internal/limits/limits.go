@@ -5,7 +5,7 @@
 // usage_ip tiap 5 detik dan saat Close. DB adalah catatan; memori adalah
 // kebenaran sampai flush berikutnya. Satu-satunya pembacaan DB di luar flusher
 // adalah seed saat state hari pertama kali disentuh — supaya restart tidak
-// memberi kuota baru (docs/ARCHITECTURE.md §7).
+// memberi kuota baru.
 package limits
 
 import (

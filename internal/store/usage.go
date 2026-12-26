@@ -26,8 +26,7 @@ type IPUsage struct {
 }
 
 // checkDay menolak day kosong. Semua hari berasal dari config.WIBDay sehingga
-// tidak pernah ada query yang memakai date('now') SQLite (docs/ARCHITECTURE.md
-// §2, §5).
+// tidak pernah ada query yang memakai date('now') SQLite.
 func checkDay(day string) (string, error) {
 	d := strings.TrimSpace(day)
 	if d == "" {

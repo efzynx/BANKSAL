@@ -4,7 +4,7 @@
   "short_name": "BANKSAL",
   "description": "Cloud & pemutar musik FLAC lossless pribadi dengan katalog Global, Vault Pribadi, dan BYO R2.",
   "start_url": "/app/player",
-  "scope": "/app/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#0c0c0e",

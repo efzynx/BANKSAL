@@ -15,7 +15,7 @@ import (
 	"github.com/efzynx/banksal/internal/config"
 )
 
-// Kunci tabel settings (docs/ARCHITECTURE.md §4 dan §5).
+// Kunci tabel settings.
 const (
 	SettingDurasiMaksimalKey = "durasi_maksimal_key"
 	SettingKuotaPerIP        = "kuota_per_ip"
@@ -325,7 +325,7 @@ var settingSeedFn = map[string]func(*config.Config) int{
 }
 
 // TTL cache settings: perubahan admin berlaku untuk request berikutnya, dengan
-// toleransi satu detik (docs/ARCHITECTURE.md §4).
+// toleransi satu detik.
 const settingsTTL = time.Second
 
 type cachedSettings struct {
@@ -635,7 +635,7 @@ func IPSalt(db *sql.DB) (string, error) {
 }
 
 // HashIP mengembalikan 32 karakter hex pertama dari sha256(salt+"|"+ip).
-// IP mentah tidak pernah disimpan (docs/ARCHITECTURE.md §5).
+// IP mentah tidak pernah disimpan.
 func HashIP(salt, ip string) string {
 	sum := sha256.Sum256([]byte(salt + "|" + ip))
 	return hex.EncodeToString(sum[:])[:32]

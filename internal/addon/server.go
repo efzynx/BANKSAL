@@ -1,6 +1,5 @@
 // Package addon adalah mux listener addon (BANKSAL_ADDON_ADDR): manifest, healthz,
-// proxy pencarian, metadata track + signed URL, dan range proxy media
-// (docs/ARCHITECTURE.md §6.2, §8).
+// proxy pencarian, metadata track + signed URL, dan range proxy media.
 //
 // Semua route berada di bawah prefix /<key>/ dan key diresolusi lewat sha256 ke
 // tabel keys. Key tidak dikenal, dicabut, kedaluwarsa, atau tidak cocok ip_hash
@@ -42,8 +41,7 @@ const (
 	mediaSlotRetryAfter = 5
 	// keyCacheTTL adalah umur maksimum hasil resolusi key di memori. Perubahan
 	// admin sudah terlihat lebih cepat lewat store.KeysVersion(); TTL hanya
-	// jaring pengaman bila ada jalur tulis yang belum menaikkan versi
-	// (docs/AUDIT-REVIEW.md §5.2).
+	// jaring pengaman bila ada jalur tulis yang belum menaikkan versi.
 	keyCacheTTL = 5 * time.Second
 	// keyCacheMax membatasi peta cache sehingga key acak tak dikenal tidak bisa
 	// menumbuhkannya tanpa batas.
@@ -76,8 +74,7 @@ type Server struct {
 	ipSalt string
 	// version dilaporkan manifest.json; default "dev" untuk build lokal.
 	version string
-	// trusted adalah TRUSTED_PROXIES yang sudah diparse (docs/AUDIT-REVIEW.md
-	// §3.3). Kosong = header proxy tidak dipercaya sama sekali.
+	// trusted adalah TRUSTED_PROXIES yang sudah diparse. Kosong = header proxy tidak dipercaya sama sekali.
 	trusted []*net.IPNet
 	now     func() time.Time
 
