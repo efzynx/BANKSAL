@@ -4,6 +4,7 @@
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import ModalDialog from '../components/ModalDialog.svelte';
   import {
     api,
     apiBase,
@@ -33,6 +34,7 @@
     name: string;
     size: number;
     uploaded: number;
+    targetLabel: string;
     status: 'queued' | 'uploading' | 'indexing' | 'ok' | 'failed' | 'canceled';
     error?: string;
   };
@@ -40,7 +42,11 @@
   // Vault state
   let quota = $state<ApiVaultQuota | null>(null);
   let vaultTracks = $state<ApiPlayerTrack[]>([]);
+  let vaultFilter = $state<'all' | 'server' | 'byo'>('all');
+  let uploadTargetId = $state('');
+  let uploadTargetTouched = $state(false);
   let dragOver = $state(false);
+  let byoDragOver = $state(false);
   let uploading = $state(false);
   let uploadItems = $state<VaultUploadItem[]>([]);
   let activeUploadAbort: AbortController | null = null;
@@ -50,7 +56,16 @@
   let bulkVisibility = $state<'private' | 'public_stream' | 'public_download'>('private');
   let visBusy = $state(false);
   let confirmPublicDownload = $state(false);
-  let allSelected = $derived(vaultTracks.length > 0 && selectedIds.length === vaultTracks.length);
+  let serverVaultCount = $derived(vaultTracks.filter((t) => !t.storage_id).length);
+  let byoVaultCount = $derived(vaultTracks.filter((t) => Boolean(t.storage_id)).length);
+  let filteredVaultTracks = $derived.by(() => {
+    if (vaultFilter === 'server') return vaultTracks.filter((t) => !t.storage_id);
+    if (vaultFilter === 'byo') return vaultTracks.filter((t) => Boolean(t.storage_id));
+    return vaultTracks;
+  });
+  let allSelected = $derived(
+    filteredVaultTracks.length > 0 && filteredVaultTracks.every((t) => selectedIds.includes(t.id)),
+  );
   let selectedHasBYO = $derived(
     vaultTracks.some((t) => selectedIds.includes(t.id) && Boolean(t.storage_id)),
   );
@@ -87,7 +102,7 @@
       });
   }
 
-  let vaultFolders = $derived(groupVaultFolders(vaultTracks));
+  let vaultFolders = $derived(groupVaultFolders(filteredVaultTracks));
 
   function albumKey(artist: string, album: string): string {
     return `${artist}|||${album}`;
@@ -127,12 +142,21 @@
   }
 
   function toggleSelectAll() {
-    selectedIds = allSelected ? [] : vaultTracks.map((t) => t.id);
+    const visibleIds = filteredVaultTracks.map((t) => t.id);
+    if (allSelected) {
+      const drop = new Set(visibleIds);
+      selectedIds = selectedIds.filter((id) => !drop.has(id));
+    } else {
+      selectedIds = [...new Set([...selectedIds, ...visibleIds])];
+    }
   }
 
   async function reloadVaultTracksOnly() {
     const tRes = await api.listVaultTracks({ limit: 200 });
     vaultTracks = tRes.tracks ?? [];
+    if (activeByoId) {
+      await loadActiveByoTracks(activeByoId);
+    }
   }
 
   function requestApplyVisibility() {
@@ -168,6 +192,10 @@
   // BYO R2 state
   let byoActive = $state(false);
   let byoStorages = $state<ApiBYOStorage[]>([]);
+  let activeByoId = $state('');
+  let byoBucketTracks = $state<ApiPlayerTrack[]>([]);
+  let byoTracksLoading = $state(false);
+  let showByoGuide = $state(false);
   let byoLabel = $state('');
   let byoEndpoint = $state('');
   let byoBucket = $state('');
@@ -179,6 +207,57 @@
   let byoTestingId = $state('');
   let byoJob = $state<ApiIndexJob | null>(null);
   let byoPollTimer: ReturnType<typeof setInterval> | null = null;
+  let serverQuotaEmpty = $derived(
+    Boolean(quota && !quota.quota_unlimited && quota.quota_bytes <= 0),
+  );
+  let activeByoStorage = $derived(
+    byoStorages.find((s) => s.id === activeByoId) ?? null,
+  );
+  let activeByoTracks = $derived(
+    byoBucketTracks.length > 0 || byoTracksLoading
+      ? byoBucketTracks
+      : vaultTracks.filter((t) => t.storage_id === activeByoId),
+  );
+  let activeByoBytes = $derived(
+    activeByoTracks.reduce((sum, t) => sum + (t.size_bytes || 0), 0),
+  );
+
+  function storageLabelFor(id: string): string {
+    if (!id) return 'Vault Server';
+    const found = byoStorages.find((s) => s.id === id);
+    return found ? `BYO R2 · ${found.label || found.bucket}` : 'BYO R2';
+  }
+
+  function preferredByoId(storages: ApiBYOStorage[]): string {
+    return storages.find((s) => s.status === 'verified')?.id ?? storages[0]?.id ?? '';
+  }
+
+  async function loadActiveByoTracks(id: string) {
+    if (!id) {
+      byoBucketTracks = [];
+      return;
+    }
+    byoTracksLoading = true;
+    try {
+      const res = await api.listVaultTracks({ storage_id: id, limit: 200 });
+      if (activeByoId === id) {
+        byoBucketTracks = res.tracks ?? [];
+      }
+    } catch {
+      if (activeByoId === id) {
+        byoBucketTracks = vaultTracks.filter((t) => t.storage_id === id);
+      }
+    } finally {
+      if (activeByoId === id) {
+        byoTracksLoading = false;
+      }
+    }
+  }
+
+  function selectActiveByo(id: string) {
+    activeByoId = id;
+    void loadActiveByoTracks(id);
+  }
 
   // Clients & Credentials state
   let subsonic = $state<ApiSubsonicTokenStatus | null>(null);
@@ -213,6 +292,30 @@
       byoStorages = bRes.storages ?? [];
       subsonic = sRes;
       apiTokens = tokRes.tokens ?? [];
+
+      const validByoIds = new Set(byoStorages.map((s) => s.id));
+      if (!activeByoId || !validByoIds.has(activeByoId)) {
+        activeByoId = preferredByoId(byoStorages);
+      }
+      if (uploadTargetId && (!byoActive || !validByoIds.has(uploadTargetId))) {
+        uploadTargetId = '';
+        uploadTargetTouched = false;
+      }
+      if (
+        !uploadTargetTouched &&
+        !uploadTargetId &&
+        byoActive &&
+        byoStorages.length > 0 &&
+        !qRes.quota_unlimited &&
+        qRes.quota_bytes <= 0
+      ) {
+        uploadTargetId = preferredByoId(byoStorages);
+      }
+      if (activeByoId) {
+        void loadActiveByoTracks(activeByoId);
+      } else {
+        byoBucketTracks = [];
+      }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
     } finally {
@@ -274,7 +377,7 @@
     }
   }
 
-  async function uploadFiles(files: FileList | File[]) {
+  async function uploadFiles(files: FileList | File[], explicitTargetId?: string) {
     const list = Array.from(files).filter((f) =>
       /\.(flac|m4a|mp4|mp3|ogg|opus|wav)$/i.test(f.name),
     );
@@ -282,6 +385,16 @@
       showToast('Pilih berkas audio yang didukung (FLAC, M4A, MP3, Opus, OGG, WAV).', 'warning');
       return;
     }
+    const targetStorageId = explicitTargetId !== undefined ? explicitTargetId : uploadTargetId;
+    if (targetStorageId && !byoActive) {
+      showToast('Fitur BYO R2 belum aktif pada akun ini.', 'error');
+      return;
+    }
+    if (targetStorageId && !byoStorages.some((s) => s.id === targetStorageId)) {
+      showToast('Bucket BYO R2 tidak ditemukan.', 'error');
+      return;
+    }
+    const targetLabel = storageLabelFor(targetStorageId);
     uploading = true;
     const queueEntries: Array<{ file: File; item: VaultUploadItem }> = list.map((f, idx) => ({
       file: f,
@@ -290,6 +403,7 @@
         name: f.name,
         size: f.size,
         uploaded: 0,
+        targetLabel,
         status: 'queued',
       },
     }));
@@ -312,6 +426,7 @@
           const init = await api.initVaultUpload({
             filename: file.name,
             size_bytes: file.size,
+            storage_id: targetStorageId || undefined,
           });
           activeVaultUploadId = init.upload_id;
           const chunkSize = init.chunk_size || 16 * 1024 * 1024;
@@ -357,11 +472,11 @@
       }
 
       if (okCount > 0) {
-        showToast(`${okCount} berkas berhasil diunggah & diindeks ke Vault Pribadi.`, 'success');
+        showToast(`${okCount} berkas berhasil diunggah & diindeks ke ${targetLabel}.`, 'success');
         await loadAll();
         void loadSession();
       } else if (failCount > 0) {
-        showToast(`${failCount} berkas gagal diunggah ke Vault.`, 'error');
+        showToast(`${failCount} berkas gagal diunggah ke ${targetLabel}.`, 'error');
       }
     } finally {
       uploading = false;
@@ -378,10 +493,26 @@
     }
   }
 
+  function onByoDrop(ev: DragEvent) {
+    ev.preventDefault();
+    byoDragOver = false;
+    if (ev.dataTransfer?.files?.length && activeByoId) {
+      void uploadFiles(ev.dataTransfer.files, activeByoId);
+    }
+  }
+
   function onFilePick(ev: Event) {
     const inp = ev.currentTarget as HTMLInputElement;
     if (inp.files?.length) {
       void uploadFiles(inp.files);
+      inp.value = '';
+    }
+  }
+
+  function onByoFilePick(ev: Event) {
+    const inp = ev.currentTarget as HTMLInputElement;
+    if (inp.files?.length && activeByoId) {
+      void uploadFiles(inp.files, activeByoId);
       inp.value = '';
     }
   }
@@ -607,6 +738,11 @@
   {#if loading}
     <div class="loading-shell">Memuat informasi Vault...</div>
   {:else if tab === 'vault'}
+    <div class="vault-mode-hint">
+      <span><strong>Vault Pribadi (Server)</strong>: memakai kuota tier di R2 server, mendukung Private, Stream-only, dan Public download.</span>
+      <span><strong>BYO R2</strong>: memakai bucket Cloudflare R2 milikmu sendiri tanpa memakan kuota server (Private atau Public download).</span>
+    </div>
+
     <section class="card stack gap-16">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <h2 class="t-title-md">
@@ -619,7 +755,7 @@
 
       <div class="stack gap-6">
         <div style="display:flex;justify-content:space-between;gap:8px;">
-          <span class="t-label-sm muted">{vaultTracks.length} file tersimpan</span>
+          <span class="t-label-sm muted">{serverVaultCount} file Vault server · {byoVaultCount} file BYO R2</span>
           <span class="t-label-sm muted" style="font-family:var(--font-mono);">{usedPct}%</span>
         </div>
         <progress
@@ -629,6 +765,54 @@
           aria-label={`Pemakaian kuota ${usedPct}%`}
         ></progress>
       </div>
+
+      {#if byoActive && byoStorages.length > 0}
+        <div class="vault-target-row">
+          <label class="t-label-sm muted" for="vault-upload-target">Tujuan unggah</label>
+          <select
+            id="vault-upload-target"
+            class="input vault-target-select"
+            value={uploadTargetId}
+            disabled={uploading}
+            onchange={(e) => {
+              uploadTargetId = (e.currentTarget as HTMLSelectElement).value;
+              uploadTargetTouched = true;
+            }}
+          >
+            <option value="">
+              Vault Server ({quota?.quota_unlimited ? 'Tanpa batas' : `sisa ${formatBytes(quota?.remaining_bytes ?? 0)}`})
+            </option>
+            {#each byoStorages as st (st.id)}
+              <option value={st.id}>BYO R2 · {st.label || st.bucket} ({st.bucket})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+
+      {#if serverQuotaEmpty && !uploadTargetId}
+        <div class="vault-quota-warning">
+          <p class="t-body-md">
+            Kuota Vault server pada paket ini adalah <strong>0 B</strong>.
+            {#if byoActive && byoStorages.length > 0}
+              Pilih tujuan unggah <strong>BYO R2</strong> di atas atau buka tab BYO R2.
+            {:else if byoActive}
+              Hubungkan bucket Cloudflare R2 milikmu di tab <strong>BYO R2</strong> untuk mulai mengunggah.
+            {:else}
+              Upgrade paket untuk menambah kuota Vault server atau mengaktifkan BYO R2.
+            {/if}
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            {#if byoActive}
+              <button type="button" class="btn btn--secondary btn--sm" onclick={() => (tab = 'byo')}>
+                Buka tab BYO R2
+              </button>
+            {/if}
+            <button type="button" class="btn btn--ghost btn--sm" onclick={() => navigate('/app/paket')}>
+              Lihat Paket
+            </button>
+          </div>
+        </div>
+      {/if}
 
       <label
         class="vault-dropzone"
@@ -650,11 +834,11 @@
         </span>
         <strong class="t-title-md">
           {uploading
-            ? 'Sedang mengunggah ke Vault Pribadi...'
-            : 'Tarik file FLAC, ALAC, MP3, atau WAV ke sini'}
+            ? `Sedang mengunggah ke ${storageLabelFor(uploadTargetId)}...`
+            : `Tarik file FLAC, ALAC, MP3, atau WAV ke ${storageLabelFor(uploadTargetId)}`}
         </strong>
         <p class="t-label-sm muted">
-          Upload 16 MiB chunk · progres realtime per berkas · privat per akun
+          Upload 16 MiB chunk · progres realtime per berkas · {uploadTargetId ? 'tanpa memakan kuota server' : 'privat per akun'}
         </p>
       </label>
 
@@ -679,9 +863,9 @@
           {#each uploadItems as item (item.id)}
             {@const pctVal = uploadItemPercent(item)}
             <div class="stack gap-6" style="padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                 <span class="t-label-md" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                  {item.name}
+                  {item.name} · <span class="muted">{item.targetLabel}</span>
                 </span>
                 <span
                   class="t-label-sm"
@@ -705,15 +889,43 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Kelola Vault ({vaultTracks.length})</h2>
+          <h2 class="t-title-lg">Kelola Vault ({filteredVaultTracks.length})</h2>
           <p class="t-body-md muted">Pilih track (atau semua), lalu tentukan privat, stream-only, atau boleh diunduh.</p>
         </div>
-        {#if vaultTracks.length > 0}
-          <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-            <input type="checkbox" checked={allSelected} onchange={toggleSelectAll} />
-            <span>Pilih semua</span>
-          </label>
-        {/if}
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div class="tactile-segment" role="group" aria-label="Filter sumber Vault">
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={vaultFilter === 'all'}
+              onclick={() => (vaultFilter = 'all')}
+            >
+              <span>Semua ({vaultTracks.length})</span>
+            </button>
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={vaultFilter === 'server'}
+              onclick={() => (vaultFilter = 'server')}
+            >
+              <span>Vault Server ({serverVaultCount})</span>
+            </button>
+            <button
+              type="button"
+              class="tactile-segment__btn"
+              aria-pressed={vaultFilter === 'byo'}
+              onclick={() => (vaultFilter = 'byo')}
+            >
+              <span>BYO R2 ({byoVaultCount})</span>
+            </button>
+          </div>
+          {#if filteredVaultTracks.length > 0}
+            <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" checked={allSelected} onchange={toggleSelectAll} />
+              <span>Pilih semua</span>
+            </label>
+          {/if}
+        </div>
       </div>
       {#if selectedIds.length > 0}
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
@@ -739,8 +951,16 @@
           {/if}
         </div>
       {/if}
-      {#if vaultTracks.length === 0}
-        <p class="muted">Belum ada file pribadi.</p>
+      {#if filteredVaultTracks.length === 0}
+        <p class="muted">
+          {#if vaultFilter === 'byo'}
+            Belum ada file di BYO R2. Unggah atau indeks bucket dari tab BYO R2.
+          {:else if vaultFilter === 'server'}
+            Belum ada file di Vault server.
+          {:else}
+            Belum ada file pribadi.
+          {/if}
+        </p>
       {:else}
         <div class="vault-tree">
           {#each vaultFolders as ag (ag.artist)}
@@ -838,6 +1058,11 @@
       {/if}
     </section>
   {:else if tab === 'byo'}
+    <div class="vault-mode-hint">
+      <span><strong>BYO R2</strong> menyimpan audio di bucket Cloudflare R2 milikmu sendiri — tidak mengurangi kuota server.</span>
+      <span>Audio di-stream langsung lewat URL bertanda tangan dari bucketmu. Visibilitas hanya <strong>Private</strong> atau <strong>Public download</strong>.</span>
+    </div>
+
     {#if !byoActive}
       <Alert
         kind="warning"
@@ -879,7 +1104,10 @@
         {:else}
           <div class="track-list">
             {#each byoStorages as st (st.id)}
-              <div class="card" style="padding:14px;background:var(--lowest);">
+              <div
+                class="card"
+                style="padding:14px;background:var(--lowest);border-color:{activeByoId === st.id ? 'var(--vault)' : 'var(--border)'};"
+              >
                 <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
                   <div>
                     <strong class="t-title-md">{st.label}</strong>
@@ -889,6 +1117,15 @@
                   <Badge label={st.status} tone={st.status === 'verified' ? 'success' : 'neutral'} />
                 </div>
                 <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                  <button
+                    type="button"
+                    class="btn btn--secondary"
+                    style="padding:7px 12px;font-size:12.5px;"
+                    onclick={() => selectActiveByo(st.id)}
+                  >
+                    <Icon name="upload" size={14} />
+                    <span>{activeByoId === st.id ? 'Terpilih' : 'Upload & Kelola'}</span>
+                  </button>
                   <button
                     type="button"
                     class="btn btn--secondary"
@@ -924,11 +1161,19 @@
       </section>
 
       <section class="card">
-        <div class="card__head">
+        <div class="card__head" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div class="card__text">
             <h2 class="t-title-lg">Hubungkan Bucket R2 Baru</h2>
             <p class="t-body-md muted">Gunakan token R2 dengan hak baca/tulis pada satu bucket khusus.</p>
           </div>
+          <button
+            type="button"
+            class="btn btn--secondary btn--sm"
+            onclick={() => (showByoGuide = true)}
+          >
+            <Icon name="key" size={14} />
+            <span>Cara dapat kredensial R2</span>
+          </button>
         </div>
         <form onsubmit={handleSaveBYO} class="stack gap-16">
           <label class="field">
@@ -938,6 +1183,7 @@
           <label class="field">
             <span class="field__label">Endpoint S3 R2 (HTTPS)</span>
             <input type="url" class="input" placeholder="https://<account_id>.r2.cloudflarestorage.com" bind:value={byoEndpoint} required disabled={!byoActive} />
+            <span class="field__hint">Dari Cloudflare → R2 → Settings bucket (atau Account Details), tanpa nama bucket di belakang.</span>
           </label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <label class="field">
@@ -952,10 +1198,12 @@
           <label class="field">
             <span class="field__label">Access Key ID</span>
             <input type="text" class="input" bind:value={byoAccessKey} required disabled={!byoActive} />
+            <span class="field__hint">Dari R2 → Manage R2 API Tokens → Create API Token (Object Read &amp; Write).</span>
           </label>
           <label class="field">
             <span class="field__label">Secret Access Key</span>
             <input type="password" class="input" bind:value={byoSecretKey} required disabled={!byoActive} />
+            <span class="field__hint">Muncul satu kali setelah token dibuat; jangan isi nilai REST API Token biasa.</span>
           </label>
           <div class="form-actions">
             <button type="submit" class="btn btn--primary" disabled={!byoActive || byoSaving}>
@@ -965,6 +1213,145 @@
         </form>
       </section>
     </div>
+
+    {#if byoStorages.length > 0}
+      <section class="card stack gap-16">
+        <div class="card__head" style="align-items:center;gap:12px;flex-wrap:wrap;">
+          <div class="card__text">
+            <h2 class="t-title-lg">
+              Upload &amp; File di BYO R2{activeByoStorage ? ` · ${activeByoStorage.label}` : ''}
+            </h2>
+            <p class="t-body-md muted">
+              {activeByoTracks.length} track terindeks · {formatBytes(activeByoBytes)} · tidak memakan kuota server
+            </p>
+          </div>
+          {#if byoStorages.length > 1}
+            <select
+              class="input vault-target-select"
+              aria-label="Pilih bucket BYO R2"
+              value={activeByoId}
+              onchange={(e) => selectActiveByo((e.currentTarget as HTMLSelectElement).value)}
+            >
+              {#each byoStorages as st (st.id)}
+                <option value={st.id}>{st.label} ({st.bucket})</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+
+        <label
+          class="vault-dropzone"
+          class:vault-dropzone--drag={byoDragOver}
+          ondragover={(e) => { e.preventDefault(); byoDragOver = true; }}
+          ondragleave={() => (byoDragOver = false)}
+          ondrop={onByoDrop}
+        >
+          <input
+            type="file"
+            multiple
+            accept=".flac,.m4a,.mp4,.mp3,.ogg,.opus,.wav,audio/*"
+            style="display:none;"
+            disabled={uploading || !byoActive || !activeByoId}
+            onchange={onByoFilePick}
+          />
+          <span style="color:var(--vault);">
+            <Icon name="upload" size={22} />
+          </span>
+          <strong class="t-title-md">
+            {uploading
+              ? `Sedang mengunggah ke ${storageLabelFor(activeByoId)}...`
+              : `Unggah langsung ke bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`}
+          </strong>
+          <p class="t-label-sm muted">
+            Upload 16 MiB chunk langsung disimpan ke R2 milikmu · atau klik <strong>Indeks Bucket</strong> di atas untuk file yang sudah ada
+          </p>
+        </label>
+
+        {#if uploadItems.length > 0}
+          <div class="stack gap-8">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span class="t-label-sm muted">
+                Antrean unggahan ({uploadItems.filter((it) => it.status === 'ok').length}/{uploadItems.length} selesai)
+              </span>
+              <div style="display:flex;gap:8px;">
+                {#if uploading}
+                  <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
+                    Batalkan
+                  </button>
+                {:else}
+                  <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
+                    Bersihkan daftar
+                  </button>
+                {/if}
+              </div>
+            </div>
+            {#each uploadItems as item (item.id)}
+              {@const pctVal = uploadItemPercent(item)}
+              <div class="stack gap-6" style="padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <span class="t-label-md" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                    {item.name} · <span class="muted">{item.targetLabel}</span>
+                  </span>
+                  <span
+                    class="t-label-sm"
+                    style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
+                  >
+                    {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
+                  </span>
+                </div>
+                <progress
+                  class="quota-progress"
+                  value={pctVal}
+                  max={100}
+                  aria-label={`${item.name} ${pctVal}%`}
+                ></progress>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        {#if byoTracksLoading}
+          <p class="muted">Memuat daftar file bucket...</p>
+        {:else if activeByoTracks.length === 0}
+          <p class="muted">Belum ada file terindeks di bucket ini. Unggah audio di atas atau klik <strong>Indeks Bucket</strong>.</p>
+        {:else}
+          <div class="vault-folder__tracks" style="padding-left:0;border-top:0;">
+            {#each activeByoTracks as t (t.id)}
+              <div class="vault-track" style="grid-template-columns:minmax(0,1fr) auto auto auto;">
+                <button type="button" class="track-row__meta" onclick={() => void playTrack(t, activeByoTracks)}>
+                  <div class="track-row__title">{t.title}</div>
+                  <div class="track-row__sub">
+                    {t.artist} · {formatBytes(t.size_bytes)} · {visLabel(t.visibility)}
+                  </div>
+                </button>
+                <span class="track-spec-text track-spec-text--vault track-row__spec-col">
+                  {formatAudioBadge(t)}
+                </span>
+                <span class="track-row__dur">{formatDuration(t.duration)}</span>
+                <div class="track-row__actions">
+                  <button
+                    type="button"
+                    class="tactile-icon-btn"
+                    aria-label={`Putar ${t.title}`}
+                    onclick={() => void playTrack(t, activeByoTracks)}
+                  >
+                    <Icon name="play" size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    class="tactile-icon-btn"
+                    aria-label={`Hapus ${t.title}`}
+                    onclick={() => (deleteTrackTarget = t)}
+                  >
+                    <Icon name="delete" size={16} />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
   {:else}
     <!-- Tab OpenSubsonic, Native API Tokens & Pengaturan Tema 3-status -->
     <div class="portal-split">
@@ -1138,6 +1525,55 @@
     </div>
   {/if}
 
+  <ModalDialog
+    open={showByoGuide}
+    title="Cara Mendapatkan Kredensial Cloudflare R2"
+    subtitle="Ikuti 4 langkah ini untuk mengisi Endpoint, Access Key ID, dan Secret Access Key."
+    icon="key"
+    onClose={() => (showByoGuide = false)}
+  >
+    <div class="r2-guide">
+      <ol class="r2-guide__steps">
+        <li>
+          <strong>Buat bucket R2</strong>
+          <p>Buka Cloudflare Dashboard → <strong>R2 Object Storage</strong> → <strong>Create bucket</strong>. Salin nama bucket (mis. <code>music-flac</code>) ke kolom <strong>Nama Bucket</strong>.</p>
+        </li>
+        <li>
+          <strong>Ambil API Endpoint S3 R2</strong>
+          <p>Buka <strong>R2 Object Storage</strong> → <strong>Settings</strong> bucket (atau panel kanan <em>Account Details</em>). Salin <strong>Account ID</strong> atau bagian domain dari <strong>S3 API</strong> dengan format:</p>
+          <code class="r2-guide__code">https://&lt;account_id&gt;.r2.cloudflarestorage.com</code>
+          <p class="muted">Jangan sertakan nama bucket atau garis miring tambahan di belakangnya.</p>
+        </li>
+        <li>
+          <strong>Buat R2 API Token (Access Key ID &amp; Secret Access Key)</strong>
+          <p>Buka <strong>R2 Object Storage</strong> → klik <strong>Manage R2 API Tokens</strong> → <strong>Create API Token</strong>:</p>
+          <ul>
+            <li>Permissions: <strong>Object Read &amp; Write</strong></li>
+            <li>Specify bucket(s): pilih <strong>Apply to specific buckets only</strong> → pilih bucket musikmu</li>
+            <li>Setelah dibuat, Cloudflare menampilkan <strong>Access Key ID</strong> dan <strong>Secret Access Key</strong> hanya satu kali. Salin keduanya (jangan gunakan kolom <em>Token value</em>).</li>
+          </ul>
+        </li>
+        <li>
+          <strong>Simpan &amp; verifikasi</strong>
+          <p>Klik <strong>Simpan Koneksi BYO R2</strong>, lalu klik <strong>Uji Koneksi</strong>. Setelah status berubah menjadi <code>verified</code>, kamu bisa langsung mengunggah dari bagian <strong>Upload &amp; File di BYO R2</strong> atau klik <strong>Indeks Bucket</strong> untuk file yang sudah ada.</p>
+        </li>
+      </ol>
+      <div class="r2-guide__actions">
+        <a
+          class="btn btn--primary btn--sm"
+          href="https://dash.cloudflare.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Buka Cloudflare Dashboard
+        </a>
+        <button type="button" class="btn btn--secondary btn--sm" onclick={() => (showByoGuide = false)}>
+          Mengerti
+        </button>
+      </div>
+    </div>
+  </ModalDialog>
+
   <ConfirmDialog
     open={confirmPublicDownload}
     title="Ubah ke Publik (boleh download)?"
@@ -1161,6 +1597,93 @@
 </AppShell>
 
 <style>
+  .vault-mode-hint {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface-low, rgba(255, 255, 255, 0.03));
+    color: var(--soft);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .vault-mode-hint strong {
+    color: var(--ink);
+  }
+  .vault-target-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .vault-target-select {
+    max-width: 340px;
+    min-width: 220px;
+  }
+  .vault-quota-warning {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--warning-40, rgba(245, 185, 66, 0.4));
+    background: var(--warning-c, rgba(245, 185, 66, 0.12));
+    color: var(--on-warning, var(--ink));
+  }
+  .field__hint {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--soft);
+  }
+  .r2-guide {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .r2-guide__steps {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-left: 18px;
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink);
+  }
+  .r2-guide__steps li p {
+    margin: 4px 0 0;
+    color: var(--soft);
+  }
+  .r2-guide__steps li ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    color: var(--soft);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .r2-guide__code {
+    display: block;
+    margin-top: 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--lowest);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+    word-break: break-all;
+  }
+  .r2-guide__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .vault-tree {
     display: flex;
     flex-direction: column;

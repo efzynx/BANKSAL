@@ -461,6 +461,13 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 		}
 		targetStore = s.blob
 	} else {
+		if curUser, uerr := store.UserByID(s.db, u.ID); uerr != nil || !curUser.BYOActive(s.now().Unix()) {
+			writeJSON(w, http.StatusForbidden, apiError{
+				Error:  "byo not enabled",
+				Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+			})
+			return
+		}
 		encKey, err := s.encryptionKey()
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "encryption unavailable"})
