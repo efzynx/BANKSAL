@@ -186,7 +186,7 @@ export function isOwner(): boolean {
 }
 
 export function dashboardPath(): string {
-  return '/player';
+  return '/app/player';
 }
 
 export function initSessionApi(onExpired: () => void) {

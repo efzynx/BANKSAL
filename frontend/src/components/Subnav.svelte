@@ -10,16 +10,16 @@
   let { kind, active }: Props = $props();
 
   const memberLinks = [
-    { key: 'saya', href: '/saya', label: 'Ringkasan', icon: 'monitoring' },
-    { key: 'saya_key', href: '/saya/key', label: 'API Key', icon: 'vpn_key' },
+    { key: 'saya', href: '/app/saya', label: 'Ringkasan', icon: 'monitoring' },
+    { key: 'saya_key', href: '/app/saya/key', label: 'API Key', icon: 'vpn_key' },
   ] as const;
 
   const adminLinks = [
-    { key: 'ringkasan', href: '/admin', label: 'Ringkasan', icon: 'monitoring' },
-    { key: 'keys', href: '/admin/key', label: 'API Key', icon: 'vpn_key' },
-    { key: 'pengguna', href: '/admin/pengguna', label: 'Pengguna', icon: 'verified_user' },
-    { key: 'storage', href: '/admin/storage', label: 'Penyimpanan', icon: 'cloud' },
-    { key: 'pengaturan', href: '/admin/pengaturan', label: 'Pengaturan', icon: 'shield_lock' },
+    { key: 'ringkasan', href: '/app/admin', label: 'Ringkasan', icon: 'monitoring' },
+    { key: 'keys', href: '/app/admin/key', label: 'API Key', icon: 'vpn_key' },
+    { key: 'pengguna', href: '/app/admin/pengguna', label: 'Pengguna', icon: 'verified_user' },
+    { key: 'storage', href: '/app/admin/storage', label: 'Penyimpanan', icon: 'cloud' },
+    { key: 'pengaturan', href: '/app/admin/pengaturan', label: 'Pengaturan', icon: 'shield_lock' },
   ] as const;
 
   let items = $derived(kind === 'admin' ? adminLinks : memberLinks);

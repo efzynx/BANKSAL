@@ -7,7 +7,7 @@
   import { resetStorageJobStore, resumeStorageJob } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
   import { resetPlayer } from '../lib/player.svelte';
-  import { navigate, linkClick } from '../lib/router.svelte';
+  import { navigate, linkClick, isSafeNext } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
   let {
@@ -18,9 +18,7 @@
   let backUrl = $derived.by(() => {
     const sp = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
     const next = sp.get('next') ?? '';
-    return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/masuk')
-      ? next
-      : dashboardPath();
+    return isSafeNext(next, '/masuk') ? next : dashboardPath();
   });
 
   let registerHref = $derived(
@@ -165,7 +163,11 @@
           void resumeStorageJob();
         }
         showToast(`Akun @${res.user?.username || u} ditambahkan.`, 'success');
-        const target = res.user?.role !== 'owner' && safeNext.startsWith('/admin') ? dashboardPath() : safeNext;
+        const target =
+          res.user?.role !== 'owner' &&
+          (safeNext === '/app/admin' || safeNext.startsWith('/app/admin/'))
+            ? dashboardPath()
+            : safeNext;
         navigate(target, { replace: true });
       } else {
         await signIn(u, password);

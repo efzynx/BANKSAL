@@ -562,7 +562,7 @@
     <div class="page-head__text">
       <h1 class="t-display-md">Vault</h1>
     </div>
-    <button type="button" class="btn btn--secondary" onclick={() => navigate('/saya/key')}>
+    <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/saya/key')}>
       <Icon name="vpn_key" size={15} />
       <span>Addon Key</span>
     </button>

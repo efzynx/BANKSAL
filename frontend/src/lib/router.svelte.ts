@@ -41,6 +41,17 @@ export function navigate(to: string, opts?: { replace?: boolean }) {
   }
 }
 
+export function isSafeNext(next: string, disallowPrefix?: string): boolean {
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {
+    return false;
+  }
+  if (next.includes('\n') || next.includes('\r')) return false;
+  if (disallowPrefix && (next === disallowPrefix || next.startsWith(`${disallowPrefix}/`) || next.startsWith(`${disallowPrefix}?`))) {
+    return false;
+  }
+  return true;
+}
+
 export function linkClick(event: MouseEvent, to: string) {
   if (
     event.defaultPrevented ||

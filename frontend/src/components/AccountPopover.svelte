@@ -50,7 +50,7 @@
 
   function goProfile() {
     onClose();
-    navigate('/saya');
+    navigate('/app/saya');
   }
 
   function goAddAccount() {
@@ -71,8 +71,8 @@
         void resumeStorageJob();
       }
       const curPath = window.location.pathname;
-      if ((res.user?.role !== 'owner' && curPath.startsWith('/admin')) || curPath === '/now') {
-        navigate('/player', { replace: true });
+      if ((res.user?.role !== 'owner' && curPath.startsWith('/app/admin')) || curPath === '/app/now') {
+        navigate('/app/player', { replace: true });
       }
     } catch (err) {
       if (err instanceof ApiError && err.session) {
@@ -109,8 +109,8 @@
           void resumeStorageJob();
         }
         const curPath = window.location.pathname;
-        if ((res.user?.role !== 'owner' && curPath.startsWith('/admin')) || curPath === '/now') {
-          navigate('/player', { replace: true });
+        if ((res.user?.role !== 'owner' && curPath.startsWith('/app/admin')) || curPath === '/app/now') {
+          navigate('/app/player', { replace: true });
         }
       } else {
         showToast(`@${acct.username} dikeluarkan dari sesi.`, 'info');

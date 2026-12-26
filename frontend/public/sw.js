@@ -1,13 +1,21 @@
-// BANKSAL v2 Service Worker — App Shell & Offline Lossless Audio Cache
-const SHELL_CACHE = 'banksal-shell-v2';
+// BANKSAL Service Worker — App Shell (/app, auth) & Offline Lossless Audio Cache
+const SHELL_CACHE = 'banksal-shell-v3';
 const AUDIO_CACHE_PREFIX = 'banksal-offline-audio-';
 
 const SHELL_ASSETS = [
-  '/',
-  '/index.html',
+  '/app.html',
   '/favicon.svg',
   '/manifest.webmanifest',
 ];
+
+function isAppNavPath(pathname) {
+  return (
+    pathname === '/app' ||
+    pathname.startsWith('/app/') ||
+    pathname === '/masuk' ||
+    pathname === '/daftar'
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -35,29 +43,31 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Jangan cegat mutasi atau API backend dinamis; serahkan ke jaringan.
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/rest/')) {
     return;
   }
 
-  // Navigasi SPA: network-first, fallback ke index.html cache saat offline.
+  // Only intercept app and auth navigations; public pages must never receive the app shell.
   if (req.mode === 'navigate') {
+    if (!isAppNavPath(url.pathname)) {
+      return;
+    }
     event.respondWith(
       fetch(req)
         .then((resp) => {
           if (resp.ok) {
             const copy = resp.clone();
-            void caches.open(SHELL_CACHE).then((c) => c.put('/index.html', copy));
+            void caches.open(SHELL_CACHE).then((c) => c.put('/app.html', copy));
           }
           return resp;
         })
-        .catch(async () => (await caches.match('/index.html')) || Response.error()),
+        .catch(async () => (await caches.match('/app.html')) || Response.error()),
     );
     return;
   }
 
-  // Aset statis same-origin (JS/CSS/Font/SVG): stale-while-revalidate.
-  if (url.origin === self.location.origin) {
+  // Cache same-origin static assets (JS/CSS/Font/SVG) excluding HTML documents.
+  if (url.origin === self.location.origin && !url.pathname.endsWith('.html')) {
     event.respondWith(
       caches.match(req).then((cached) => {
         const netFetch = fetch(req)

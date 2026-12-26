@@ -163,7 +163,7 @@
     }
     fallbackMenuOpen = false;
     onClose();
-    navigate('/player');
+    navigate('/app/player');
   }
 
   let popoverTriggerAttrs = $derived<Record<string, unknown>>(

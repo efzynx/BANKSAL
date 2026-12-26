@@ -1,9 +1,28 @@
 {
+  "redirects": [
+    { "source": "/app", "destination": "/app/player", "permanent": true },
+    { "source": "/player", "destination": "/app/player", "permanent": true },
+    { "source": "/now", "destination": "/app/now", "permanent": true },
+    { "source": "/koleksi", "destination": "/app/koleksi", "permanent": true },
+    { "source": "/vault", "destination": "/app/vault", "permanent": true },
+    { "source": "/offline", "destination": "/app/offline", "permanent": true },
+    { "source": "/paket", "destination": "/app/paket", "permanent": true },
+    { "source": "/saya", "destination": "/app/saya", "permanent": true },
+    { "source": "/saya/key", "destination": "/app/saya/key", "permanent": true },
+    { "source": "/admin", "destination": "/app/admin", "permanent": true },
+    { "source": "/admin/key", "destination": "/app/admin/key", "permanent": true },
+    { "source": "/admin/pengguna", "destination": "/app/admin/pengguna", "permanent": true },
+    { "source": "/admin/pengaturan", "destination": "/app/admin/pengaturan", "permanent": true },
+    { "source": "/admin/storage", "destination": "/app/admin/storage", "permanent": true }
+  ],
   "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/index.html"
-    }
+    { "source": "/pricing", "destination": "/pricing.html" },
+    { "source": "/terms", "destination": "/terms.html" },
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/refund", "destination": "/refund.html" },
+    { "source": "/masuk", "destination": "/app.html" },
+    { "source": "/daftar", "destination": "/app.html" },
+    { "source": "/app/:path*", "destination": "/app.html" }
   ],
   "headers": [
     {
@@ -25,6 +44,30 @@
           "key": "Content-Security-Policy",
           "value": "frame-ancestors 'none'"
         }
+      ]
+    },
+    {
+      "source": "/app",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/app/:path*",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/masuk",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/daftar",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]
     }
   ]

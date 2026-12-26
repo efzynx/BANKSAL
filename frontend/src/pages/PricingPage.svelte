@@ -126,7 +126,7 @@
 
   function startPlanCheckout(plan: ApiBillingPlan) {
     if (!session.authenticated) {
-      navigate(`/masuk?next=${encodeURIComponent('/paket')}`);
+      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
       return;
     }
     if (planRelation(plan) === 'blocked_downgrade') {
@@ -152,7 +152,7 @@
 
   function startDonationCheckout() {
     if (!session.authenticated) {
-      navigate(`/masuk?next=${encodeURIComponent('/paket')}`);
+      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
       return;
     }
     if (activeOrder) {
@@ -210,7 +210,7 @@
       <p class="t-body-lg muted">Pilih langganan berperiode untuk kuota Vault &amp; BYO R2, atau dukung lewat donasi sukarela.</p>
     </div>
     {#if !session.authenticated}
-      <button type="button" class="btn btn--primary" onclick={() => navigate('/masuk?next=%2Fpaket')}>
+      <button type="button" class="btn btn--primary" onclick={() => navigate('/masuk?next=%2Fapp%2Fpaket')}>
         Masuk untuk Membeli
       </button>
     {/if}

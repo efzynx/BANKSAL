@@ -75,10 +75,10 @@
   <aside class="spatial-rail" aria-label="Navigasi utama">
     <a
       class="rail-brand"
-      href="/player"
+      href="/app/player"
       title="BANKSAL · Private Music Library"
       aria-label="BANKSAL, ke beranda pemutar"
-      onclick={(e) => linkClick(e, '/player')}
+      onclick={(e) => linkClick(e, '/app/player')}
     >
       <BrandLogo size={42} />
     </a>
@@ -86,11 +86,11 @@
     <nav class="rail-nav" aria-label="Menu utama">
       <a
         class="rail-btn"
-        href="/player"
+        href="/app/player"
         title="Jelajah Pustaka"
         aria-label="Jelajah Pustaka"
         aria-current={active === 'player' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/player')}
+        onclick={(e) => linkClick(e, '/app/player')}
       >
         <span class="rail-btn__icon">
           <Icon name="library_music" size={20} />
@@ -99,11 +99,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/koleksi"
+        href="/app/koleksi"
         title="Playlist, Favorit & Riwayat"
         aria-label="Playlist, Favorit & Riwayat"
         aria-current={active === 'koleksi' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/koleksi')}
+        onclick={(e) => linkClick(e, '/app/koleksi')}
       >
         <span class="rail-btn__icon">
           <Icon name="queue_music" size={20} />
@@ -112,11 +112,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/vault"
+        href="/app/vault"
         title="Vault Pribadi, BYO R2 & OpenSubsonic"
         aria-label="Vault Pribadi & BYO R2"
         aria-current={active === 'vault' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/vault')}
+        onclick={(e) => linkClick(e, '/app/vault')}
       >
         <span class="rail-btn__icon">
           <Icon name="cloud" size={20} />
@@ -125,11 +125,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/offline"
+        href="/app/offline"
         title="Pustaka Offline PWA"
         aria-label="Pustaka Offline PWA"
         aria-current={active === 'offline' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/offline')}
+        onclick={(e) => linkClick(e, '/app/offline')}
       >
         <span class="rail-btn__icon">
           <Icon name="offline_pin" size={20} />
@@ -141,11 +141,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/paket"
+        href="/app/paket"
         title="Paket & Donasi"
         aria-label="Paket & Donasi"
         aria-current={active === 'paket' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/paket')}
+        onclick={(e) => linkClick(e, '/app/paket')}
       >
         <span class="rail-btn__icon">
           <Icon name="verified_user" size={20} />
@@ -157,11 +157,11 @@
         <span class="rail-sep" aria-hidden="true"></span>
         <a
           class="rail-btn"
-          href="/admin"
+          href="/app/admin"
           title="Panel Admin"
           aria-label="Panel Admin"
           aria-current={nav === 'admin' ? 'page' : undefined}
-          onclick={(e) => linkClick(e, '/admin')}
+          onclick={(e) => linkClick(e, '/app/admin')}
         >
           <span class="rail-btn__icon">
             <Icon name="admin_panel_settings" filled={nav === 'admin'} size={20} />
@@ -173,11 +173,11 @@
 
     <div class="rail-foot">
       <a
-        href="/vault"
+        href="/app/vault"
         class="quota-ring"
         title={`Kuota Vault terpakai ${quotaPct}%`}
         aria-label={`Kuota Vault terpakai ${quotaPct}%`}
-        onclick={(e) => linkClick(e, '/vault')}
+        onclick={(e) => linkClick(e, '/app/vault')}
       >
         <svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true">
           <circle class="quota-ring__track" cx="21" cy="21" r="18" />
@@ -231,9 +231,9 @@
     <header class="spatial-topbar">
       <a
         class="spatial-topbar__brand"
-        href="/player"
+        href="/app/player"
         aria-label="BANKSAL, ke pemutar"
-        onclick={(e) => linkClick(e, '/player')}
+        onclick={(e) => linkClick(e, '/app/player')}
       >
         <span class="brand__mark"><BrandLogo size={28} /></span>
         <span>BANKSAL</span>
@@ -243,8 +243,8 @@
         {#if owner && uploadProg && active !== 'storage'}
           <a
             class="pill pill--job"
-            href="/admin/storage"
-            onclick={(e) => linkClick(e, '/admin/storage')}
+            href="/app/admin/storage"
+            onclick={(e) => linkClick(e, '/app/admin/storage')}
           >
             <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
           </a>
@@ -252,8 +252,8 @@
         {#if owner && runningJob && active !== 'storage'}
           <a
             class="pill pill--job"
-            href="/admin/storage"
-            onclick={(e) => linkClick(e, '/admin/storage')}
+            href="/app/admin/storage"
+            onclick={(e) => linkClick(e, '/app/admin/storage')}
           >
             <span>
               {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
@@ -311,36 +311,36 @@
 <nav class="keycap-dock" aria-label="Navigasi bawah">
   <a
     class="keycap-btn"
-    href="/player"
+    href="/app/player"
     aria-current={active === 'player' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/player')}
+    onclick={(e) => linkClick(e, '/app/player')}
   >
     <Icon name="library_music" size={18} />
     <span>Jelajah</span>
   </a>
   <a
     class="keycap-btn"
-    href="/koleksi"
+    href="/app/koleksi"
     aria-current={active === 'koleksi' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/koleksi')}
+    onclick={(e) => linkClick(e, '/app/koleksi')}
   >
     <Icon name="queue_music" size={18} />
     <span>Koleksi</span>
   </a>
   <a
     class="keycap-btn"
-    href="/vault"
+    href="/app/vault"
     aria-current={active === 'vault' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/vault')}
+    onclick={(e) => linkClick(e, '/app/vault')}
   >
     <Icon name="cloud" size={18} />
     <span>Vault</span>
   </a>
   <a
     class="keycap-btn"
-    href="/offline"
+    href="/app/offline"
     aria-current={active === 'offline' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/offline')}
+    onclick={(e) => linkClick(e, '/app/offline')}
   >
     <Icon name="offline_pin" size={18} />
     <span>Offline</span>
@@ -348,9 +348,9 @@
   {#if owner}
     <a
       class="keycap-btn"
-      href="/admin"
+      href="/app/admin"
       aria-current={nav === 'admin' ? 'page' : undefined}
-      onclick={(e) => linkClick(e, '/admin')}
+      onclick={(e) => linkClick(e, '/app/admin')}
     >
       <Icon name="admin_panel_settings" size={18} />
       <span>Admin</span>

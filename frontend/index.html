@@ -2,18 +2,57 @@
 <html lang="id">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
-    <script>try{var s=localStorage.getItem("color-scheme");if(s==="dark"||s==="light"){document.querySelector('meta[name="color-scheme"]').content=s;document.documentElement.dataset.theme=s;}}catch(e){}</script>
-    <meta name="theme-color" content="#0c0c0e" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>BANKSAL · Pustaka Audio Lossless</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BANKSAL — Bank Musik Lossless Pribadi</title>
+    <meta name="description" content="Simpan koleksi FLAC/ALAC pribadi di Cloudflare R2, indeks otomatis, dan putar lossless melalui Web Player, Banksal Player, OpenSubsonic, atau addon BitChord." />
+    <link rel="canonical" href="https://banksal.my.id/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BANKSAL" />
+    <meta property="og:title" content="BANKSAL — Bank Musik Lossless Pribadi" />
+    <meta property="og:description" content="Penyimpanan musik FLAC/ALAC pribadi di Cloudflare R2 dengan streaming lossless tanpa transcode." />
+    <meta property="og:url" content="https://banksal.my.id/" />
+    <!-- TODO(owner): ganti dengan gambar pratinjau Open Graph 1200x630 -->
+    <meta property="og:image" content="https://banksal.my.id/favicon.svg" />
+    <meta name="twitter:card" content="summary" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
   </head>
   <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <header>
+      <nav aria-label="Navigasi utama">
+        <a href="/">BANKSAL</a>
+        <ul>
+          <li><a href="/pricing">Harga</a></li>
+          <li><a href="/masuk">Masuk</a></li>
+          <li><a href="/daftar">Daftar</a></li>
+          <li><a href="/app/player">Buka Aplikasi</a></li>
+        </ul>
+      </nav>
+    </header>
+    <main>
+      <h1>BANKSAL</h1>
+      <p>Bank musik FLAC/ALAC pribadi dengan penyimpanan di Cloudflare R2, pemutaran lossless tanpa transcode melalui Banksal Player (desktop dan Android), OpenSubsonic, dan addon API key BitChord.</p>
+      <p><!-- TODO(owner): tata letak landing final menunggu persetujuan konsep desain owner. --></p>
+      <section aria-labelledby="alur-heading">
+        <h2 id="alur-heading">Alur kerja</h2>
+        <ol>
+          <li>Unggah koleksi FLAC/ALAC ke Vault pribadi atau bucket BYO R2.</li>
+          <li>Server mengindeks metadata dan katalog tanpa mengubah file asli.</li>
+          <li>Putar langsung secara lossless dari Web Player, desktop, Android, atau klien OpenSubsonic.</li>
+        </ol>
+      </section>
+      <p>
+        <a href="/daftar">Daftar</a> ·
+        <a href="/masuk">Masuk</a> ·
+        <a href="/pricing">Lihat Harga</a>
+      </p>
+    </main>
+    <footer>
+      <nav aria-label="Tautan legal">
+        <a href="/terms">Syarat Layanan</a> ·
+        <a href="/privacy">Kebijakan Privasi</a> ·
+        <a href="/refund">Kebijakan Refund</a>
+      </nav>
+      <p>Kontak: <!-- TODO(owner): isi alamat kontak aktif --> [TODO(owner): kontak aktif]</p>
+    </footer>
   </body>
 </html>
