@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -174,6 +175,9 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 			stats.Failed++
 			stats.note(fmt.Sprintf("%s: %v", key, err))
 			return nil
+		}
+		if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+			stats.note(fmt.Sprintf("%s: rekonsiliasi album: %v", key, rerr))
 		}
 		stats.count(got)
 
@@ -412,6 +416,9 @@ func IndexObjectScoped(
 		}
 		return zero, out, err
 	}
+	if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+		slog.Warn("gagal rekonsiliasi album kolaborasi", "path", track.Path, "error", rerr)
+	}
 	if err := ctx.Err(); err != nil {
 		return zero, store.TrackNone, err
 	}
@@ -558,6 +565,9 @@ func UploadAndIndexFileScoped(
 		}
 		cleanupOrphan(err)
 		return zero, out, err
+	}
+	if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+		slog.Warn("gagal rekonsiliasi album kolaborasi", "path", track.Path, "error", rerr)
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, store.TrackNone, err
@@ -882,7 +892,7 @@ func trackFromTags(nameForTitle, key string, size int64, tags Tags, hash string)
 		Title:        title,
 		Artist:       artist,
 		Album:        tags.Album,
-		AlbumArtist:  tags.AlbumArtist,
+		AlbumArtist:  primaryAlbumArtist(artist, tags.AlbumArtist, title),
 		TrackNo:      tags.TrackNo,
 		DiscNo:       tags.DiscNo,
 		Year:         tags.Year,
@@ -898,6 +908,20 @@ func trackFromTags(nameForTitle, key string, size int64, tags Tags, hash string)
 		LyricsText:   tags.Lyrics,
 		LyricsSynced: tags.LyricsSynced,
 	}
+}
+
+// primaryAlbumArtist preserves explicit album_artist unless it merely mirrors
+// a collaboration artist string, in which case the lead artist is extracted.
+func primaryAlbumArtist(artist, albumArtist, title string) string {
+	aa := strings.TrimSpace(albumArtist)
+	ar := strings.TrimSpace(artist)
+	if aa != "" && !strings.EqualFold(aa, ar) {
+		return aa
+	}
+	if lead := store.CollabPrimaryArtist(ar, title); lead != "" {
+		return lead
+	}
+	return aa
 }
 
 // titleFromName memakai nama berkas tanpa ekstensi, membuang nomor track di

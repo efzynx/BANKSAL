@@ -518,8 +518,21 @@ func TestAPIVaultUploadQuotaAndBYOR2(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET quota = %d %s", resp.StatusCode, body)
 	}
-	if !strings.Contains(body, byoResp.Storage.ID) || !strings.Contains(body, `"verified"`) {
-		t.Fatalf("byo_storages tidak ada di quota: %s", body)
+	var quotaResp struct {
+		BYOStorages []struct {
+			ID         string `json:"id"`
+			Status     string `json:"status"`
+			UsedBytes  int64  `json:"used_bytes"`
+			TrackCount int64  `json:"track_count"`
+		} `json:"byo_storages"`
+	}
+	if err := json.Unmarshal([]byte(body), &quotaResp); err != nil {
+		t.Fatalf("decode quota: %v (%s)", err, body)
+	}
+	if len(quotaResp.BYOStorages) != 1 || quotaResp.BYOStorages[0].ID != byoResp.Storage.ID ||
+		quotaResp.BYOStorages[0].Status != "verified" || quotaResp.BYOStorages[0].TrackCount != 1 ||
+		quotaResp.BYOStorages[0].UsedBytes <= 0 {
+		t.Fatalf("byo_storages usage tidak sesuai di quota: %s", body)
 	}
 	if strings.Contains(body, "endpoint") || strings.Contains(body, "access_key") || strings.Contains(body, "secret_key") {
 		t.Fatalf("quota membocorkan kredensial BYO: %s", body)

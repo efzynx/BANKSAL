@@ -569,6 +569,16 @@ export interface ApiPersonalToken {
   revoked_at?: number | null;
 }
 
+export interface ApiBYOStorageSummary {
+  id: string;
+  label: string;
+  bucket: string;
+  prefix?: string;
+  status: string;
+  used_bytes?: number;
+  track_count?: number;
+}
+
 export interface ApiVaultQuota {
   tier: UserTier;
   tier_name?: string;
@@ -580,6 +590,7 @@ export interface ApiVaultQuota {
   byo_enabled: boolean;
   byo_active: boolean;
   byo_expires_at?: number | null;
+  byo_storages?: ApiBYOStorageSummary[];
 }
 
 export interface ApiBYOStorage {
@@ -591,6 +602,8 @@ export interface ApiBYOStorage {
   region: string;
   prefix: string;
   status: string;
+  used_bytes?: number;
+  track_count?: number;
   last_verified_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -610,6 +623,7 @@ export class ApiError extends Error {
   field?: string;
   detail?: string;
   retryAfter?: number;
+  received?: number;
   jobId?: string;
   activeOrder?: ApiBillingOrder;
   session?: ApiSessionResponse;
@@ -620,6 +634,7 @@ export class ApiError extends Error {
     field?: string;
     detail?: string;
     retryAfter?: number;
+    received?: number;
     jobId?: string;
     activeOrder?: ApiBillingOrder;
     session?: ApiSessionResponse;
@@ -631,6 +646,7 @@ export class ApiError extends Error {
     this.field = opts.field;
     this.detail = opts.detail;
     this.retryAfter = opts.retryAfter;
+    this.received = opts.received;
     this.jobId = opts.jobId;
     this.activeOrder = opts.activeOrder;
     this.session = opts.session;
@@ -1037,6 +1053,7 @@ export const api = {
               status: xhr.status,
               code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
               detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+              received: typeof payload.received === 'number' ? payload.received : undefined,
             }),
           );
         };
@@ -1082,6 +1099,7 @@ export const api = {
           status: resp.status,
           code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
           detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+          received: typeof payload.received === 'number' ? payload.received : undefined,
         });
       }
       return payload as unknown as ApiUploadChunkResponse;
@@ -1326,6 +1344,7 @@ export const api = {
               status: xhr.status,
               code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
               detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+              received: typeof payload.received === 'number' ? payload.received : undefined,
             }),
           );
         };
@@ -1371,6 +1390,7 @@ export const api = {
           status: resp.status,
           code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
           detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+          received: typeof payload.received === 'number' ? payload.received : undefined,
         });
       }
       return payload as unknown as ApiUploadChunkResponse;
