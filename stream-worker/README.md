@@ -28,7 +28,7 @@ Cloudflare Worker edge proxy for `streamOnly` tracks stored in the primary serve
    BANKSAL_STREAM_WORKER_MAX_CHUNK_BYTES=4194304
    ```
 
-To roll back immediately to the VPS `/media` fallback, clear `BANKSAL_STREAM_WORKER_URL` and restart `banksal`.
+To roll back immediately to the VPS `/media` fallback, clear both `BANKSAL_STREAM_WORKER_URL` and `BANKSAL_STREAM_WORKER_SECRET` and restart `banksal`.
 
 ## Local Tests
 

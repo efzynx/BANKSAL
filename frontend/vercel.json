@@ -23,7 +23,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'sha256-1O1d4tPtgXbwDU6VVyQX7nPLkDeSOEyF8Egb2sNePeg='; img-src 'self' data: blob: https://api.banksal.my.id; media-src 'self' blob: https://*.r2.cloudflarestorage.com https://api.banksal.my.id; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.banksal.my.id https://*.r2.cloudflarestorage.com; worker-src 'self'; frame-ancestors 'none'"
+          "value": "frame-ancestors 'none'"
         }
       ]
     }
