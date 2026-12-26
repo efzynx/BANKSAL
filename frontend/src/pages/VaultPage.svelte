@@ -45,6 +45,8 @@
   let vaultFilter = $state<'all' | 'server' | 'byo'>('all');
   let uploadTargetId = $state('');
   let uploadTargetTouched = $state(false);
+  let uploadTargetMissing = $state(false);
+  let uploadingTargetLabel = $state('');
   let dragOver = $state(false);
   let byoDragOver = $state(false);
   let uploading = $state(false);
@@ -194,7 +196,12 @@
   let byoStorages = $state<ApiBYOStorage[]>([]);
   let activeByoId = $state('');
   let byoBucketTracks = $state<ApiPlayerTrack[]>([]);
+  let byoBucketTotal = $state(0);
+  let byoBucketOffset = $state(0);
+  let byoLoadedFor = $state('');
   let byoTracksLoading = $state(false);
+  let byoLoadingMore = $state(false);
+  let byoLoadSeq = 0;
   let showByoGuide = $state(false);
   let byoLabel = $state('');
   let byoEndpoint = $state('');
@@ -214,13 +221,17 @@
     byoStorages.find((s) => s.id === activeByoId) ?? null,
   );
   let activeByoTracks = $derived(
-    byoBucketTracks.length > 0 || byoTracksLoading
+    byoLoadedFor === activeByoId || byoTracksLoading
       ? byoBucketTracks
       : vaultTracks.filter((t) => t.storage_id === activeByoId),
+  );
+  let activeByoCount = $derived(
+    byoLoadedFor === activeByoId ? byoBucketTotal : activeByoTracks.length,
   );
   let activeByoBytes = $derived(
     activeByoTracks.reduce((sum, t) => sum + (t.size_bytes || 0), 0),
   );
+  let hasVerifiedByo = $derived(byoStorages.some((s) => s.status === 'verified'));
 
   function storageLabelFor(id: string): string {
     if (!id) return 'Vault Server';
@@ -232,24 +243,57 @@
     return storages.find((s) => s.status === 'verified')?.id ?? storages[0]?.id ?? '';
   }
 
-  async function loadActiveByoTracks(id: string) {
+  function verifiedByoId(storages: ApiBYOStorage[]): string {
+    return storages.find((s) => s.status === 'verified')?.id ?? '';
+  }
+
+  function setVaultFilter(next: 'all' | 'server' | 'byo') {
+    if (vaultFilter === next) return;
+    vaultFilter = next;
+    selectedIds = [];
+  }
+
+  async function loadActiveByoTracks(id: string, append = false) {
+    const seq = ++byoLoadSeq;
     if (!id) {
       byoBucketTracks = [];
+      byoBucketTotal = 0;
+      byoBucketOffset = 0;
+      byoLoadedFor = '';
+      byoTracksLoading = false;
+      byoLoadingMore = false;
       return;
     }
-    byoTracksLoading = true;
+    const offset = append ? byoBucketOffset : 0;
+    if (append) {
+      byoLoadingMore = true;
+    } else {
+      byoTracksLoading = true;
+      byoBucketTracks = [];
+      byoBucketTotal = 0;
+      byoBucketOffset = 0;
+    }
     try {
-      const res = await api.listVaultTracks({ storage_id: id, limit: 200 });
-      if (activeByoId === id) {
-        byoBucketTracks = res.tracks ?? [];
-      }
+      const res = await api.listVaultTracks({ storage_id: id, limit: 200, offset });
+      if (seq !== byoLoadSeq || activeByoId !== id) return;
+      const page = res.tracks ?? [];
+      byoBucketTracks = append ? [...byoBucketTracks, ...page] : page;
+      byoBucketTotal = typeof res.total === 'number' ? res.total : byoBucketTracks.length;
+      byoBucketOffset = offset + page.length;
+      byoLoadedFor = id;
     } catch {
-      if (activeByoId === id) {
-        byoBucketTracks = vaultTracks.filter((t) => t.storage_id === id);
+      if (seq !== byoLoadSeq || activeByoId !== id) return;
+      if (!append) {
+        const fallback = vaultTracks.filter((t) => t.storage_id === id);
+        byoBucketTracks = fallback;
+        byoBucketTotal = fallback.length;
+        byoBucketOffset = fallback.length;
+        byoLoadedFor = id;
       }
     } finally {
-      if (activeByoId === id) {
+      if (seq === byoLoadSeq && activeByoId === id) {
         byoTracksLoading = false;
+        byoLoadingMore = false;
       }
     }
   }
@@ -299,22 +343,23 @@
       }
       if (uploadTargetId && (!byoActive || !validByoIds.has(uploadTargetId))) {
         uploadTargetId = '';
-        uploadTargetTouched = false;
+        uploadTargetMissing = true;
+        uploadTargetTouched = true;
+        showToast('Bucket BYO R2 yang sebelumnya dipilih sudah tidak tersedia. Pilih tujuan unggah baru.', 'warning');
       }
       if (
         !uploadTargetTouched &&
         !uploadTargetId &&
         byoActive &&
-        byoStorages.length > 0 &&
         !qRes.quota_unlimited &&
         qRes.quota_bytes <= 0
       ) {
-        uploadTargetId = preferredByoId(byoStorages);
+        uploadTargetId = verifiedByoId(byoStorages);
       }
       if (activeByoId) {
         void loadActiveByoTracks(activeByoId);
       } else {
-        byoBucketTracks = [];
+        void loadActiveByoTracks('');
       }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
@@ -378,6 +423,10 @@
   }
 
   async function uploadFiles(files: FileList | File[], explicitTargetId?: string) {
+    if (uploading) {
+      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      return;
+    }
     const list = Array.from(files).filter((f) =>
       /\.(flac|m4a|mp4|mp3|ogg|opus|wav)$/i.test(f.name),
     );
@@ -386,6 +435,10 @@
       return;
     }
     const targetStorageId = explicitTargetId !== undefined ? explicitTargetId : uploadTargetId;
+    if (explicitTargetId === undefined && uploadTargetMissing) {
+      showToast('Pilih tujuan unggah baru terlebih dahulu.', 'warning');
+      return;
+    }
     if (targetStorageId && !byoActive) {
       showToast('Fitur BYO R2 belum aktif pada akun ini.', 'error');
       return;
@@ -395,6 +448,7 @@
       return;
     }
     const targetLabel = storageLabelFor(targetStorageId);
+    uploadingTargetLabel = targetLabel;
     uploading = true;
     const queueEntries: Array<{ file: File; item: VaultUploadItem }> = list.map((f, idx) => ({
       file: f,
@@ -480,6 +534,7 @@
       }
     } finally {
       uploading = false;
+      uploadingTargetLabel = '';
       activeUploadAbort = null;
       activeVaultUploadId = null;
     }
@@ -488,6 +543,10 @@
   function onDrop(ev: DragEvent) {
     ev.preventDefault();
     dragOver = false;
+    if (uploading) {
+      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      return;
+    }
     if (ev.dataTransfer?.files?.length) {
       void uploadFiles(ev.dataTransfer.files);
     }
@@ -496,6 +555,10 @@
   function onByoDrop(ev: DragEvent) {
     ev.preventDefault();
     byoDragOver = false;
+    if (uploading) {
+      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      return;
+    }
     if (ev.dataTransfer?.files?.length && activeByoId) {
       void uploadFiles(ev.dataTransfer.files, activeByoId);
     }
@@ -777,6 +840,7 @@
             onchange={(e) => {
               uploadTargetId = (e.currentTarget as HTMLSelectElement).value;
               uploadTargetTouched = true;
+              uploadTargetMissing = false;
             }}
           >
             <option value="">
@@ -789,12 +853,22 @@
         </div>
       {/if}
 
-      {#if serverQuotaEmpty && !uploadTargetId}
+      {#if uploadTargetMissing}
+        <div class="vault-quota-warning">
+          <p class="t-body-md">
+            Bucket BYO R2 yang sebelumnya dipilih sudah dihapus atau tidak tersedia. Pilih tujuan unggah baru sebelum mengunggah file berikutnya.
+          </p>
+        </div>
+      {/if}
+
+      {#if serverQuotaEmpty && !uploadTargetId && !uploadTargetMissing}
         <div class="vault-quota-warning">
           <p class="t-body-md">
             Kuota Vault server pada paket ini adalah <strong>0 B</strong>.
-            {#if byoActive && byoStorages.length > 0}
+            {#if byoActive && hasVerifiedByo}
               Pilih tujuan unggah <strong>BYO R2</strong> di atas atau buka tab BYO R2.
+            {:else if byoActive && byoStorages.length > 0}
+              Belum ada bucket BYO R2 berstatus <strong>verified</strong>. Buka tab <strong>BYO R2</strong> lalu klik <strong>Uji Koneksi</strong> terlebih dahulu.
             {:else if byoActive}
               Hubungkan bucket Cloudflare R2 milikmu di tab <strong>BYO R2</strong> untuk mulai mengunggah.
             {:else}
@@ -834,7 +908,7 @@
         </span>
         <strong class="t-title-md">
           {uploading
-            ? `Sedang mengunggah ke ${storageLabelFor(uploadTargetId)}...`
+            ? `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(uploadTargetId)}...`
             : `Tarik file FLAC, ALAC, MP3, atau WAV ke ${storageLabelFor(uploadTargetId)}`}
         </strong>
         <p class="t-label-sm muted">
@@ -898,7 +972,7 @@
               type="button"
               class="tactile-segment__btn"
               aria-pressed={vaultFilter === 'all'}
-              onclick={() => (vaultFilter = 'all')}
+              onclick={() => setVaultFilter('all')}
             >
               <span>Semua ({vaultTracks.length})</span>
             </button>
@@ -906,7 +980,7 @@
               type="button"
               class="tactile-segment__btn"
               aria-pressed={vaultFilter === 'server'}
-              onclick={() => (vaultFilter = 'server')}
+              onclick={() => setVaultFilter('server')}
             >
               <span>Vault Server ({serverVaultCount})</span>
             </button>
@@ -914,7 +988,7 @@
               type="button"
               class="tactile-segment__btn"
               aria-pressed={vaultFilter === 'byo'}
-              onclick={() => (vaultFilter = 'byo')}
+              onclick={() => setVaultFilter('byo')}
             >
               <span>BYO R2 ({byoVaultCount})</span>
             </button>
@@ -1157,6 +1231,20 @@
               </div>
             {/each}
           </div>
+          {#if activeByoTracks.length < activeByoCount}
+            <div style="display:flex;justify-content:center;padding-top:8px;">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                disabled={byoLoadingMore}
+                onclick={() => void loadActiveByoTracks(activeByoId, true)}
+              >
+                {byoLoadingMore
+                  ? 'Memuat...'
+                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+              </button>
+            </div>
+          {/if}
         {/if}
       </section>
 
@@ -1222,7 +1310,7 @@
               Upload &amp; File di BYO R2{activeByoStorage ? ` · ${activeByoStorage.label}` : ''}
             </h2>
             <p class="t-body-md muted">
-              {activeByoTracks.length} track terindeks · {formatBytes(activeByoBytes)} · tidak memakan kuota server
+              {activeByoCount} track terindeks · {formatBytes(activeByoBytes)}{activeByoTracks.length < activeByoCount ? ` (${activeByoTracks.length} dimuat)` : ''} · tidak memakan kuota server
             </p>
           </div>
           {#if byoStorages.length > 1}
@@ -1259,7 +1347,7 @@
           </span>
           <strong class="t-title-md">
             {uploading
-              ? `Sedang mengunggah ke ${storageLabelFor(activeByoId)}...`
+              ? `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(activeByoId)}...`
               : `Unggah langsung ke bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`}
           </strong>
           <p class="t-label-sm muted">
@@ -1308,6 +1396,20 @@
               </div>
             {/each}
           </div>
+          {#if activeByoTracks.length < activeByoCount}
+            <div style="display:flex;justify-content:center;padding-top:8px;">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                disabled={byoLoadingMore}
+                onclick={() => void loadActiveByoTracks(activeByoId, true)}
+              >
+                {byoLoadingMore
+                  ? 'Memuat...'
+                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+              </button>
+            </div>
+          {/if}
         {/if}
 
         {#if byoTracksLoading}
@@ -1349,6 +1451,20 @@
               </div>
             {/each}
           </div>
+          {#if activeByoTracks.length < activeByoCount}
+            <div style="display:flex;justify-content:center;padding-top:8px;">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                disabled={byoLoadingMore}
+                onclick={() => void loadActiveByoTracks(activeByoId, true)}
+              >
+                {byoLoadingMore
+                  ? 'Memuat...'
+                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+              </button>
+            </div>
+          {/if}
         {/if}
       </section>
     {/if}

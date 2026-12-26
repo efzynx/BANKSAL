@@ -186,4 +186,122 @@ describe('VaultPage BYO R2 upload and guide', () => {
       'https://dash.cloudflare.com/',
     );
   });
+
+  it('tidak memilih otomatis bucket error dan membersihkan pilihan saat filter sumber berubah', async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/v1/me/vault/quota') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tier: 'byo',
+              tier_name: 'BYO STORAGE',
+              quota_bytes: 0,
+              quota_unlimited: false,
+              used_bytes: 0,
+              remaining_bytes: 0,
+              byo_enabled: true,
+              byo_active: true,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url.startsWith('/api/v1/me/vault/tracks')) {
+        const tracks = [
+          {
+            id: 'trk-srv',
+            title: 'Lagu Server',
+            artist: 'Artis S',
+            album: 'Album S',
+            codec: 'flac',
+            duration: 120,
+            size_bytes: 10 * 1024 * 1024,
+            scope: 'personal',
+            visibility: 'private',
+            storage_id: null,
+            has_lyrics: false,
+            lyrics_synced: false,
+            favorite: false,
+            added_at: 1733875200,
+          },
+          {
+            id: 'trk-byo',
+            title: 'Lagu BYO',
+            artist: 'Artis B',
+            album: 'Album B',
+            codec: 'flac',
+            duration: 120,
+            size_bytes: 10 * 1024 * 1024,
+            scope: 'personal',
+            visibility: 'private',
+            storage_id: 'byo-err',
+            has_lyrics: false,
+            lyrics_synced: false,
+            favorite: false,
+            added_at: 1733875200,
+          },
+        ];
+        return Promise.resolve(
+          new Response(JSON.stringify({ tracks, total: 2, limit: 200, offset: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/me/byo-storage') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              byo_active: true,
+              storages: [
+                {
+                  id: 'byo-err',
+                  label: 'Bucket Gagal',
+                  provider: 'r2',
+                  endpoint: 'https://example.r2.cloudflarestorage.com',
+                  bucket: 'broken-bucket',
+                  region: 'auto',
+                  prefix: '',
+                  status: 'error',
+                  created_at: 1733875200,
+                  updated_at: 1733875200,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/me/subsonic-token') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ configured: false, username: 'byouser' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/me/tokens') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ tokens: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+
+    render(VaultPage);
+    const select = (await screen.findByLabelText('Tujuan unggah')) as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(screen.getByText(/Belum ada bucket BYO R2 berstatus/i)).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('Pilih semua'));
+    expect(screen.getByText('2 dipilih')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Vault Server \(1\)/i }));
+    expect(screen.queryByText('2 dipilih')).not.toBeInTheDocument();
+  });
 });
