@@ -117,6 +117,38 @@ func ListUserStorages(db *sql.DB, userID int64) ([]UserStorage, error) {
 	return out, rows.Err()
 }
 
+type BYOStorageUsage struct {
+	UsedBytes  int64
+	TrackCount int64
+}
+
+func GetUserBYOStorageUsage(db *sql.DB, userID int64) (map[string]BYOStorageUsage, error) {
+	if db == nil {
+		return nil, errors.New("store: GetUserBYOStorageUsage: db nil")
+	}
+	rows, err := db.Query(
+		`SELECT storage_id, COALESCE(SUM(size_bytes), 0), COUNT(*)
+		 FROM tracks
+		 WHERE scope = 'personal' AND owner_user_id = ? AND storage_id IS NOT NULL
+		 GROUP BY storage_id`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store: hitung pemakaian BYO user #%d: %w", userID, err)
+	}
+	defer rows.Close()
+	out := make(map[string]BYOStorageUsage)
+	for rows.Next() {
+		var id string
+		var u BYOStorageUsage
+		if err := rows.Scan(&id, &u.UsedBytes, &u.TrackCount); err != nil {
+			return nil, fmt.Errorf("store: scan pemakaian BYO user #%d: %w", userID, err)
+		}
+		out[id] = u
+	}
+	return out, rows.Err()
+}
+
 // GetUserStorage mengambil satu BYO storage milik userID (isolasi per akun).
 func GetUserStorage(db *sql.DB, userID int64, id string) (*UserStorage, error) {
 	if db == nil {

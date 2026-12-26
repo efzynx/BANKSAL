@@ -188,3 +188,23 @@ func TestImportRejectsMissingDir(t *testing.T) {
 		t.Fatal("direktori tidak ada harus error")
 	}
 }
+
+func TestPrimaryAlbumArtistCollab(t *testing.T) {
+	cases := []struct {
+		artist, albumArtist, title, want string
+	}{
+		{"Linkin Park, Kiiara", "", "Heavy (feat. Kiiara)", "Linkin Park"},
+		{"Linkin Park, Kiiara", "Linkin Park, Kiiara", "Heavy (feat. Kiiara)", "Linkin Park"},
+		{"Linkin Park, Pusha T, Stormzy", "", "Good Goodbye (feat. Pusha T and Stormzy)", "Linkin Park"},
+		{"Linkin Park feat. Kiiara", "", "Heavy", "Linkin Park"},
+		{"Tyler, The Creator", "", "EARFQUAKE", ""},
+		{"Tyler, The Creator", "Tyler, The Creator", "EARFQUAKE", "Tyler, The Creator"},
+		{"Various Artists", "Various Artists", "Compilation Track", "Various Artists"},
+		{"Kiiara", "Linkin Park", "Heavy", "Linkin Park"},
+	}
+	for _, tc := range cases {
+		if got := primaryAlbumArtist(tc.artist, tc.albumArtist, tc.title); got != tc.want {
+			t.Errorf("primaryAlbumArtist(%q, %q, %q) = %q, want %q", tc.artist, tc.albumArtist, tc.title, got, tc.want)
+		}
+	}
+}

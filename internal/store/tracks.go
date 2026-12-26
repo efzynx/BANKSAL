@@ -1081,3 +1081,133 @@ func GetStorageUsage(db *sql.DB) (StorageUsage, error) {
 	}
 	return u, nil
 }
+
+// ReconcileCollabAlbumArtist aligns empty album_artist on collaboration tracks
+// within the same scope, owner, and album so feat/collab tracks stay in one album.
+func ReconcileCollabAlbumArtist(db *sql.DB, t *Track) error {
+	if db == nil || t == nil {
+		return nil
+	}
+	album := strings.TrimSpace(t.Album)
+	if album == "" {
+		return nil
+	}
+	scope := t.Scope
+	if scope == "" {
+		scope = TrackScopeGlobal
+	}
+	var ownerID int64
+	if t.OwnerUserID != nil {
+		ownerID = *t.OwnerUserID
+	}
+	trackID := t.ID
+	if trackID == "" && t.Path != "" {
+		_ = db.QueryRow(
+			`SELECT id FROM tracks WHERE path = ? AND scope = ? AND COALESCE(owner_user_id, 0) = ?`,
+			t.Path, scope, ownerID,
+		).Scan(&trackID)
+	}
+
+	rows, err := db.Query(`
+		SELECT id, artist, COALESCE(album_artist, '')
+		FROM tracks
+		WHERE scope = ? AND COALESCE(owner_user_id, 0) = ? AND LOWER(TRIM(COALESCE(album, ''))) = LOWER(?)`,
+		scope, ownerID, album,
+	)
+	if err != nil {
+		return fmt.Errorf("store: baca album untuk rekonsiliasi kolaborasi: %w", err)
+	}
+	type sibling struct {
+		id          string
+		artist      string
+		albumArtist string
+	}
+	var siblings []sibling
+	for rows.Next() {
+		var s sibling
+		if err := rows.Scan(&s.id, &s.artist, &s.albumArtist); err != nil {
+			rows.Close()
+			return err
+		}
+		siblings = append(siblings, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	canon := make(map[string]string)
+	for _, s := range siblings {
+		base := strings.TrimSpace(s.albumArtist)
+		if base == "" {
+			base = strings.TrimSpace(s.artist)
+		}
+		if base != "" {
+			low := strings.ToLower(base)
+			if _, ok := canon[low]; !ok {
+				canon[low] = base
+			}
+		}
+	}
+
+	changed := false
+	primary := strings.TrimSpace(t.AlbumArtist)
+	if primary == "" {
+		primary = strings.TrimSpace(t.Artist)
+	}
+	if primary != "" && t.AlbumArtist == "" && trackID != "" {
+		if lead := leadingCollabArtist(primary); lead != "" {
+			if existing, ok := canon[strings.ToLower(lead)]; ok {
+				if res, uerr := db.Exec(
+					`UPDATE tracks SET album_artist = ? WHERE id = ? AND NULLIF(TRIM(COALESCE(album_artist, '')), '') IS NULL`,
+					existing, trackID,
+				); uerr != nil {
+					return uerr
+				} else if n, _ := res.RowsAffected(); n > 0 {
+					changed = true
+				}
+				t.AlbumArtist = existing
+				primary = existing
+			}
+		}
+	}
+
+	if primary != "" {
+		lowPrimary := strings.ToLower(primary)
+		for _, s := range siblings {
+			if s.id == trackID || strings.TrimSpace(s.albumArtist) != "" {
+				continue
+			}
+			if lead := leadingCollabArtist(s.artist); lead != "" && strings.ToLower(lead) == lowPrimary {
+				if res, uerr := db.Exec(
+					`UPDATE tracks SET album_artist = ? WHERE id = ? AND NULLIF(TRIM(COALESCE(album_artist, '')), '') IS NULL`,
+					primary, s.id,
+				); uerr != nil {
+					return uerr
+				} else if n, _ := res.RowsAffected(); n > 0 {
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		bumpTracksVersion()
+	}
+	return nil
+}
+
+func leadingCollabArtist(artist string) string {
+	trimmed := strings.TrimSpace(artist)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	for _, sep := range []string{" feat. ", " feat ", " ft. ", " ft ", " featuring ", ", ", "; "} {
+		if idx := strings.Index(lower, sep); idx > 0 {
+			if lead := strings.TrimSpace(trimmed[:idx]); lead != "" {
+				return lead
+			}
+		}
+	}
+	return ""
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -216,11 +217,13 @@ func (s *server) resolveTrackStore(u *store.User, t *store.Track) (storage.Store
 // ---- Personal Vault API (/api/v1/me/vault/*) ------------------------------
 
 type apiBYOStorageSummary struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Bucket string `json:"bucket"`
-	Prefix string `json:"prefix,omitempty"`
-	Status string `json:"status"`
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Bucket     string `json:"bucket"`
+	Prefix     string `json:"prefix,omitempty"`
+	Status     string `json:"status"`
+	UsedBytes  int64  `json:"used_bytes"`
+	TrackCount int64  `json:"track_count"`
 }
 
 func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
@@ -239,13 +242,20 @@ func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ a
 	if items, lerr := store.ListUserStorages(s.db, u.ID); lerr != nil {
 		slogError(r, lerr)
 	} else {
+		usageMap, uerr := store.GetUserBYOStorageUsage(s.db, u.ID)
+		if uerr != nil {
+			slogError(r, uerr)
+		}
 		for _, it := range items {
+			stUsage := usageMap[it.ID]
 			byoSummaries = append(byoSummaries, apiBYOStorageSummary{
-				ID:     it.ID,
-				Label:  it.Label,
-				Bucket: it.Bucket,
-				Prefix: it.Prefix,
-				Status: it.Status,
+				ID:         it.ID,
+				Label:      it.Label,
+				Bucket:     it.Bucket,
+				Prefix:     it.Prefix,
+				Status:     it.Status,
+				UsedBytes:  stUsage.UsedBytes,
+				TrackCount: stUsage.TrackCount,
 			})
 		}
 	}
@@ -405,6 +415,10 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 		maxRead = remaining
 	}
 
+	// Extend read deadline so the 15s global ReadTimeout does not drop slower chunk uploads.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+
 	f, err := os.OpenFile(up.tmpPath, os.O_WRONLY, 0o600)
 	if err != nil {
 		slogError(r, err)
@@ -418,13 +432,27 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, maxRead+1))
+	n, err := io.Copy(f, io.LimitReader(r.Body, maxRead+1))
 	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "chunk too large"})
+		_ = f.Truncate(offset)
+		var ne net.Error
+		if (errors.As(err, &ne) && ne.Timeout()) || errors.Is(err, io.ErrUnexpectedEOF) {
+			writeJSON(w, http.StatusRequestTimeout, apiError{Error: "upload timeout", Detail: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "upload stream interrupted", Detail: err.Error()})
 		return
 	}
-	if n <= 0 || up.received+n > up.totalSize {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid chunk size"})
+	if n == 0 {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "empty chunk", Detail: "Potongan unggahan kosong."})
+		return
+	}
+	if n > maxRead {
+		_ = f.Truncate(offset)
+		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{
+			Error:  "chunk too large",
+			Detail: "Potongan melebihi batas ukuran chunk atau ukuran total berkas.",
+		})
 		return
 	}
 	newReceived = up.received + n
@@ -617,6 +645,8 @@ type apiBYOStorage struct {
 	Region         string `json:"region"`
 	Prefix         string `json:"prefix"`
 	Status         string `json:"status"`
+	UsedBytes      int64  `json:"used_bytes"`
+	TrackCount     int64  `json:"track_count"`
 	LastVerifiedAt *int64 `json:"last_verified_at,omitempty"`
 	CreatedAt      int64  `json:"created_at"`
 	UpdatedAt      int64  `json:"updated_at"`
@@ -645,9 +675,17 @@ func (s *server) handleAPIBYOList(w http.ResponseWriter, r *http.Request, _ auth
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list byo storages"})
 		return
 	}
+	usageMap, uerr := store.GetUserBYOStorageUsage(s.db, u.ID)
+	if uerr != nil {
+		slogError(r, uerr)
+	}
 	out := make([]apiBYOStorage, len(items))
 	for i, it := range items {
-		out[i] = toAPIBYOStorage(it)
+		dto := toAPIBYOStorage(it)
+		stUsage := usageMap[it.ID]
+		dto.UsedBytes = stUsage.UsedBytes
+		dto.TrackCount = stUsage.TrackCount
+		out[i] = dto
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"byo_active": u.BYOActive(s.now().Unix()),

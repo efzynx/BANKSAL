@@ -35,6 +35,8 @@
     size: number;
     uploaded: number;
     targetLabel: string;
+    storageId?: string;
+    file?: File;
     status: 'queued' | 'uploading' | 'indexing' | 'ok' | 'failed' | 'canceled';
     error?: string;
   };
@@ -86,7 +88,7 @@
   function groupVaultFolders(tracks: ApiPlayerTrack[]): VaultArtistFolder[] {
     const byArtist = new Map<string, Map<string, ApiPlayerTrack[]>>();
     for (const t of tracks) {
-      const artist = (t.artist || 'Unknown Artist').trim() || 'Unknown Artist';
+      const artist = (t.album_artist || t.artist || 'Unknown Artist').trim() || 'Unknown Artist';
       const album = (t.album || 'Single / Tanpa Album').trim() || 'Single / Tanpa Album';
       if (!byArtist.has(artist)) byArtist.set(artist, new Map());
       const byAlbum = byArtist.get(artist)!;
@@ -220,16 +222,25 @@
   let activeByoStorage = $derived(
     byoStorages.find((s) => s.id === activeByoId) ?? null,
   );
+  let selectedUploadByo = $derived(
+    uploadTargetId ? (byoStorages.find((s) => s.id === uploadTargetId) ?? null) : null,
+  );
   let activeByoTracks = $derived(
     byoLoadedFor === activeByoId || byoTracksLoading
       ? byoBucketTracks
       : vaultTracks.filter((t) => t.storage_id === activeByoId),
   );
   let activeByoCount = $derived(
-    byoLoadedFor === activeByoId ? byoBucketTotal : activeByoTracks.length,
+    activeByoStorage?.track_count !== undefined
+      ? activeByoStorage.track_count
+      : byoLoadedFor === activeByoId
+        ? byoBucketTotal
+        : activeByoTracks.length,
   );
   let activeByoBytes = $derived(
-    activeByoTracks.reduce((sum, t) => sum + (t.size_bytes || 0), 0),
+    activeByoStorage?.used_bytes !== undefined
+      ? activeByoStorage.used_bytes
+      : activeByoTracks.reduce((sum, t) => sum + (t.size_bytes || 0), 0),
   );
   let hasVerifiedByo = $derived(byoStorages.some((s) => s.status === 'verified'));
 
@@ -398,6 +409,19 @@
     uploadItems = uploadItems.filter((it) => it.status === 'queued' || it.status === 'uploading' || it.status === 'indexing');
   }
 
+  function retryUploadItem(id: string) {
+    if (uploading) {
+      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      return;
+    }
+    const item = uploadItems.find((it) => it.id === id);
+    if (!item?.file) return;
+    const retryFile = item.file;
+    const retryTarget = item.storageId ?? '';
+    uploadItems = uploadItems.filter((it) => it.id !== id);
+    void uploadFiles([retryFile], retryTarget);
+  }
+
   function uploadItemPercent(item: VaultUploadItem): number {
     if (item.status === 'ok') return 100;
     if (item.status === 'indexing') return 99;
@@ -458,6 +482,8 @@
         size: f.size,
         uploaded: 0,
         targetLabel,
+        storageId: targetStorageId,
+        file: f,
         status: 'queued',
       },
     }));
@@ -483,7 +509,7 @@
             storage_id: targetStorageId || undefined,
           });
           activeVaultUploadId = init.upload_id;
-          const chunkSize = init.chunk_size || 16 * 1024 * 1024;
+          const chunkSize = Math.min(init.chunk_size || 4 * 1024 * 1024, 4 * 1024 * 1024);
           let offset = 0;
 
           while (offset < file.size) {
@@ -492,12 +518,37 @@
             }
             const slice = file.slice(offset, Math.min(file.size, offset + chunkSize));
             const baseOffset = offset;
-            await api.uploadVaultChunk(init.upload_id, offset, slice, {
-              signal: ctrl.signal,
-              onProgress: (loaded) => {
-                target.uploaded = Math.min(file.size, baseOffset + loaded);
-              },
-            });
+            let chunkDone = false;
+            let lastChunkErr: unknown = null;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (ctrl.signal.aborted) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
+              try {
+                await api.uploadVaultChunk(init.upload_id, offset, slice, {
+                  signal: ctrl.signal,
+                  onProgress: (loaded) => {
+                    target.uploaded = Math.min(file.size, baseOffset + loaded);
+                  },
+                });
+                chunkDone = true;
+                break;
+              } catch (chunkErr) {
+                if (chunkErr instanceof DOMException && chunkErr.name === 'AbortError') {
+                  throw chunkErr;
+                }
+                const retryable =
+                  !(chunkErr instanceof ApiError) ||
+                  chunkErr.status === 0 ||
+                  chunkErr.status === 408 ||
+                  chunkErr.status >= 500;
+                lastChunkErr = chunkErr;
+                if (!retryable || attempt === 2) break;
+                target.uploaded = baseOffset;
+                await new Promise((res) => setTimeout(res, 500 * (attempt + 1)));
+              }
+            }
+            if (!chunkDone) throw lastChunkErr;
             offset += slice.size;
             target.uploaded = Math.min(file.size, offset);
           }
@@ -506,6 +557,7 @@
           await api.completeVaultUpload(init.upload_id);
           activeVaultUploadId = null;
           target.uploaded = file.size;
+          target.file = undefined;
           target.status = 'ok';
           okCount++;
         } catch (err) {
@@ -809,24 +861,41 @@
     <section class="card stack gap-16">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <h2 class="t-title-md">
-          Kuota penyimpanan · Tier {quota?.tier_name ?? (quota?.tier ?? 'free').toUpperCase()}
+          {#if selectedUploadByo}
+            Pemakaian BYO R2 · {selectedUploadByo.label || selectedUploadByo.bucket}
+          {:else}
+            Kuota penyimpanan · Tier {quota?.tier_name ?? (quota?.tier ?? 'free').toUpperCase()}
+          {/if}
         </h2>
         <span class="track-spec-text track-spec-text--vault">
-          {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? 'Tanpa batas' : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
+          {#if selectedUploadByo}
+            {formatBytes(selectedUploadByo.used_bytes ?? 0)} · Tanpa kuota server
+          {:else}
+            {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? 'Tanpa batas' : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
+          {/if}
         </span>
       </div>
 
       <div class="stack gap-6">
-        <div style="display:flex;justify-content:space-between;gap:8px;">
-          <span class="t-label-sm muted">{serverVaultCount} file Vault server · {byoVaultCount} file BYO R2</span>
-          <span class="t-label-sm muted" style="font-family:var(--font-mono);">{usedPct}%</span>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          {#if selectedUploadByo}
+            <span class="t-label-sm muted">
+              {selectedUploadByo.track_count ?? 0} file di bucket ini · {serverVaultCount} file Vault server ({formatBytes(quota?.used_bytes ?? 0)})
+            </span>
+            <span class="t-label-sm muted" style="font-family:var(--font-mono);">BYO R2</span>
+          {:else}
+            <span class="t-label-sm muted">{serverVaultCount} file Vault server · {byoVaultCount} file BYO R2</span>
+            <span class="t-label-sm muted" style="font-family:var(--font-mono);">{usedPct}%</span>
+          {/if}
         </div>
-        <progress
-          class="quota-progress"
-          value={usedPct}
-          max={100}
-          aria-label={`Pemakaian kuota ${usedPct}%`}
-        ></progress>
+        {#if !selectedUploadByo}
+          <progress
+            class="quota-progress"
+            value={usedPct}
+            max={100}
+            aria-label={`Pemakaian kuota ${usedPct}%`}
+          ></progress>
+        {/if}
       </div>
 
       {#if byoActive && byoStorages.length > 0}
@@ -912,7 +981,7 @@
             : `Tarik file FLAC, ALAC, MP3, atau WAV ke ${storageLabelFor(uploadTargetId)}`}
         </strong>
         <p class="t-label-sm muted">
-          Upload 16 MiB chunk · progres realtime per berkas · {uploadTargetId ? 'tanpa memakan kuota server' : 'privat per akun'}
+          Upload 4 MiB chunk · progres realtime per berkas · {uploadTargetId ? 'tanpa memakan kuota server' : 'privat per akun'}
         </p>
       </label>
 
@@ -941,12 +1010,19 @@
                 <span class="t-label-md" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                   {item.name} · <span class="muted">{item.targetLabel}</span>
                 </span>
-                <span
-                  class="t-label-sm"
-                  style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
-                >
-                  {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
-                </span>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span
+                    class="t-label-sm"
+                    style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
+                  >
+                    {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
+                  </span>
+                  {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
+                    <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
+                      Coba lagi
+                    </button>
+                  {/if}
+                </div>
               </div>
               <progress
                 class="quota-progress"
@@ -1185,7 +1261,9 @@
                 <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
                   <div>
                     <strong class="t-title-md">{st.label}</strong>
-                    <p class="t-label-sm muted">{st.bucket}{st.prefix ? ` / ${st.prefix}` : ''}</p>
+                    <p class="t-label-sm muted">
+                      {st.bucket}{st.prefix ? ` / ${st.prefix}` : ''} · {st.track_count ?? 0} file · {formatBytes(st.used_bytes ?? 0)}
+                    </p>
                     <p class="t-label-sm muted" style="font-family:var(--font-mono);font-size:11px;">{st.endpoint}</p>
                   </div>
                   <Badge label={st.status} tone={st.status === 'verified' ? 'success' : 'neutral'} />
@@ -1351,7 +1429,7 @@
               : `Unggah langsung ke bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`}
           </strong>
           <p class="t-label-sm muted">
-            Upload 16 MiB chunk langsung disimpan ke R2 milikmu · atau klik <strong>Indeks Bucket</strong> di atas untuk file yang sudah ada
+            Upload 4 MiB chunk langsung disimpan ke R2 milikmu · atau klik <strong>Indeks Bucket</strong> di atas untuk file yang sudah ada
           </p>
         </label>
 
@@ -1380,12 +1458,19 @@
                   <span class="t-label-md" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                     {item.name} · <span class="muted">{item.targetLabel}</span>
                   </span>
-                  <span
-                    class="t-label-sm"
-                    style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
-                  >
-                    {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
-                  </span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span
+                      class="t-label-sm"
+                      style="white-space:nowrap;font-family:var(--font-mono);color:{item.status === 'failed' ? 'var(--error)' : item.status === 'ok' ? 'var(--vault)' : 'var(--ink-soft)'};"
+                    >
+                      {uploadItemLabel(item)} · {formatBytes(item.uploaded)} / {formatBytes(item.size)}
+                    </span>
+                    {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
+                      <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
+                        Coba lagi
+                      </button>
+                    {/if}
+                  </div>
                 </div>
                 <progress
                   class="quota-progress"

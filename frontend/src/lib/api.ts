@@ -569,6 +569,16 @@ export interface ApiPersonalToken {
   revoked_at?: number | null;
 }
 
+export interface ApiBYOStorageSummary {
+  id: string;
+  label: string;
+  bucket: string;
+  prefix?: string;
+  status: string;
+  used_bytes?: number;
+  track_count?: number;
+}
+
 export interface ApiVaultQuota {
   tier: UserTier;
   tier_name?: string;
@@ -580,6 +590,7 @@ export interface ApiVaultQuota {
   byo_enabled: boolean;
   byo_active: boolean;
   byo_expires_at?: number | null;
+  byo_storages?: ApiBYOStorageSummary[];
 }
 
 export interface ApiBYOStorage {
@@ -591,6 +602,8 @@ export interface ApiBYOStorage {
   region: string;
   prefix: string;
   status: string;
+  used_bytes?: number;
+  track_count?: number;
   last_verified_at?: number | null;
   created_at: number;
   updated_at: number;

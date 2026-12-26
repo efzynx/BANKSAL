@@ -530,3 +530,87 @@ func TestGetUserListeningStatsForPeriod(t *testing.T) {
 		t.Fatalf("DST America/New_York misbucketed: 2026-06=%d 2026-07=%d (want 0 and 1)", junePlays, julyPlays)
 	}
 }
+
+func TestReconcileCollabAlbumArtist(t *testing.T) {
+	db := newTrackDB(t)
+	user, err := CreateUser(db, CreateUserInput{
+		Username: "collabuser",
+		Password: strings.Repeat("x", MinPasswordLen),
+		Role:     RoleMember,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	owner := user.ID
+	collab := Track{
+		ID:          "tr-collab-1",
+		Path:        "vault/collab/Heavy.flac",
+		Title:       "Heavy",
+		Artist:      "Linkin Park, Kiiara",
+		Album:       "One More Light",
+		Codec:       "flac",
+		ContentHash: "h-heavy",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner,
+	}
+	mustUpsert(t, db, collab)
+	if err := ReconcileCollabAlbumArtist(db, &collab); err != nil {
+		t.Fatal(err)
+	}
+
+	lead := Track{
+		ID:          "tr-lead-1",
+		Path:        "vault/collab/OneMoreLight.flac",
+		Title:       "One More Light",
+		Artist:      "Linkin Park",
+		Album:       "One More Light",
+		Codec:       "flac",
+		ContentHash: "h-oml",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner,
+	}
+	mustUpsert(t, db, lead)
+	if err := ReconcileCollabAlbumArtist(db, &lead); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCollab, err := GetTrack(db, "tr-collab-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCollab.AlbumArtist != "Linkin Park" || gotCollab.Artist != "Linkin Park, Kiiara" {
+		t.Fatalf("got collab artist=%q album_artist=%q", gotCollab.Artist, gotCollab.AlbumArtist)
+	}
+
+	albums, total, err := ListAlbumsScoped(db, owner, ScopePersonal, "", "name", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(albums) != 1 || albums[0].Artist != "Linkin Park" || albums[0].TrackCount != 2 {
+		t.Fatalf("albums = %+v (total=%d), want single merged One More Light album", albums, total)
+	}
+
+	// Ensure band names with commas stay untouched when no matching lead artist exists.
+	tyler := Track{
+		ID:          "tr-tyler-1",
+		Path:        "vault/collab/Earfquake.flac",
+		Title:       "EARFQUAKE",
+		Artist:      "Tyler, The Creator",
+		Album:       "IGOR",
+		Codec:       "flac",
+		ContentHash: "h-igor",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner,
+	}
+	mustUpsert(t, db, tyler)
+	if err := ReconcileCollabAlbumArtist(db, &tyler); err != nil {
+		t.Fatal(err)
+	}
+	gotTyler, err := GetTrack(db, "tr-tyler-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTyler.AlbumArtist != "" || gotTyler.Artist != "Tyler, The Creator" {
+		t.Fatalf("tyler unexpectedly modified: artist=%q album_artist=%q", gotTyler.Artist, gotTyler.AlbumArtist)
+	}
+}
