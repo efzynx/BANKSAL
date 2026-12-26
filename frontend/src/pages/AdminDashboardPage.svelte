@@ -42,8 +42,8 @@
     </div>
     <a
       class="btn btn--primary only-desktop"
-      href="/admin/key?dialog=tambah"
-      onclick={(e) => linkClick(e, '/admin/key?dialog=tambah')}
+      href="/app/admin/key?dialog=tambah"
+      onclick={(e) => linkClick(e, '/app/admin/key?dialog=tambah')}
     >
       <Icon name="add" size={15} />
       <span>Tambah API Key</span>

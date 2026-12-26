@@ -1,7 +1,7 @@
 // Package auth memuat hash kata sandi (argon2id), sesi operator, CSRF, dan
 // rate limit untuk konsol.
 //
-// Sesi disimpan di memori proses (docs/ARCHITECTURE.md §9): satu operator,
+// Sesi disimpan di memori proses: satu operator,
 // restart = semua sesi keluar. Itu keputusan produk yang diterima, bukan
 // kekurangan: tidak ada tabel sesi dan tidak ada state yang perlu di-backup.
 package auth
@@ -62,7 +62,7 @@ const (
 )
 
 // Identity adalah pemilik sesi: akun yang lolos verifikasi di tabel users
-// (docs/ARCHITECTURE.md §6). Manager tidak tahu isi tabel users maupun aturan
+// Manager tidak tahu isi tabel users maupun aturan
 // peran; ia hanya menyimpan dan mengembalikan identitas apa adanya.
 type Identity struct {
 	// UserID adalah id baris users. 0 berarti sesi tanpa akun (sesi lama).

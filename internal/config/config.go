@@ -1,7 +1,5 @@
 // Package config memuat konfigurasi dari .env di root kerja lalu menimpanya
 // dengan environment asli, dan memvalidasi semuanya sekali di saat boot.
-//
-// Sumber kebenaran daftar field: docs/ARCHITECTURE.md §4.
 package config
 
 import (

@@ -1,6 +1,6 @@
 // Package httpx berisi helper HTTP kecil yang dipakai bersama oleh kedua
 // listener (konsol dan addon), supaya "siapa IP klien" hanya punya satu
-// definisi (docs/AUDIT-REVIEW.md §3.3, §3.6, §5.1).
+// definisi.
 package httpx
 
 import (

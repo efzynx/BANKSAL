@@ -7,7 +7,7 @@
       window.history.back();
       return;
     }
-    navigate('/player');
+    navigate('/app/player');
   }
 </script>
 

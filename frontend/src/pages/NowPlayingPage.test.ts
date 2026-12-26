@@ -153,7 +153,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
       return Promise.resolve(new Response('{}', { status: 200 }));
     });
 
-    navigate('/now');
+    navigate('/app/now');
     player.current = { ...sampleTrack };
     player.queue = [{ ...sampleTrack }];
     player.queueIndex = 0;
@@ -202,7 +202,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
       return Promise.resolve(new Response('{}', { status: 200 }));
     });
 
-    navigate('/player');
+    navigate('/app/player');
     player.current = { ...sampleTrack };
     player.queue = [{ ...sampleTrack }];
     player.queueIndex = 0;
@@ -216,7 +216,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     const dockLinks = Array.from(
       screen.getByRole('navigation', { name: 'Navigasi bawah' }).querySelectorAll('a'),
     ).map((a) => a.getAttribute('href'));
-    expect(dockLinks).not.toContain('/now');
+    expect(dockLinks).not.toContain('/app/now');
 
     // Klik mini player -> membuka Main Player overlay (<dialog> layar penuh).
     expect(player.nowOpen).toBe(false);
@@ -297,7 +297,7 @@ describe('NowPlayingPage & App mini-player visibility', () => {
       return Promise.resolve(new Response('{}', { status: 200 }));
     });
 
-    navigate('/player');
+    navigate('/app/player');
     player.current = { ...sampleTrack };
     player.queue = [
       { ...sampleTrack },

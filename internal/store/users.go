@@ -31,7 +31,7 @@ func generateRandomUserID() (int64, error) {
 	return minRandomUserID + n.Int64(), nil
 }
 
-// Akun operator (docs/ARCHITECTURE.md §5, §6). Satu akun = satu orang; key
+// Akun operator. Satu akun = satu orang; key
 // miliknya ditautkan lewat keys.user_id.
 const (
 	// MaxUsernameLen adalah panjang maksimum username dalam karakter.

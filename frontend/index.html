@@ -1,19 +1,445 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
-    <script>try{var s=localStorage.getItem("color-scheme");if(s==="dark"||s==="light"){document.querySelector('meta[name="color-scheme"]').content=s;document.documentElement.dataset.theme=s;}}catch(e){}</script>
-    <meta name="theme-color" content="#0c0c0e" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>BANKSAL · Pustaka Audio Lossless</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BANKSAL — Private Lossless Music Storage and Player</title>
+    <meta name="description" content="Store your own FLAC and ALAC collection on Cloudflare R2 or a private BYO R2 bucket, index metadata automatically, and stream lossless across web, desktop, Android, OpenSubsonic, and the BitChord addon." />
+    <link rel="canonical" href="https://banksal.my.id/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BANKSAL" />
+    <meta property="og:title" content="BANKSAL — Private Lossless Music Storage and Player" />
+    <meta property="og:description" content="Private FLAC and ALAC storage on Cloudflare R2 with direct lossless streaming and no transcoding." />
+    <meta property="og:url" content="https://banksal.my.id/" />
+    <meta property="og:image" content="https://raw.githubusercontent.com/efzynx/BANKSAL/media/og-preview.webp" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://raw.githubusercontent.com/efzynx/BANKSAL/media/og-preview.webp" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/src/public/public.css" />
+    <script type="module" src="/src/public/site.ts"></script>
+    <script type="module" src="/src/public/pricing.ts"></script>
   </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
+  <body data-page-title="meta.title.home">
+    <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap site-header__inner">
+        <a class="brand" href="/">
+          <svg width="28" height="28" viewBox="0 0 200 200" role="img" aria-label="BANKSAL">
+            <rect width="200" height="200" rx="46" fill="#1B1410" />
+            <g transform="translate(17 5) scale(.72)">
+              <rect x="44" y="26" width="26" height="208" rx="13" fill="#F5A524" />
+              <circle cx="57" cy="40" r="5" fill="#1B1410" />
+              <circle cx="124" cy="82" r="46" fill="#F5A524" />
+              <g fill="none" stroke="#1B1410" stroke-opacity="0.3" stroke-width="2">
+                <circle cx="124" cy="82" r="37" />
+                <circle cx="124" cy="82" r="28" />
+              </g>
+              <circle cx="124" cy="82" r="16" fill="#1B1410" />
+              <circle cx="124" cy="82" r="3" fill="#F5A524" />
+              <circle cx="132" cy="180" r="54" fill="#F5A524" />
+              <g fill="none" stroke="#1B1410" stroke-opacity="0.3" stroke-width="2">
+                <circle cx="132" cy="180" r="45" />
+                <circle cx="132" cy="180" r="36" />
+              </g>
+              <circle cx="132" cy="180" r="20" fill="#1B1410" />
+              <circle cx="132" cy="180" r="3" fill="#F5A524" />
+            </g>
+          </svg>
+          <span class="brand__name">BANKSAL</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a class="site-nav__link" href="/pricing" data-i18n="nav.pricing">Pricing</a>
+          <a class="site-nav__link" href="/terms" data-i18n="nav.terms">Terms</a>
+          <a class="site-nav__link" href="/privacy" data-i18n="nav.privacy">Privacy</a>
+          <span class="nav-sep" aria-hidden="true"></span>
+          <div class="site-nav__actions">
+            <a class="site-nav__link" href="/masuk" data-auth-login data-i18n="nav.login">Sign In</a>
+            <div class="lang-switch" role="group" aria-label="Language">
+              <button type="button" data-set-lang="en" aria-pressed="true" class="is-active">EN</button>
+              <button type="button" data-set-lang="id" aria-pressed="false">ID</button>
+            </div>
+            <button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            </button>
+            <a class="btn btn--primary btn--sm" href="/daftar" data-auth-cta data-i18n="nav.signup">Create Account</a>
+          </div>
+        </nav>
+
+        <div class="header-utils">
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" data-set-lang="en" aria-pressed="true" class="is-active">EN</button>
+            <button type="button" data-set-lang="id" aria-pressed="false">ID</button>
+          </div>
+          <button type="button" class="icon-btn" data-theme-toggle aria-label="Switch theme">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          </button>
+          <details class="mobile-menu">
+            <summary aria-label="Menu">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </summary>
+            <div class="mobile-menu__panel" role="menu">
+              <a href="/pricing" data-i18n="nav.pricing">Pricing</a>
+              <a href="/terms" data-i18n="nav.terms">Terms</a>
+              <a href="/privacy" data-i18n="nav.privacy">Privacy</a>
+              <a href="/refund" data-i18n="footer.refund">Refund Policy</a>
+              <div class="mobile-menu__divider"></div>
+              <a href="/masuk" data-auth-login data-i18n="nav.login">Sign In</a>
+              <a class="btn btn--primary btn--sm" href="/daftar" data-auth-cta data-i18n="nav.signup">Create Account</a>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="scroll-progress" aria-hidden="true"></div>
+    </header>
+
+    <main id="main" class="wrap site-main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero__copy">
+          <h1 id="hero-title" class="t-hero" data-i18n="hero.title">Private storage and lossless playback for FLAC and ALAC</h1>
+          <p class="t-body-lg muted" data-i18n="hero.lead">
+            Upload your own audio files to Cloudflare R2 or a private BYO R2 bucket, index metadata automatically, and stream without transcoding across web, desktop, Android, OpenSubsonic, and the BitChord addon.
+          </p>
+          <div class="hero__actions">
+            <a class="btn btn--primary" href="/daftar" data-auth-cta data-i18n="hero.cta_primary">Create Account</a>
+            <a class="btn btn--secondary" href="/pricing" data-i18n="hero.cta_pricing">View Pricing</a>
+            <a class="link t-body-sm" href="/masuk" data-i18n="hero.cta_login">Already have an account</a>
+          </div>
+          <dl class="hero__specs">
+            <div class="hero__spec-row">
+              <dt data-i18n="hero.spec_format">Formats</dt>
+              <dd>FLAC, ALAC, WAV, M4A, MP3, OGG</dd>
+            </div>
+            <div class="hero__spec-row">
+              <dt data-i18n="hero.spec_storage">Storage</dt>
+              <dd>Cloudflare R2 &amp; BYO R2 (AES-256-GCM)</dd>
+            </div>
+            <div class="hero__spec-row">
+              <dt data-i18n="hero.spec_protocol">Protocols</dt>
+              <dd>HTTP 206 Range, OpenSubsonic, Addon :8081</dd>
+            </div>
+            <div class="hero__spec-row">
+              <dt data-i18n="hero.spec_source">Source</dt>
+              <dd>GPL-3.0 · <a class="link" href="https://github.com/efzynx/BANKSAL" target="_blank" rel="noopener noreferrer">github.com/efzynx/BANKSAL</a></dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="hero__stage">
+          <div class="stage-pair">
+            <div class="stage-desk">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" width="1600" height="900" alt="Banksal Player Desktop dark mode showing turntable and queue" fetchpriority="high" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/main-player.webp" width="1600" height="900" alt="Banksal Player Desktop Retro Sage light mode showing turntable and queue" fetchpriority="high" decoding="async" />
+            </div>
+            <div class="stage-phone">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/mainplayer.webp" width="720" height="1560" alt="Banksal Player Android dark mode" fetchpriority="high" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/mainplayer.webp" width="720" height="1560" alt="Banksal Player Android light mode" fetchpriority="high" decoding="async" />
+            </div>
+          </div>
+          <span class="stage-caption" data-i18n="hero.stage_caption">Banksal Player Desktop &amp; Android · theme follows system preference</span>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="workbench-heading" data-reveal>
+        <div class="section__head">
+          <h2 id="workbench-heading" class="t-display-sm" data-i18n="wb.heading">Application interface</h2>
+          <p class="t-body-sm muted" data-i18n="wb.sub">Select a section to inspect live captures matching your active theme.</p>
+        </div>
+
+        <div class="workbench">
+          <input class="workbench__input" type="radio" name="wb" id="wb-player" />
+          <input class="workbench__input" type="radio" name="wb" id="wb-browse" checked />
+          <input class="workbench__input" type="radio" name="wb" id="wb-vault" />
+          <input class="workbench__input" type="radio" name="wb" id="wb-settings" />
+          <input class="workbench__input" type="radio" name="wb" id="wb-stats" />
+
+          <div class="workbench__frame">
+            <figure class="workbench__panel" data-wb="player">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" width="1600" height="900" alt="Banksal Player Desktop playback view in dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/main-player.webp" width="1600" height="900" alt="Banksal Player Desktop playback view in light mode" loading="lazy" decoding="async" />
+            </figure>
+            <figure class="workbench__panel" data-wb="browse">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" width="1600" height="900" alt="Banksal Player Desktop album library in dark mode" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/browse.webp" width="1600" height="900" alt="Banksal Player Desktop album library in light mode" decoding="async" />
+            </figure>
+            <figure class="workbench__panel" data-wb="vault">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/vault.webp" width="1600" height="900" alt="Personal Vault management in dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/vault.webp" width="1600" height="900" alt="Personal Vault management in light mode" loading="lazy" decoding="async" />
+            </figure>
+            <figure class="workbench__panel" data-wb="settings">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/settings.webp" width="1600" height="900" alt="Audio and display settings in dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/settings.webp" width="1600" height="900" alt="Audio and display settings in light mode" loading="lazy" decoding="async" />
+            </figure>
+            <figure class="workbench__panel" data-wb="stats">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/profile-overview.webp" width="1600" height="900" alt="Profile and listening statistics in dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/profile-statistik.webp" width="1600" height="900" alt="Profile and listening statistics in light mode" loading="lazy" decoding="async" />
+            </figure>
+          </div>
+
+          <div class="workbench__side">
+            <div class="workbench__tabs" role="tablist" aria-label="Application captures">
+              <label class="workbench__tab" for="wb-player"><span data-i18n="wb.tab_player">Player &amp; Lyrics</span><span class="workbench__tab-idx">01</span></label>
+              <label class="workbench__tab" for="wb-browse"><span data-i18n="wb.tab_browse">Album Library</span><span class="workbench__tab-idx">02</span></label>
+              <label class="workbench__tab" for="wb-vault"><span data-i18n="wb.tab_vault">Personal Vault</span><span class="workbench__tab-idx">03</span></label>
+              <label class="workbench__tab" for="wb-settings"><span data-i18n="wb.tab_settings">Audio &amp; Settings</span><span class="workbench__tab-idx">04</span></label>
+              <label class="workbench__tab" for="wb-stats"><span data-i18n="wb.tab_stats">Profile &amp; Statistics</span><span class="workbench__tab-idx">05</span></label>
+            </div>
+
+            <p class="workbench__note" data-wb="player" data-i18n="wb.note_player">Primary playback view featuring the turntable platter, track queue, synchronized lyrics, and direct audio output selection.</p>
+            <p class="workbench__note" data-wb="browse" data-i18n="wb.note_browse">Filter your library by All, Local, Global, or Vault source. Album covers shown are personal files used for documentation.</p>
+            <p class="workbench__note" data-wb="vault" data-i18n="wb.note_vault">Chunked uploads with per-file pause and resume, visibility controls (Private, Public stream, Public download), and track metadata editing.</p>
+            <p class="workbench__note" data-wb="settings" data-i18n="wb.note_settings">Bit-perfect mode, gapless playback, ReplayGain, UI scaling, VU meters, Hi-Fi Dark or Retro Sage themes, and color scheme presets.</p>
+            <p class="workbench__note" data-wb="stats" data-i18n="wb.note_stats">Daily to yearly listening history computed from server records, top artists, and instant multi-account switching in one profile.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="storage-band" aria-labelledby="storage-heading" data-reveal>
+        <div>
+          <h2 id="storage-heading" class="t-display-sm" data-i18n="storage.heading">Upload pipeline and storage isolation</h2>
+          <ol class="pipeline-list">
+            <li class="pipeline-item">
+              <span class="pipeline-num">01</span>
+              <div>
+                <strong data-i18n="storage.s1_title">Chunked upload</strong>
+                <span data-i18n="storage.s1_desc">FLAC, ALAC, WAV, or M4A files upload in chunks into your Personal Vault or BYO R2 bucket without altering the original file.</span>
+              </div>
+            </li>
+            <li class="pipeline-item">
+              <span class="pipeline-num">02</span>
+              <div>
+                <strong data-i18n="storage.s2_title">Metadata indexing</strong>
+                <span data-i18n="storage.s2_desc">SQLite FTS5 indexes titles, artists, albums, audio specs, and normalized LRC lyrics for fast search across clients.</span>
+              </div>
+            </li>
+            <li class="pipeline-item">
+              <span class="pipeline-num">03</span>
+              <div>
+                <strong data-i18n="storage.s3_title">HTTP Range streaming</strong>
+                <span data-i18n="storage.s3_desc">Audio streams in HMAC-signed 206 Partial Content chunks directly from R2 with no transcoding.</span>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div>
+          <div class="card card--flush">
+            <div class="table-wrap">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-i18n="storage.th_space">Space</th>
+                    <th scope="col" data-i18n="storage.th_location">Location</th>
+                    <th scope="col" data-i18n="storage.th_quota">Stream quota</th>
+                    <th scope="col" data-i18n="storage.th_addon">Addon :8081</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td data-label="Space" data-i18n-label="storage.th_space"><strong data-i18n="storage.r1_space">Global</strong></td>
+                    <td class="mono" data-label="Location" data-i18n-label="storage.th_location" data-i18n="storage.r1_loc">Primary server R2</td>
+                    <td data-label="Stream quota" data-i18n-label="storage.th_quota" data-i18n="storage.r1_quota">Follows account quota</td>
+                    <td data-label="Addon :8081" data-i18n-label="storage.th_addon" data-i18n="storage.r1_addon">Yes</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Space" data-i18n-label="storage.th_space"><span class="vault-label" data-i18n="storage.r2_space">Personal Vault</span></td>
+                    <td class="mono" data-label="Location" data-i18n-label="storage.th_location" data-i18n="storage.r2_loc">Server R2 (isolated)</td>
+                    <td data-label="Stream quota" data-i18n-label="storage.th_quota" data-i18n="storage.r2_quota">Exempt from global quota</td>
+                    <td data-label="Addon :8081" data-i18n-label="storage.th_addon" data-i18n="storage.r2_addon">No</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Space" data-i18n-label="storage.th_space"><span class="vault-label" data-i18n="storage.r3_space">BYO R2</span></td>
+                    <td class="mono" data-label="Location" data-i18n-label="storage.th_location" data-i18n="storage.r3_loc">User-owned R2 bucket</td>
+                    <td data-label="Stream quota" data-i18n-label="storage.th_quota" data-i18n="storage.r3_quota">Direct presigned</td>
+                    <td data-label="Addon :8081" data-i18n-label="storage.th_addon" data-i18n="storage.r3_addon">No</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <p class="table-foot" data-i18n="storage.foot">
+            BYO R2 credentials are encrypted with AES-256-GCM. Vault files stay private by default; Public stream or Public download requires explicit owner action.
+          </p>
+        </div>
+      </section>
+
+      <section class="clients-band" aria-labelledby="clients-heading" data-reveal>
+        <div>
+          <h2 id="clients-heading" class="t-display-sm" data-i18n="clients.heading">Clients and protocols</h2>
+          <p class="t-body-sm muted clients-lead" data-i18n="clients.lead">Access the same music library from a browser, native desktop and mobile apps, or compatible third-party players.</p>
+          <dl class="spec-list">
+            <div class="spec-list__item">
+              <dt data-i18n="clients.web_dt">Web Console / PWA</dt>
+              <dd data-i18n="clients.web_dd">/app/* with Hi-Fi Dark and Retro Sage themes, Vault management, synced lyrics, and offline app shell.</dd>
+            </div>
+            <div class="spec-list__item">
+              <dt data-i18n="clients.desk_dt">Desktop (Rust + GPUI)</dt>
+              <dd data-i18n="clients.desk_dd">Linux and Windows client with GPU-accelerated UI, lossless playback, local cache, listening statistics, and system tray.</dd>
+            </div>
+            <div class="spec-list__item">
+              <dt data-i18n="clients.mob_dt">Android (arm64-v8a)</dt>
+              <dd data-i18n="clients.mob_dd">USB-OTG Direct UAC1/UAC2 bit-perfect output, 10-band GEQ, PEQ, AutoEQ, and MediaStore offline export.</dd>
+            </div>
+            <div class="spec-list__item">
+              <dt data-i18n="clients.sub_dt">OpenSubsonic</dt>
+              <dd data-i18n="clients.sub_dd">/rest/* endpoint with dedicated tokens for compatible third-party clients.</dd>
+            </div>
+            <div class="spec-list__item">
+              <dt data-i18n="clients.addon_dt">BitChord Addon</dt>
+              <dd data-i18n="clients.addon_dd">Dedicated listener on port :8081 using bks_live_* keys (Global catalog only).</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="phone-trio">
+          <figure class="phone-tile">
+            <div class="phone-tile__frame">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/home.webp" width="720" height="1560" alt="Banksal Player Android home screen dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/home.webp" width="720" height="1560" alt="Banksal Player Android home screen light mode" loading="lazy" decoding="async" />
+            </div>
+            <figcaption data-i18n="clients.cap_home">Home</figcaption>
+          </figure>
+          <figure class="phone-tile phone-tile--raised">
+            <div class="phone-tile__frame">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/mainplayer.webp" width="720" height="1560" alt="Banksal Player Android playback screen dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/mainplayer.webp" width="720" height="1560" alt="Banksal Player Android playback screen light mode" loading="lazy" decoding="async" />
+            </div>
+            <figcaption data-i18n="clients.cap_player">Player</figcaption>
+          </figure>
+          <figure class="phone-tile">
+            <div class="phone-tile__frame">
+              <img class="shot-img shot-img--dark" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/dark/statistik.webp" width="720" height="1560" alt="Banksal Player Android listening statistics dark mode" loading="lazy" decoding="async" />
+              <img class="shot-img shot-img--light" src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/mobile/light/statistik.webp" width="720" height="1560" alt="Banksal Player Android listening statistics light mode" loading="lazy" decoding="async" />
+            </div>
+            <figcaption data-i18n="clients.cap_stats">Statistics</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="self-host" class="selfhost-band" aria-labelledby="selfhost-heading" data-reveal>
+        <div class="selfhost-copy">
+          <h2 id="selfhost-heading" class="t-display-sm" data-i18n="selfhost.heading">Open source. Run it on your own server.</h2>
+          <p class="t-body-sm muted" data-i18n="selfhost.lead">
+            BANKSAL runs the exact same software under the GPL-3.0 license and is free to self-host. Paid plans cover only the managed hosted service (server maintenance, storage, and operations).
+          </p>
+          <div class="selfhost-links">
+            <a class="link" href="https://github.com/efzynx/BANKSAL" target="_blank" rel="noopener noreferrer" data-i18n="selfhost.link_repo">github.com/efzynx/BANKSAL</a>
+            <a class="link" href="https://github.com/efzynx/BANKSAL#readme" target="_blank" rel="noopener noreferrer" data-i18n="selfhost.link_readme">README</a>
+            <a class="link" href="https://github.com/efzynx/BANKSAL/blob/main/docs/DEPLOY.md" target="_blank" rel="noopener noreferrer" data-i18n="selfhost.link_deploy">Deployment guide (docs/DEPLOY.md)</a>
+          </div>
+        </div>
+
+        <div class="card card--flush">
+          <ol class="req-list" aria-label="Self-host requirements">
+            <li class="req-item">
+              <span class="pipeline-num">01</span>
+              <div>
+                <strong data-i18n="selfhost.r1_title">VPS</strong>
+                <span data-i18n="selfhost.r1_desc">Linux server running the single Go binary for the console, API, and addon listener.</span>
+              </div>
+            </li>
+            <li class="req-item">
+              <span class="pipeline-num">02</span>
+              <div>
+                <strong data-i18n="selfhost.r2_title">Cloudflare R2 bucket</strong>
+                <span data-i18n="selfhost.r2_desc">S3-compatible bucket and credentials for audio storage and optional Stream Worker.</span>
+              </div>
+            </li>
+            <li class="req-item">
+              <span class="pipeline-num">03</span>
+              <div>
+                <strong data-i18n="selfhost.r3_title">Domain and HTTPS</strong>
+                <span data-i18n="selfhost.r3_desc">Public domain with TLS termination for the web console, API, and native clients.</span>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="section pricing-band" aria-labelledby="pricing-heading" data-reveal>
+        <div class="section__head section__head--row">
+          <div class="section__head">
+            <h2 id="pricing-heading" class="t-display-sm" data-i18n="pricing.heading">Plans and pricing</h2>
+            <p class="t-body-sm muted" data-i18n="pricing.sub">Plan names, IDR rates, and quotas sync directly from active server configuration (GET /api/v1/billing/plans).</p>
+          </div>
+          <a class="btn btn--secondary btn--sm" href="/pricing" data-i18n="pricing.compare">Full comparison</a>
+        </div>
+
+        <div id="landing-plans" class="pr-grid" data-plans-grid data-plans-mode="summary"><!-- BILLING_SNAPSHOT_SUMMARY --></div>
+        <p class="pricing-footnote">
+          <span data-i18n="pricing.selfhost_note_lead">Self-hosting the same GPL-3.0 software on your own server is free.</span>
+          <a class="link" href="#self-host" data-i18n="pricing.selfhost_note_link">See self-host requirements</a>
+        </p>
+        <noscript>
+          <div class="card">
+            <p class="t-body-sm muted">Open <a class="link" href="/pricing">/pricing</a> or <a class="link" href="/app/paket">/app/paket</a> after signing in to view current IDR plan rates.</p>
+          </div>
+        </noscript>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="site-footer__grid">
+          <div class="site-footer__col">
+            <a class="brand" href="/">
+              <svg width="24" height="24" viewBox="0 0 200 200" role="img" aria-label="BANKSAL">
+                <rect width="200" height="200" rx="46" fill="#1B1410" />
+                <g transform="translate(17 5) scale(.72)">
+                  <rect x="44" y="26" width="26" height="208" rx="13" fill="#F5A524" />
+                  <circle cx="57" cy="40" r="5" fill="#1B1410" />
+                  <circle cx="124" cy="82" r="46" fill="#F5A524" />
+                  <circle cx="124" cy="82" r="16" fill="#1B1410" />
+                  <circle cx="124" cy="82" r="3" fill="#F5A524" />
+                  <circle cx="132" cy="180" r="54" fill="#F5A524" />
+                  <circle cx="132" cy="180" r="20" fill="#1B1410" />
+                  <circle cx="132" cy="180" r="3" fill="#F5A524" />
+                </g>
+              </svg>
+              <span class="brand__name">BANKSAL</span>
+            </a>
+            <p class="t-body-sm muted" data-i18n="footer.disclaimer">
+              Private music storage and playback software for user-owned audio files, not a licensed music streaming catalog.
+            </p>
+          </div>
+
+          <div class="site-footer__col">
+            <span class="t-label-sm" data-i18n="footer.nav_title">Navigation</span>
+            <ul class="site-footer__links">
+              <li><a href="/pricing" data-i18n="nav.pricing">Pricing</a></li>
+              <li><a href="/masuk" data-i18n="nav.login">Sign In</a></li>
+              <li><a href="/daftar" data-i18n="nav.signup">Create Account</a></li>
+              <li><a href="/app/player" data-i18n="nav.open_app">Open App</a></li>
+              <li><a href="https://github.com/efzynx/BANKSAL" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a></li>
+              <li><a href="https://github.com/efzynx/BANKSAL/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="nav.license">License (GPL-3.0)</a></li>
+            </ul>
+          </div>
+
+          <div class="site-footer__col">
+            <span class="t-label-sm" data-i18n="footer.legal_title">Legal &amp; contact</span>
+            <ul class="site-footer__links">
+              <li><a href="/terms" data-i18n="footer.terms">Terms of Service</a></li>
+              <li><a href="/privacy" data-i18n="footer.privacy">Privacy Policy</a></li>
+              <li><a href="/refund" data-i18n="footer.refund">Refund Policy</a></li>
+              <li><a href="mailto:admin@banksal.my.id">admin@banksal.my.id</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="site-footer__bottom">
+          <span data-i18n="footer.operator">Operated by efzyn (Ahmad Fauzan Adiman) · Indonesia</span>
+          <span class="mono">banksal.my.id</span>
+        </div>
+      </div>
+    </footer>
   </body>
 </html>

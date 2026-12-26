@@ -92,7 +92,7 @@
         Klik ikon unduh offline pada track, album, atau playlist untuk menyimpannya di perangkat ini.
       </p>
       <div class="form-actions" style="justify-content:center;">
-        <button type="button" class="btn btn--primary" onclick={() => navigate('/player')}>
+        <button type="button" class="btn btn--primary" onclick={() => navigate('/app/player')}>
           <Icon name="library_music" size={16} />
           <span>Jelajah Pustaka</span>
         </button>

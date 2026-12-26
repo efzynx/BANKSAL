@@ -8,17 +8,14 @@
   import { resetStorageJobStore } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
   import { resetPlayer } from '../lib/player.svelte';
-  import { navigate, linkClick } from '../lib/router.svelte';
+  import { navigate, linkClick, normalizeAppNext } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
   let { addAccountMode = false }: { addAccountMode?: boolean } = $props();
 
   let backUrl = $derived.by(() => {
     const sp = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-    const next = sp.get('next') ?? '';
-    return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/daftar')
-      ? next
-      : dashboardPath();
+    return normalizeAppNext(sp.get('next')) ?? dashboardPath();
   });
 
   let loginHref = $derived(
@@ -94,7 +91,8 @@
         showToast(`Akun baru @${res.user?.username || u} ditambahkan.`, 'success');
       }
       const target =
-        addAccountMode && !(res.user?.role !== 'owner' && backUrl.startsWith('/admin'))
+        addAccountMode &&
+        !(res.user?.role !== 'owner' && (backUrl === '/app/admin' || backUrl.startsWith('/app/admin/')))
           ? backUrl
           : dashboardPath();
       navigate(target, { replace: true });

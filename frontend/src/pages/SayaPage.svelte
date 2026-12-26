@@ -460,7 +460,7 @@
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--primary" href="/paket" onclick={(e) => linkClick(e, '/paket')}>
+      <a class="btn btn--primary" href="/app/paket" onclick={(e) => linkClick(e, '/app/paket')}>
         <Icon name="verified_user" size={15} />
         <span>Paket &amp; Donasi</span>
       </a>
@@ -470,8 +470,8 @@
       </button>
       <a
         class="btn btn--primary"
-        href="/saya/key"
-        onclick={(e) => linkClick(e, '/saya/key')}
+        href="/app/saya/key"
+        onclick={(e) => linkClick(e, '/app/saya/key')}
       >
         <Icon name="add" size={15} />
         <span>Buat key</span>
@@ -855,8 +855,8 @@
         </div>
         <a
           class="btn btn--secondary btn--sm"
-          href="/saya/key"
-          onclick={(e) => linkClick(e, '/saya/key')}
+          href="/app/saya/key"
+          onclick={(e) => linkClick(e, '/app/saya/key')}
         >
           Kelola
         </a>
@@ -884,8 +884,8 @@
                 <td>
                   <a
                     class="t-label-sm accent-ink"
-                    href="/saya/key"
-                    onclick={(e) => linkClick(e, '/saya/key')}
+                    href="/app/saya/key"
+                    onclick={(e) => linkClick(e, '/app/saya/key')}
                   >
                     Kelola
                   </a>
@@ -911,8 +911,8 @@
                 <span class="key-card__actions">
                   <a
                     class="btn btn--secondary btn--sm"
-                    href="/saya/key"
-                    onclick={(e) => linkClick(e, '/saya/key')}
+                    href="/app/saya/key"
+                    onclick={(e) => linkClick(e, '/app/saya/key')}
                   >
                     Kelola
                   </a>
@@ -928,7 +928,7 @@
           text="Buat key pertama untuk memasang addon di pemutar eksternal. Kode key tampil sekali saat dibuat."
           actionLabel="Buat key"
           actionIcon="add"
-          onAction={() => navigate('/saya/key')}
+          onAction={() => navigate('/app/saya/key')}
         />
       {/if}
     </section>

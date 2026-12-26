@@ -1,7 +1,5 @@
 // Package store membuka database SQLite (modernc, pure Go) dan menjalankan
 // migrasi forward-only berbasis PRAGMA user_version.
-//
-// Skema acuan: docs/ARCHITECTURE.md §5.
 package store
 
 import (
@@ -45,7 +43,7 @@ type migrationStep struct {
 // Saat menambah migrasi baru, tambahkan satu entri di akhir slice dan naikkan
 // SchemaVersion agar selalu sama dengan len(migrations).
 var migrations = []migrationStep{
-	// → versi 1 (docs/ARCHITECTURE.md §5).
+	// → versi 1.
 	{ddl: `
 CREATE TABLE keys (
   id            INTEGER PRIMARY KEY,
@@ -100,7 +98,7 @@ CREATE INDEX usage_ip_day ON usage_ip(day, ip_hash);
 CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
 `,
 	},
-	// → versi 3: katalog pustaka sendiri (docs/ARCHITECTURE.md §5, §16).
+	// → versi 3: katalog pustaka sendiri.
 	//
 	// FTS5 memakai external content: indeks tidak menyimpan salinan teks, tapi
 	// membaca dari `tracks` lewat rowid. Karena `tracks` ber-PK TEXT, rowid
@@ -157,7 +155,7 @@ CREATE TRIGGER tracks_au AFTER UPDATE ON tracks BEGIN
 END;
 `,
 	},
-	// → versi 4: akun operator (docs/ARCHITECTURE.md §5, §6).
+	// → versi 4: akun operator.
 	//
 	// Aditif: tabel baru + satu kolom nullable di `keys` untuk baris lama.
 	// `username` memakai COLLATE NOCASE supaya `owner` dan `Owner` adalah akun

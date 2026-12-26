@@ -32,26 +32,26 @@
   import { resumeStorageJob, resetStorageJobStore } from './lib/storageJob.svelte';
   import { resetStorageUploadStore } from './lib/storageUpload.svelte';
   import { resetPlayer } from './lib/player.svelte';
-  import { router, startRouter, navigate } from './lib/router.svelte';
+  import { router, startRouter, navigate, normalizeAppNext } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
 
   const PAGE_TITLES: Record<string, string> = {
-    '/': 'Masuk · BANKSAL',
     '/masuk': 'Masuk · BANKSAL',
     '/daftar': 'Daftar · BANKSAL',
-    '/player': 'Pustaka Lossless · BANKSAL',
-    '/now': 'Now Playing · BANKSAL',
-    '/koleksi': 'Koleksi Pribadi · BANKSAL',
-    '/vault': 'Vault Pribadi & BYO R2 · BANKSAL',
-    '/offline': 'Pustaka Offline PWA · BANKSAL',
-    '/paket': 'Paket & Donasi · BANKSAL',
-    '/saya': 'Ringkasan Saya · BANKSAL',
-    '/saya/key': 'API Key Saya · BANKSAL',
-    '/admin': 'Ringkasan Admin · BANKSAL',
-    '/admin/key': 'API Key · BANKSAL',
-    '/admin/pengguna': 'Pengguna · BANKSAL',
-    '/admin/pengaturan': 'Pengaturan · BANKSAL',
-    '/admin/storage': 'Penyimpanan · BANKSAL',
+    '/app': 'Pustaka Lossless · BANKSAL',
+    '/app/player': 'Pustaka Lossless · BANKSAL',
+    '/app/now': 'Now Playing · BANKSAL',
+    '/app/koleksi': 'Koleksi Pribadi · BANKSAL',
+    '/app/vault': 'Vault Pribadi & BYO R2 · BANKSAL',
+    '/app/offline': 'Pustaka Offline PWA · BANKSAL',
+    '/app/paket': 'Paket & Donasi · BANKSAL',
+    '/app/saya': 'Ringkasan Saya · BANKSAL',
+    '/app/saya/key': 'API Key Saya · BANKSAL',
+    '/app/admin': 'Ringkasan Admin · BANKSAL',
+    '/app/admin/key': 'API Key · BANKSAL',
+    '/app/admin/pengguna': 'Pengguna · BANKSAL',
+    '/app/admin/pengaturan': 'Pengaturan · BANKSAL',
+    '/app/admin/storage': 'Penyimpanan · BANKSAL',
   };
 
   onMount(() => {
@@ -82,35 +82,43 @@
 
     if (session.loading) return;
 
+    if (path === '/app') {
+      navigate(dashboardPath(), { replace: true });
+      return;
+    }
+
     if (!session.authenticated) {
-      if (path !== '/masuk' && path !== '/daftar' && path !== '/' && path !== '/paket') {
+      if (path !== '/masuk' && path !== '/daftar' && path !== '/app/paket') {
         const intended = `${path}${router.search || ''}`;
         navigate(`/masuk?next=${encodeURIComponent(intended)}`, { replace: true });
       }
       return;
     }
 
-    if ((path === '/' || path === '/masuk' || path === '/daftar') && !isAddAccountRoute) {
+    if ((path === '/masuk' || path === '/daftar') && !isAddAccountRoute) {
       const sp = new URLSearchParams(router.search);
-      const next = sp.get('next') ?? '';
-      const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : dashboardPath();
-      navigate(safeNext, { replace: true });
+      const safeNext = normalizeAppNext(sp.get('next')) ?? dashboardPath();
+      const target =
+        !isOwner() && (safeNext === '/app/admin' || safeNext.startsWith('/app/admin/'))
+          ? dashboardPath()
+          : safeNext;
+      navigate(target, { replace: true });
     }
   });
 
   let path = $derived(router.pathname);
-  let adminRoute = $derived(path === '/admin' || path.startsWith('/admin/'));
+  let adminRoute = $derived(path === '/app/admin' || path.startsWith('/app/admin/'));
 </script>
 
 {#if session.loading}
   <main class="auth" id="main">
     <div class="loading-shell">Memeriksa sesi...</div>
   </main>
-{:else if path === '/paket'}
+{:else if path === '/app/paket'}
   {#key session.user?.id ?? 0}
     <PricingPage />
   {/key}
-{:else if !session.authenticated || path === '/' || path === '/masuk' || path === '/daftar'}
+{:else if !session.authenticated || path === '/masuk' || path === '/daftar'}
   {#if path === '/daftar' && session.server.registration_open === true}
     <RegisterPage addAccountMode={isAddAccountRoute && session.authenticated} />
   {:else if path === '/daftar'}
@@ -127,35 +135,35 @@
             <h1 class="t-display-lg">Akses ditolak</h1>
             <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
           </div>
-          <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+          <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/player')}>
             Kembali ke pemutar
           </button>
         </div>
         <Alert kind="error" text="Halaman ini hanya untuk operator." />
       </AppShell>
-    {:else if path === '/player'}
+    {:else if path === '/app/player'}
       <PlayerPage />
-    {:else if path === '/now'}
+    {:else if path === '/app/now'}
       <NowPlayingPage />
-    {:else if path === '/koleksi'}
+    {:else if path === '/app/koleksi'}
       <CollectionsPage />
-    {:else if path === '/vault'}
+    {:else if path === '/app/vault'}
       <VaultPage />
-    {:else if path === '/offline'}
+    {:else if path === '/app/offline'}
       <OfflinePage />
-    {:else if path === '/saya'}
+    {:else if path === '/app/saya'}
       <SayaPage />
-    {:else if path === '/saya/key'}
+    {:else if path === '/app/saya/key'}
       <SayaKeysPage />
-    {:else if path === '/admin'}
+    {:else if path === '/app/admin'}
       <AdminDashboardPage />
-    {:else if path === '/admin/key'}
+    {:else if path === '/app/admin/key'}
       <AdminKeysPage />
-    {:else if path === '/admin/pengguna'}
+    {:else if path === '/app/admin/pengguna'}
       <AdminUsersPage />
-    {:else if path === '/admin/pengaturan'}
+    {:else if path === '/app/admin/pengaturan'}
       <AdminSettingsPage />
-    {:else if path === '/admin/storage'}
+    {:else if path === '/app/admin/storage'}
       <AdminStoragePage />
     {:else}
       <AppShell nav="player" active="player">
@@ -164,7 +172,7 @@
             <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
             <p class="t-body-lg muted">Alamat ini bukan bagian dari BANKSAL.</p>
           </div>
-          <button type="button" class="btn btn--secondary" onclick={() => navigate('/player')}>
+          <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/player')}>
             Kembali ke pemutar
           </button>
         </div>
@@ -173,9 +181,9 @@
   {/key}
 {/if}
 
-{#if session.authenticated && path !== '/masuk'}
+{#if session.authenticated && path !== '/masuk' && path !== '/daftar'}
   {#key session.user?.id ?? 0}
-    {#if path !== '/now'}
+    {#if path !== '/app/now'}
       <PlayerBar />
     {/if}
     <NowPlayingOverlay />

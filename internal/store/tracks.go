@@ -139,7 +139,7 @@ type Cover struct {
 var ErrCoverNotFound = errors.New("store: sampul tidak ditemukan")
 
 // DurationSeconds adalah durasi dalam detik bulat — satuan yang dipakai
-// protokol BitChord (docs/ARCHITECTURE.md §8.2).
+// protokol BitChord.
 func (t Track) DurationSeconds() int64 {
 	if t.DurationMS <= 0 {
 		return 0

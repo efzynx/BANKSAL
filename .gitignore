@@ -6,3 +6,7 @@ data/
 bin/
 __pycache__/
 *.pyc
+design/
+MIGRATION.md
+BANKSAL-agent-prompt.md
+stream-worker/.wrangler/

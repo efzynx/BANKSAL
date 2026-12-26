@@ -58,7 +58,7 @@ var (
 var base32Lower = base32.NewEncoding(keyAlphabet).WithPadding(base32.NoPadding)
 
 // Status adalah status turunan sebuah key. Urutannya mengikat: dicabut menang
-// atas kedaluwarsa (docs/ARCHITECTURE.md §2).
+// atas kedaluwarsa.
 type Status string
 
 const (
@@ -138,7 +138,7 @@ type Credential struct {
 // keysVersion bertambah setiap baris tabel keys berubah (buat, ubah, cabut,
 // pulihkan, hapus, cabut semua). Pembaca yang meng-cache hasil FindByKey
 // membandingkan nomor ini dengan snapshot terakhirnya; beda berarti cache
-// basi (docs/AUDIT-REVIEW.md §5.2).
+// basi.
 var keysVersion atomic.Uint64
 
 // KeysVersion adalah nomor generasi tabel keys saat ini. Naik monoton; tidak

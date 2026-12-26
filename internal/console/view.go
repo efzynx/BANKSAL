@@ -245,7 +245,7 @@ type ChartPoint struct {
 }
 
 // TopVM adalah satu baris panel "IP paling aktif". ID selalu hash, karena IP
-// mentah tidak pernah disimpan (docs/ARCHITECTURE.md §5).
+// mentah tidak pernah disimpan.
 type TopVM struct {
 	ID     string
 	Full   string

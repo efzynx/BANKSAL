@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /pricing
+Allow: /terms
+Allow: /privacy
+Allow: /refund
+Disallow: /app/
+Disallow: /masuk
+Disallow: /daftar
+
+Sitemap: https://banksal.my.id/sitemap.xml
