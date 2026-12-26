@@ -73,17 +73,94 @@ function buildAppCsp(apiOrigins: string[], streamOrigins: string[]): string {
   ].join('; ');
 }
 
+const PUBLIC_MEDIA_ORIGIN = 'https://raw.githubusercontent.com';
+
 function buildPublicCsp(apiOrigins: string[]): string {
   const uniq = (items: string[]) => Array.from(new Set(items)).join(' ');
   return [
     "default-src 'self'",
     "script-src 'self'",
-    "img-src 'self' data:",
+    `img-src 'self' data: ${PUBLIC_MEDIA_ORIGIN}`,
     "style-src 'self'",
     `connect-src ${uniq(["'self'", ...apiOrigins])}`,
     "base-uri 'self'",
     "form-action 'self'",
   ].join('; ');
+}
+
+interface SnapshotPlan {
+  name?: string;
+  badge_color?: string;
+  description?: string;
+  price_monthly_idr?: number;
+  price_yearly_idr?: number;
+  can_stream?: boolean;
+  can_download?: boolean;
+  exempt_stream_quota?: boolean;
+  daily_track_quota?: number;
+  byo_enabled?: boolean;
+  vault_quota_gb?: number;
+  vault_unlimited?: boolean;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function formatIdr(v: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(v);
+}
+
+async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Promise<string | null> {
+  const base = apiBase.replace(/\/+$/, '');
+  if (!base) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`${base}/api/v1/billing/plans`, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { billing_enabled?: boolean; plans?: SnapshotPlan[] };
+    const plans = data.plans ?? [];
+    if (plans.length === 0) return null;
+    const colors = new Set(['neutral', 'blue', 'gold', 'emerald', 'violet', 'rose']);
+    return plans
+      .map((plan) => {
+        const name = escapeHtml(String(plan.name ?? 'Paket'));
+        const color = plan.badge_color && colors.has(plan.badge_color) ? plan.badge_color : 'neutral';
+        const price = Number(plan.price_monthly_idr ?? 0);
+        const priceLabel = price > 0 ? escapeHtml(formatIdr(price)) : 'Belum tersedia';
+        const desc = plan.description ? `<p class="t-body-sm muted">${escapeHtml(plan.description)}</p>` : '';
+        const vault = plan.vault_unlimited ? 'Vault Unlimited' : `Vault ${Number(plan.vault_quota_gb ?? 0)} GB`;
+        const stream = plan.exempt_stream_quota
+          ? 'Exempt from daily stream quota'
+          : plan.daily_track_quota && plan.daily_track_quota > 0
+            ? `Stream quota ${Number(plan.daily_track_quota)} tracks/day`
+            : `Streaming ${plan.can_stream ? 'enabled' : 'disabled'}`;
+        const dl = `Offline download ${plan.can_download ? 'enabled' : 'disabled'}`;
+        const byo = `BYO R2 ${plan.byo_enabled ? 'enabled' : 'locked'}`;
+        const cta = compact
+          ? ''
+          : `<a class="btn btn--primary btn--block" href="/app/paket"${!data.billing_enabled || price <= 0 ? ' aria-disabled="true"' : ''}>${!data.billing_enabled ? 'Billing Disabled' : price > 0 ? `Select ${name}` : 'Unavailable'}</a>`;
+        return `<article class="card pr-card"><div class="pr-card__head"><span class="tier-chip tier-chip--${color}">${name}</span><h3 class="t-display-sm">${priceLabel}</h3><span class="t-label-sm muted">per month (30 days)</span></div>${desc}<ul class="pr-list"><li>${vault}</li><li>${stream}</li><li>${dl}</li><li>${byo}</li></ul>${cta}</article>`;
+      })
+      .join('');
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function applyRouteMiddleware(req: IncomingMessage, res: ServerResponse, next: () => void) {
@@ -126,13 +203,27 @@ export default defineConfig(({ command, mode }) => {
       svelte(),
       {
         name: 'banksal-env-csp',
-        transformIndexHtml(html, ctx) {
-          const isAppEntry = ctx.filename.replace(/\\/g, '/').endsWith('/app.html');
+        async transformIndexHtml(html, ctx) {
+          const normalized = ctx.filename.replace(/\\/g, '/');
+          const isAppEntry = normalized.endsWith('/app.html');
           const cspContent = isAppEntry ? appCspContent : publicCspContent;
           const metaTag = `<meta http-equiv="Content-Security-Policy" content="${cspContent}" />`;
           const charsetMarker = '<meta charset="utf-8" />';
-          if (html.includes(charsetMarker)) {
-            return html.replace(charsetMarker, `${charsetMarker}\n    ${metaTag}`);
+          let out = html.includes(charsetMarker)
+            ? html.replace(charsetMarker, `${charsetMarker}\n    ${metaTag}`)
+            : html;
+
+          if (command === 'build' && apiOrigins.length > 0) {
+            if (normalized.endsWith('/index.html') && out.includes('<!-- BILLING_SNAPSHOT_SUMMARY -->')) {
+              const snap = await fetchBillingSnapshotHtml(apiOrigins[0], true);
+              if (snap) out = out.replace('<!-- BILLING_SNAPSHOT_SUMMARY -->', snap);
+            } else if (normalized.endsWith('/pricing.html') && out.includes('<!-- BILLING_SNAPSHOT_FULL -->')) {
+              const snap = await fetchBillingSnapshotHtml(apiOrigins[0], false);
+              if (snap) out = out.replace('<!-- BILLING_SNAPSHOT_FULL -->', snap);
+            }
+          }
+          if (out !== html) {
+            return out;
           }
           return [
             {
