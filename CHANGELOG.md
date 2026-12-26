@@ -225,7 +225,7 @@ lewat drop-in `systemctl --user edit banksal` (docs/DEPLOY.md §6).
   dengan konsol SSR, token CSRF dikirim ke klien untuk header `X-CSRF-Token`.
 - CORS hanya untuk origin di `BANKSAL_WEB_ORIGINS` (harus same-site: sesi
   memakai `SameSite=Strict`); preflight 204, origin asing tanpa header.
-- Rencana lengkap migrasi Svelte 5: `docs/FRONTEND-MIGRATION.md`.
+- Rencana lengkap migrasi Svelte 5 telah diarsipkan di luar repo (`docs/FRONTEND-MIGRATION.md`).
 
 ### TODO: prefix key `bd_live_`
 
