@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
@@ -175,7 +176,9 @@ func Import(ctx context.Context, db *sql.DB, opts ImportOptions) (ImportStats, e
 			stats.note(fmt.Sprintf("%s: %v", key, err))
 			return nil
 		}
-		_ = store.ReconcileCollabAlbumArtist(db, &track)
+		if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+			stats.note(fmt.Sprintf("%s: rekonsiliasi album: %v", key, rerr))
+		}
 		stats.count(got)
 
 		if opts.Upload && !opts.DryRun {
@@ -413,7 +416,9 @@ func IndexObjectScoped(
 		}
 		return zero, out, err
 	}
-	_ = store.ReconcileCollabAlbumArtist(db, &track)
+	if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+		slog.Warn("gagal rekonsiliasi album kolaborasi", "path", track.Path, "error", rerr)
+	}
 	if err := ctx.Err(); err != nil {
 		return zero, store.TrackNone, err
 	}
@@ -561,7 +566,9 @@ func UploadAndIndexFileScoped(
 		cleanupOrphan(err)
 		return zero, out, err
 	}
-	_ = store.ReconcileCollabAlbumArtist(db, &track)
+	if rerr := store.ReconcileCollabAlbumArtist(db, &track); rerr != nil {
+		slog.Warn("gagal rekonsiliasi album kolaborasi", "path", track.Path, "error", rerr)
+	}
 	if err := ctx.Err(); err != nil {
 		return zero, store.TrackNone, err
 	}
@@ -911,50 +918,10 @@ func primaryAlbumArtist(artist, albumArtist, title string) string {
 	if aa != "" && !strings.EqualFold(aa, ar) {
 		return aa
 	}
-	if lead := collabPrimaryArtist(ar, title); lead != "" {
+	if lead := store.CollabPrimaryArtist(ar, title); lead != "" {
 		return lead
 	}
 	return aa
-}
-
-func collabPrimaryArtist(artist, title string) string {
-	lowerArtist := strings.ToLower(artist)
-	for _, sep := range []string{" feat. ", " feat ", " ft. ", " ft ", " featuring "} {
-		if idx := strings.Index(lowerArtist, sep); idx > 0 {
-			if lead := strings.TrimSpace(artist[:idx]); lead != "" {
-				return lead
-			}
-		}
-	}
-	// Only split comma/semicolon lists when title names a featured guest so bands like "Tyler, The Creator" stay intact.
-	lowerTitle := strings.ToLower(title)
-	featPart := ""
-	for _, marker := range []string{"feat. ", "feat ", "ft. ", "ft ", "featuring ", "with "} {
-		if idx := strings.Index(lowerTitle, marker); idx >= 0 {
-			featPart = strings.TrimRight(lowerTitle[idx+len(marker):], ")] ")
-			break
-		}
-	}
-	if featPart == "" {
-		return ""
-	}
-	for _, sep := range []string{", ", "; "} {
-		if !strings.Contains(artist, sep) {
-			continue
-		}
-		parts := strings.Split(artist, sep)
-		lead := strings.TrimSpace(parts[0])
-		if lead == "" {
-			continue
-		}
-		for _, guest := range parts[1:] {
-			g := strings.ToLower(strings.TrimSpace(guest))
-			if g != "" && strings.Contains(featPart, g) {
-				return lead
-			}
-		}
-	}
-	return ""
 }
 
 // titleFromName memakai nama berkas tanpa ekstensi, membuang nomor track di

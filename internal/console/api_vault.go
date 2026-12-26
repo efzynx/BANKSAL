@@ -395,17 +395,29 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 	id := strings.TrimSpace(r.PathValue("id"))
 	up, err := s.vaultUploads.acquire(id, s.vaultSessionKey(u.ID))
 	if err != nil {
+		if errors.Is(err, errUploadBusy) {
+			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy"})
+			return
+		}
 		writeJSON(w, http.StatusNotFound, apiError{Error: "upload not found"})
 		return
 	}
 	newReceived := up.received
-	defer func() { s.vaultUploads.release(up.id, newReceived) }()
+	defer func() {
+		s.vaultUploads.release(up.id, newReceived)
+		if s.vaultUploads.isCanceled(up.id) {
+			s.vaultUploadMetaMu.Lock()
+			delete(s.vaultUploadMeta, up.id)
+			s.vaultUploadMetaMu.Unlock()
+		}
+	}()
 
 	offset, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("offset")), 10, 64)
 	if err != nil || offset != up.received {
-		writeJSON(w, http.StatusConflict, apiError{
-			Error:  "offset mismatch",
-			Detail: fmt.Sprintf("Offset diharapkan %d.", up.received),
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":    "offset mismatch",
+			"detail":   fmt.Sprintf("Offset diharapkan %d.", up.received),
+			"received": up.received,
 		})
 		return
 	}
@@ -582,7 +594,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 
 func (s *server) handleAPIVaultUploadCancel(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if up, err := s.vaultUploads.detach(id, s.vaultSessionKey(u.ID)); err == nil {
+	if up, _, err := s.vaultUploads.cancelOrDetach(id, s.vaultSessionKey(u.ID)); err == nil && up != nil {
 		s.vaultUploadMetaMu.Lock()
 		delete(s.vaultUploadMeta, up.id)
 		s.vaultUploadMetaMu.Unlock()

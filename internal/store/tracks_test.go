@@ -545,8 +545,9 @@ func TestReconcileCollabAlbumArtist(t *testing.T) {
 	collab := Track{
 		ID:          "tr-collab-1",
 		Path:        "vault/collab/Heavy.flac",
-		Title:       "Heavy",
+		Title:       "Heavy (feat. Kiiara)",
 		Artist:      "Linkin Park, Kiiara",
+		AlbumArtist: "Linkin Park, Kiiara",
 		Album:       "One More Light",
 		Codec:       "flac",
 		ContentHash: "h-heavy",
@@ -590,7 +591,10 @@ func TestReconcileCollabAlbumArtist(t *testing.T) {
 		t.Fatalf("albums = %+v (total=%d), want single merged One More Light album", albums, total)
 	}
 
-	// Ensure band names with commas stay untouched when no matching lead artist exists.
+	// Ensure band names with commas and ordinary titles containing "With" stay untouched.
+	if got := CollabPrimaryArtist("Artist, You", "With You"); got != "" {
+		t.Fatalf("CollabPrimaryArtist(Artist, You / With You) = %q, want empty", got)
+	}
 	tyler := Track{
 		ID:          "tr-tyler-1",
 		Path:        "vault/collab/Earfquake.flac",
@@ -602,8 +606,20 @@ func TestReconcileCollabAlbumArtist(t *testing.T) {
 		Scope:       TrackScopePersonal,
 		OwnerUserID: &owner,
 	}
+	tylerSolo := Track{
+		ID:          "tr-tyler-2",
+		Path:        "vault/collab/TylerSolo.flac",
+		Title:       "Intro",
+		Artist:      "Tyler",
+		Album:       "IGOR",
+		Codec:       "flac",
+		ContentHash: "h-igor-2",
+		Scope:       TrackScopePersonal,
+		OwnerUserID: &owner,
+	}
 	mustUpsert(t, db, tyler)
-	if err := ReconcileCollabAlbumArtist(db, &tyler); err != nil {
+	mustUpsert(t, db, tylerSolo)
+	if err := ReconcileCollabAlbumArtist(db, &tylerSolo); err != nil {
 		t.Fatal(err)
 	}
 	gotTyler, err := GetTrack(db, "tr-tyler-1")

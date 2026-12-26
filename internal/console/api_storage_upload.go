@@ -191,6 +191,24 @@ func (m *uploadManager) detach(id, sessToken string) (*uploadSession, error) {
 	return u, nil
 }
 
+// cancelOrDetach marks busy sessions canceled so release deletes them,
+// and immediately detaches idle sessions so the caller removes tmpPath.
+func (m *uploadManager) cancelOrDetach(id, sessToken string) (*uploadSession, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweepLocked(m.now())
+	u, ok := m.sessions[id]
+	if !ok || u.sessionToken != sessToken {
+		return nil, false, os.ErrNotExist
+	}
+	if u.busy {
+		u.canceled = true
+		return nil, true, nil
+	}
+	delete(m.sessions, id)
+	return u, false, nil
+}
+
 // purgeUser menandai sesi unggahan busy milik userID agar dihapus saat selesai
 // dan langsung menghapus seluruh sesi non-busy beserta file sementaranya.
 func (m *uploadManager) purgeUser(userID int64) []string {

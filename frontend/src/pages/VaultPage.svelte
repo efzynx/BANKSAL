@@ -537,10 +537,20 @@
                 if (chunkErr instanceof DOMException && chunkErr.name === 'AbortError') {
                   throw chunkErr;
                 }
+                if (
+                  chunkErr instanceof ApiError &&
+                  chunkErr.status === 409 &&
+                  chunkErr.code === 'offset mismatch' &&
+                  chunkErr.received === baseOffset + slice.size
+                ) {
+                  chunkDone = true;
+                  break;
+                }
                 const retryable =
                   !(chunkErr instanceof ApiError) ||
                   chunkErr.status === 0 ||
                   chunkErr.status === 408 ||
+                  (chunkErr.status === 409 && chunkErr.code === 'upload busy') ||
                   chunkErr.status >= 500;
                 lastChunkErr = chunkErr;
                 if (!retryable || attempt === 2) break;

@@ -623,6 +623,7 @@ export class ApiError extends Error {
   field?: string;
   detail?: string;
   retryAfter?: number;
+  received?: number;
   jobId?: string;
   activeOrder?: ApiBillingOrder;
   session?: ApiSessionResponse;
@@ -633,6 +634,7 @@ export class ApiError extends Error {
     field?: string;
     detail?: string;
     retryAfter?: number;
+    received?: number;
     jobId?: string;
     activeOrder?: ApiBillingOrder;
     session?: ApiSessionResponse;
@@ -644,6 +646,7 @@ export class ApiError extends Error {
     this.field = opts.field;
     this.detail = opts.detail;
     this.retryAfter = opts.retryAfter;
+    this.received = opts.received;
     this.jobId = opts.jobId;
     this.activeOrder = opts.activeOrder;
     this.session = opts.session;
@@ -1050,6 +1053,7 @@ export const api = {
               status: xhr.status,
               code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
               detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+              received: typeof payload.received === 'number' ? payload.received : undefined,
             }),
           );
         };
@@ -1095,6 +1099,7 @@ export const api = {
           status: resp.status,
           code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
           detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+          received: typeof payload.received === 'number' ? payload.received : undefined,
         });
       }
       return payload as unknown as ApiUploadChunkResponse;
@@ -1339,6 +1344,7 @@ export const api = {
               status: xhr.status,
               code: typeof payload.error === 'string' ? payload.error : `http_${xhr.status}`,
               detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+              received: typeof payload.received === 'number' ? payload.received : undefined,
             }),
           );
         };
@@ -1384,6 +1390,7 @@ export const api = {
           status: resp.status,
           code: typeof payload.error === 'string' ? payload.error : `http_${resp.status}`,
           detail: typeof payload.detail === 'string' ? payload.detail : undefined,
+          received: typeof payload.received === 'number' ? payload.received : undefined,
         });
       }
       return payload as unknown as ApiUploadChunkResponse;
