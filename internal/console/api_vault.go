@@ -215,6 +215,14 @@ func (s *server) resolveTrackStore(u *store.User, t *store.Track) (storage.Store
 
 // ---- Personal Vault API (/api/v1/me/vault/*) ------------------------------
 
+type apiBYOStorageSummary struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Bucket string `json:"bucket"`
+	Prefix string `json:"prefix,omitempty"`
+	Status string `json:"status"`
+}
+
 func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	used, err := store.RecalcUserStorageUsed(s.db, u.ID)
 	if err != nil {
@@ -227,6 +235,20 @@ func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ a
 	isOwner := u.IsOwner()
 	tierDef := store.ResolveTier(s.db, s.settings(), u.Tier)
 	quotaUnlimited := isOwner || tierDef.VaultUnlimited
+	byoSummaries := make([]apiBYOStorageSummary, 0)
+	if items, lerr := store.ListUserStorages(s.db, u.ID); lerr != nil {
+		slogError(r, lerr)
+	} else {
+		for _, it := range items {
+			byoSummaries = append(byoSummaries, apiBYOStorageSummary{
+				ID:     it.ID,
+				Label:  it.Label,
+				Bucket: it.Bucket,
+				Prefix: it.Prefix,
+				Status: it.Status,
+			})
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tier":            string(u.Tier),
 		"tier_name":       tierDef.Name,
@@ -238,6 +260,7 @@ func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ a
 		"byo_enabled":     u.BYOStorageEnabled || isOwner,
 		"byo_active":      u.BYOActive(s.now().Unix()),
 		"byo_expires_at":  u.BYOExpiresAt,
+		"byo_storages":    byoSummaries,
 	})
 }
 

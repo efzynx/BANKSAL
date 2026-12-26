@@ -514,6 +514,17 @@ func TestAPIVaultUploadQuotaAndBYOR2(t *testing.T) {
 		t.Fatalf("track BYO belum muncul = %d %s", resp.StatusCode, body)
 	}
 
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/me/vault/quota", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET quota = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, byoResp.Storage.ID) || !strings.Contains(body, `"verified"`) {
+		t.Fatalf("byo_storages tidak ada di quota: %s", body)
+	}
+	if strings.Contains(body, "endpoint") || strings.Contains(body, "access_key") || strings.Contains(body, "secret_key") {
+		t.Fatalf("quota membocorkan kredensial BYO: %s", body)
+	}
+
 	// 6. Integrasi penuh OpenSubsonic (/rest/*) dengan Subsonic App Password & BYO R2 stream 302.
 	resp, body = cAlice.do(http.MethodPost, "/api/v1/me/subsonic-token", nil, cAlice.csrfHeader())
 	if resp.StatusCode != http.StatusCreated {
