@@ -42,7 +42,9 @@ cat <<EOF
 BANKSAL_WEB_ORIGINS=$WEB
 BANKSAL_PUBLIC_BASE_URL=$API
 TRUSTED_PROXIES=127.0.0.1/32,::1/128
-${STREAM:+BANKSAL_STREAM_WORKER_URL=$STREAM}
+${STREAM:+BANKSAL_STREAM_WORKER_URL=$STREAM
+BANKSAL_STREAM_WORKER_SECRET=<samakan dengan wrangler secret put BANKSAL_STREAM_WORKER_SECRET, min. 32 karakter dari openssl rand -hex 32>}
+${STREAM:+# Catatan: isi atau kosongkan URL dan SECRET bersamaan agar validasi boot lulus.}
 
 == 2. Vercel (Project Settings -> Environment Variables & Domains, lalu Redeploy)
 VITE_API_BASE=$API
