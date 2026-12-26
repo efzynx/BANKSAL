@@ -1,5 +1,5 @@
 // BANKSAL Service Worker — App Shell (/app, auth) & Offline Lossless Audio Cache
-const SHELL_CACHE = 'banksal-shell-v3';
+const SHELL_CACHE = 'banksal-shell-v4';
 const AUDIO_CACHE_PREFIX = 'banksal-offline-audio-';
 
 const SHELL_ASSETS = [
@@ -8,12 +8,29 @@ const SHELL_ASSETS = [
   '/manifest.webmanifest',
 ];
 
+const LEGACY_APP_PATHS = new Set([
+  '/player',
+  '/now',
+  '/koleksi',
+  '/vault',
+  '/offline',
+  '/paket',
+  '/saya',
+  '/saya/key',
+  '/admin',
+  '/admin/key',
+  '/admin/pengguna',
+  '/admin/pengaturan',
+  '/admin/storage',
+]);
+
 function isAppNavPath(pathname) {
   return (
     pathname === '/app' ||
     pathname.startsWith('/app/') ||
     pathname === '/masuk' ||
-    pathname === '/daftar'
+    pathname === '/daftar' ||
+    LEGACY_APP_PATHS.has(pathname)
   );
 }
 

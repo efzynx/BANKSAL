@@ -120,6 +120,15 @@ function formatIdr(v: number): string {
   }).format(v);
 }
 
+function escapeJsonForHtml(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e')
+    .replaceAll('&', '\\u0026')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
+}
+
 async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Promise<string | null> {
   const base = apiBase.replace(/\/+$/, '');
   if (!base) return null;
@@ -131,16 +140,21 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { billing_enabled?: boolean; plans?: SnapshotPlan[] };
+    const data = (await res.json()) as {
+      billing_enabled?: boolean;
+      donation_min_idr?: number;
+      donation_max_idr?: number;
+      plans?: SnapshotPlan[];
+    };
     const plans = data.plans ?? [];
     if (plans.length === 0) return null;
     const colors = new Set(['neutral', 'blue', 'gold', 'emerald', 'violet', 'rose']);
-    return plans
+    const cards = plans
       .map((plan) => {
         const name = escapeHtml(String(plan.name ?? 'Paket'));
         const color = plan.badge_color && colors.has(plan.badge_color) ? plan.badge_color : 'neutral';
         const price = Number(plan.price_monthly_idr ?? 0);
-        const priceLabel = price > 0 ? escapeHtml(formatIdr(price)) : 'Belum tersedia';
+        const priceLabel = price > 0 ? escapeHtml(formatIdr(price)) : 'Unavailable';
         const desc = plan.description ? `<p class="t-body-sm muted">${escapeHtml(plan.description)}</p>` : '';
         const vault = plan.vault_unlimited ? 'Vault Unlimited' : `Vault ${Number(plan.vault_quota_gb ?? 0)} GB`;
         const stream = plan.exempt_stream_quota
@@ -156,6 +170,13 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
         return `<article class="card pr-card"><div class="pr-card__head"><span class="tier-chip tier-chip--${color}">${name}</span><h3 class="t-display-sm">${priceLabel}</h3><span class="t-label-sm muted">per month (30 days)</span></div>${desc}<ul class="pr-list"><li>${vault}</li><li>${stream}</li><li>${dl}</li><li>${byo}</li></ul>${cta}</article>`;
       })
       .join('');
+    const snapshotJson = escapeJsonForHtml({
+      billing_enabled: Boolean(data.billing_enabled),
+      donation_min_idr: Number(data.donation_min_idr ?? 0),
+      donation_max_idr: Number(data.donation_max_idr ?? 0),
+      plans,
+    });
+    return `${cards}<script type="application/json" id="billing-snapshot-data">${snapshotJson}</script>`;
   } catch {
     return null;
   } finally {

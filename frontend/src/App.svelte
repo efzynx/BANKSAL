@@ -32,7 +32,7 @@
   import { resumeStorageJob, resetStorageJobStore } from './lib/storageJob.svelte';
   import { resetStorageUploadStore } from './lib/storageUpload.svelte';
   import { resetPlayer } from './lib/player.svelte';
-  import { router, startRouter, navigate, isSafeNext } from './lib/router.svelte';
+  import { router, startRouter, navigate, normalizeAppNext } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
 
   const PAGE_TITLES: Record<string, string> = {
@@ -97,9 +97,7 @@
 
     if ((path === '/masuk' || path === '/daftar') && !isAddAccountRoute) {
       const sp = new URLSearchParams(router.search);
-      const next = sp.get('next') ?? '';
-      const safeNext =
-        isSafeNext(next, '/masuk') && isSafeNext(next, '/daftar') ? next : dashboardPath();
+      const safeNext = normalizeAppNext(sp.get('next')) ?? dashboardPath();
       const target =
         !isOwner() && (safeNext === '/app/admin' || safeNext.startsWith('/app/admin/'))
           ? dashboardPath()

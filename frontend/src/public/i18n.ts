@@ -389,15 +389,26 @@ const DICT: Record<Lang, Record<string, string>> = {
   },
 };
 
-export function getLang(): Lang {
-  const params = new URLSearchParams(window.location.search);
-  const qp = params.get('lang');
-  if (qp === 'id' || qp === 'en') {
-    localStorage.setItem(LANG_KEY, qp);
-    return qp;
+let currentLang: Lang = 'en';
+
+export function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  const stored = localStorage.getItem(LANG_KEY);
-  return stored === 'id' ? 'id' : 'en';
+}
+
+export function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage access failures in private browsing or restricted contexts.
+  }
+}
+
+export function getLang(): Lang {
+  return currentLang;
 }
 
 export function t(key: string, lang: Lang = getLang(), vars?: Record<string, string | number>): string {
@@ -411,6 +422,7 @@ export function t(key: string, lang: Lang = getLang(), vars?: Record<string, str
 }
 
 export function applyLang(lang: Lang) {
+  currentLang = lang;
   document.documentElement.lang = lang;
   const pageKey = document.body.dataset.pageTitle;
   if (pageKey) {
@@ -433,13 +445,20 @@ export function applyLang(lang: Lang) {
 }
 
 export function initLang() {
-  const initial = getLang();
-  applyLang(initial);
+  const params = new URLSearchParams(window.location.search);
+  const qp = params.get('lang');
+  if (qp === 'id' || qp === 'en') {
+    currentLang = qp;
+    safeSetStorage(LANG_KEY, qp);
+  } else {
+    currentLang = safeGetStorage(LANG_KEY) === 'id' ? 'id' : 'en';
+  }
+  applyLang(currentLang);
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-set-lang]')) {
     btn.addEventListener('click', () => {
       const next: Lang = btn.dataset.setLang === 'id' ? 'id' : 'en';
-      if (localStorage.getItem(LANG_KEY) === next && document.documentElement.lang === next) return;
-      localStorage.setItem(LANG_KEY, next);
+      if (currentLang === next) return;
+      safeSetStorage(LANG_KEY, next);
       applyLang(next);
     });
   }

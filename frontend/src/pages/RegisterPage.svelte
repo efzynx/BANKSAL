@@ -8,15 +8,14 @@
   import { resetStorageJobStore } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
   import { resetPlayer } from '../lib/player.svelte';
-  import { navigate, linkClick, isSafeNext } from '../lib/router.svelte';
+  import { navigate, linkClick, normalizeAppNext } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
 
   let { addAccountMode = false }: { addAccountMode?: boolean } = $props();
 
   let backUrl = $derived.by(() => {
     const sp = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-    const next = sp.get('next') ?? '';
-    return isSafeNext(next, '/daftar') ? next : dashboardPath();
+    return normalizeAppNext(sp.get('next')) ?? dashboardPath();
   });
 
   let loginHref = $derived(

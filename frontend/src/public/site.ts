@@ -1,5 +1,5 @@
 import { animate, hover, inView, press, scroll, stagger } from 'motion';
-import { getLang, initLang, t } from './i18n';
+import { getLang, initLang, safeGetStorage, safeSetStorage, t } from './i18n';
 
 const THEME_KEY = 'banksal-theme';
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -23,41 +23,44 @@ function applyTheme(mode: 'light' | 'dark' | 'system') {
 }
 
 function syncThemeLabel() {
-  const btn = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
-  if (!btn) return;
+  const btns = document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]');
+  if (btns.length === 0) return;
   const cur = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content;
   const isLight =
     cur === 'light' ||
     (cur !== 'dark' && window.matchMedia('(prefers-color-scheme: light)').matches);
   const label = t(isLight ? 'theme.to_dark' : 'theme.to_light', getLang());
-  btn.setAttribute('aria-label', label);
-  btn.title = label;
+  for (const btn of btns) {
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+  }
 }
 
 function initThemeToggle() {
-  const stored = localStorage.getItem(THEME_KEY);
+  const stored = safeGetStorage(THEME_KEY);
   if (stored === 'light' || stored === 'dark') {
     applyTheme(stored);
   }
   syncThemeLabel();
-  const btn = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
-  if (!btn) return;
-  btn.addEventListener('click', () => {
-    const cur = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content;
-    const currentlyLight =
-      cur === 'light' ||
-      (cur !== 'dark' && window.matchMedia('(prefers-color-scheme: light)').matches);
-    const next: 'light' | 'dark' = currentlyLight ? 'dark' : 'light';
-    applyTheme(next);
-    localStorage.setItem(THEME_KEY, next);
-    syncThemeLabel();
-    if (!reducedMotion()) {
-      const icon = btn.querySelector('svg');
-      if (icon) {
-        animate(icon, { rotate: [0, 180] }, { duration: 0.46, ease: EASE });
+  const btns = document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]');
+  for (const btn of btns) {
+    btn.addEventListener('click', () => {
+      const cur = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content;
+      const currentlyLight =
+        cur === 'light' ||
+        (cur !== 'dark' && window.matchMedia('(prefers-color-scheme: light)').matches);
+      const next: 'light' | 'dark' = currentlyLight ? 'dark' : 'light';
+      applyTheme(next);
+      safeSetStorage(THEME_KEY, next);
+      syncThemeLabel();
+      if (!reducedMotion()) {
+        const icon = btn.querySelector('svg');
+        if (icon) {
+          animate(icon, { rotate: [0, 180] }, { duration: 0.46, ease: EASE });
+        }
       }
-    }
-  });
+    });
+  }
 }
 
 function syncAuthCTA() {
@@ -114,6 +117,17 @@ function initHeaderState() {
   }
 }
 
+function resolveFragmentTarget(rawHash: string): HTMLElement | null {
+  if (!rawHash || rawHash === '#' || !rawHash.startsWith('#')) return null;
+  let id = rawHash.slice(1);
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    return null;
+  }
+  return id ? document.getElementById(id) : null;
+}
+
 function initMotion() {
   if (reducedMotion()) return;
 
@@ -158,7 +172,7 @@ function initMotion() {
   };
 
   const revealNodes = document.querySelectorAll<HTMLElement>('[data-reveal]');
-  const hashTarget = window.location.hash ? document.querySelector<HTMLElement>(window.location.hash) : null;
+  const hashTarget = resolveFragmentTarget(window.location.hash);
   for (const el of revealNodes) {
     const rect = el.getBoundingClientRect();
     const alreadyVisible =
@@ -186,9 +200,7 @@ function initMotion() {
 
   for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
     link.addEventListener('click', () => {
-      const id = link.getAttribute('href');
-      if (!id || id === '#') return;
-      const target = document.querySelector<HTMLElement>(id);
+      const target = resolveFragmentTarget(link.getAttribute('href') ?? '');
       if (target && target.hasAttribute('data-reveal')) {
         revealEl(target);
       }
@@ -250,7 +262,11 @@ function initMotion() {
 initLang();
 initThemeToggle();
 initHeaderState();
-initMotion();
+try {
+  initMotion();
+} catch {
+  // Optional animations must not block session checks or static navigation.
+}
 void checkSessionCTA();
 
 window.addEventListener('banksal:lang', () => {

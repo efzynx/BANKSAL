@@ -200,6 +200,16 @@ async function initPricing() {
 
   bindCardHover(container.querySelectorAll<HTMLElement>('.pr-card'));
 
+  const readSnapshotFallback = (): BillingPlansResponse | null => {
+    const el = document.getElementById('billing-snapshot-data');
+    if (!el || !el.textContent) return null;
+    try {
+      return JSON.parse(el.textContent) as BillingPlansResponse;
+    } catch {
+      return null;
+    }
+  };
+
   const base = getApiBase();
   try {
     const res = await fetch(`${base}/api/v1/billing/plans`, {
@@ -216,7 +226,16 @@ async function initPricing() {
     renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true);
     syncMetaText(lang);
   } catch {
-    if (!container.hasChildNodes()) {
+    const snap = readSnapshotFallback();
+    if (snap && Array.isArray(snap.plans) && snap.plans.length > 0) {
+      loadedPlans = snap.plans;
+      loadedEnabled = Boolean(snap.billing_enabled);
+      donationMin = snap.donation_min_idr ?? 0;
+      donationMax = snap.donation_max_idr ?? 0;
+      const lang = getLang();
+      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, false);
+      syncMetaText(lang);
+    } else if (!container.hasChildNodes()) {
       const card = makeEl('div', 'card');
       card.append(makeEl('p', 'muted', t('pricing.error', getLang())));
       container.append(card);
