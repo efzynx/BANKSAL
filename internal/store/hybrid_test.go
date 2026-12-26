@@ -330,3 +330,52 @@ func TestQuotaBYOAndPersonalCollections(t *testing.T) {
 		t.Fatalf("ListTracksScoped album=%q -> (%+v, total=%d, err=%v), mau 1 track tr-m4a-noalbum", DefaultAlbumLabel, gotTracks, total, err)
 	}
 }
+
+func TestGetStorageUsageBreakdown(t *testing.T) {
+	db := newTestDB(t)
+
+	alice, err := CreateUser(db, CreateUserInput{Username: "alice-usage", Password: "password-alice-123"})
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	st, err := UpsertUserStorage(db, UserStorage{
+		UserID:       alice.ID,
+		Label:        "Alice R2",
+		Endpoint:     "https://acct.r2.cloudflarestorage.com",
+		Bucket:       "alice-bucket",
+		AccessKeyEnc: []byte("enc-ak"),
+		SecretKeyEnc: []byte("enc-sk"),
+	})
+	if err != nil {
+		t.Fatalf("UpsertUserStorage: %v", err)
+	}
+
+	if _, err := UpsertTrack(db, Track{
+		ID: "tr-u-global-1", Path: "Global/a.flac", Title: "G1", Artist: "A",
+		Codec: "flac", SizeBytes: 40 << 20, Scope: TrackScopeGlobal, ContentHash: "u-h1",
+	}); err != nil {
+		t.Fatalf("upsert global: %v", err)
+	}
+	if _, err := UpsertTrack(db, Track{
+		ID: "tr-u-vault-1", Path: "vault/alice/b.flac", Title: "V1", Artist: "B",
+		Codec: "flac", SizeBytes: 25 << 20, Scope: TrackScopePersonal, OwnerUserID: &alice.ID, ContentHash: "u-h2",
+	}); err != nil {
+		t.Fatalf("upsert vault: %v", err)
+	}
+	if _, err := UpsertTrack(db, Track{
+		ID: "tr-u-byo-1", Path: "byo/c.flac", Title: "B1", Artist: "C",
+		Codec: "flac", SizeBytes: 60 << 20, Scope: TrackScopePersonal, OwnerUserID: &alice.ID, StorageID: &st.ID, ContentHash: "u-h3",
+	}); err != nil {
+		t.Fatalf("upsert byo: %v", err)
+	}
+
+	got, err := GetStorageUsage(db)
+	if err != nil {
+		t.Fatalf("GetStorageUsage: %v", err)
+	}
+	if got.GlobalBytes != 40<<20 || got.GlobalTracks != 1 ||
+		got.VaultBytes != 25<<20 || got.VaultTracks != 1 ||
+		got.BYOBytes != 60<<20 || got.BYOTracks != 1 {
+		t.Fatalf("GetStorageUsage = %+v, mau global=40MiB/1 vault=25MiB/1 byo=60MiB/1", got)
+	}
+}

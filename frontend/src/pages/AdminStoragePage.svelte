@@ -8,6 +8,7 @@
   import EmptyState from '../components/EmptyState.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
+  import R2UsageCard from '../components/R2UsageCard.svelte';
   import { showToast } from '../lib/toast.svelte';
   import {
     api,
@@ -392,6 +393,10 @@
   {/if}
   {#if storageJob.error}
     <Alert kind="error" text={storageJob.error} />
+  {/if}
+
+  {#if data?.available && data.r2_storage}
+    <R2UsageCard usage={data.r2_storage} compact />
   {/if}
 
   {#if data?.available}

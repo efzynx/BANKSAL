@@ -269,6 +269,19 @@ export interface ApiTopIP {
   tone: string;
 }
 
+export interface ApiR2StorageUsage {
+  configured: boolean;
+  bucket?: string;
+  server_bytes: number;
+  server_tracks: number;
+  global_bytes: number;
+  global_tracks: number;
+  vault_bytes: number;
+  vault_tracks: number;
+  byo_bytes: number;
+  byo_tracks: number;
+}
+
 export interface ApiStatsResponse {
   keys: {
     total: number;
@@ -289,6 +302,7 @@ export interface ApiStatsResponse {
   peak: number;
   has_traffic: boolean;
   top_ips: ApiTopIP[];
+  r2_storage?: ApiR2StorageUsage;
   uptime: string;
 }
 
@@ -382,6 +396,7 @@ export interface ApiStorageResponse {
   segments: ApiStorageCrumb[];
   folders: ApiStorageFolder[];
   objects: ApiStorageObject[];
+  r2_storage?: ApiR2StorageUsage;
 }
 
 export interface ApiIndexJobItem {

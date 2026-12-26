@@ -1007,6 +1007,92 @@ func TestAPIStatsAndEvents(t *testing.T) {
 	}
 }
 
+func TestAPIStatsAndStorageR2Usage(t *testing.T) {
+	h := newHarness(t)
+	user, err := store.CreateUser(h.db, store.CreateUserInput{
+		Username: "vault-user",
+		Password: "password-vault-123",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	st, err := store.UpsertUserStorage(h.db, store.UserStorage{
+		UserID:       user.ID,
+		Label:        "User R2",
+		Endpoint:     "https://acct.r2.cloudflarestorage.com",
+		Bucket:       "user-bucket",
+		AccessKeyEnc: []byte("enc-ak"),
+		SecretKeyEnc: []byte("enc-sk"),
+	})
+	if err != nil {
+		t.Fatalf("UpsertUserStorage: %v", err)
+	}
+	for _, tr := range []store.Track{
+		{ID: "tr-api-g", Path: "Global/g.flac", Title: "G", Artist: "A", Codec: "flac", SizeBytes: 100 << 20, Scope: store.TrackScopeGlobal, ContentHash: "ag1"},
+		{ID: "tr-api-v", Path: "vault/v.flac", Title: "V", Artist: "B", Codec: "flac", SizeBytes: 30 << 20, Scope: store.TrackScopePersonal, OwnerUserID: &user.ID, ContentHash: "av1"},
+		{ID: "tr-api-b", Path: "byo/b.flac", Title: "B", Artist: "C", Codec: "flac", SizeBytes: 70 << 20, Scope: store.TrackScopePersonal, OwnerUserID: &user.ID, StorageID: &st.ID, ContentHash: "ab1"},
+	} {
+		if _, err := store.UpsertTrack(h.db, tr); err != nil {
+			t.Fatalf("UpsertTrack %s: %v", tr.ID, err)
+		}
+	}
+
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	type r2Payload struct {
+		Configured   bool  `json:"configured"`
+		ServerBytes  int64 `json:"server_bytes"`
+		ServerTracks int64 `json:"server_tracks"`
+		GlobalBytes  int64 `json:"global_bytes"`
+		GlobalTracks int64 `json:"global_tracks"`
+		VaultBytes   int64 `json:"vault_bytes"`
+		VaultTracks  int64 `json:"vault_tracks"`
+		BYOBytes     int64 `json:"byo_bytes"`
+		BYOTracks    int64 `json:"byo_tracks"`
+	}
+	check := func(name string, got r2Payload) {
+		t.Helper()
+		if got.ServerBytes != 130<<20 || got.ServerTracks != 2 ||
+			got.GlobalBytes != 100<<20 || got.GlobalTracks != 1 ||
+			got.VaultBytes != 30<<20 || got.VaultTracks != 1 ||
+			got.BYOBytes != 70<<20 || got.BYOTracks != 1 {
+			t.Fatalf("%s r2_storage = %+v, mau server=130MiB/2 global=100MiB/1 vault=30MiB/1 byo=70MiB/1", name, got)
+		}
+	}
+
+	resp, body := owner.do(http.MethodGet, "/api/v1/stats", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET stats = %d %s", resp.StatusCode, body)
+	}
+	var stats struct {
+		R2Storage r2Payload `json:"r2_storage"`
+	}
+	if err := json.Unmarshal([]byte(body), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	check("stats", stats.R2Storage)
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET storage = %d %s", resp.StatusCode, body)
+	}
+	var storageResp struct {
+		R2Storage r2Payload `json:"r2_storage"`
+	}
+	if err := json.Unmarshal([]byte(body), &storageResp); err != nil {
+		t.Fatalf("decode storage: %v", err)
+	}
+	check("storage", storageResp.R2Storage)
+
+	member := newAPIClient(t, h)
+	member.login("vault-user", "password-vault-123")
+	resp, _ = member.do(http.MethodGet, "/api/v1/stats", nil, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member GET stats = %d, mau 403", resp.StatusCode)
+	}
+}
+
 // ---- helper fixture Fase 4 (storage + job indeks) -------------------------
 
 type apiMemReader struct{ *bytes.Reader }

@@ -3438,3 +3438,138 @@ dialog::backdrop {
   white-space: nowrap;
   border: 0;
 }
+
+/* R2 storage breakdown card */
+.r2-card {
+  gap: 14px;
+}
+.r2-card--compact {
+  padding: 18px 20px;
+}
+.r2-card__head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.r2-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.r2-card__bucket {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+.r2-card__summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.r2-card__total {
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.r2-card--compact .r2-card__total {
+  font-size: 24px;
+}
+.r2-card__count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.r2-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--high);
+  overflow: hidden;
+  gap: 2px;
+}
+.r2-bar__seg {
+  display: block;
+  min-width: 4px;
+  height: 100%;
+}
+.r2-bar__seg--global {
+  background: var(--accent);
+}
+.r2-bar__seg--vault {
+  background: var(--vault);
+}
+.r2-breakdown {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.r2-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.r2-stat--byo {
+  padding-left: 16px;
+  border-left: 1px solid var(--border-soft);
+}
+.r2-stat__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.r2-stat__share {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--outline-ink);
+  font-variant-numeric: tabular-nums;
+}
+.r2-stat__value {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.r2-stat__meta {
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 16px;
+}
+.r2-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+}
+.r2-dot--global {
+  background: var(--accent);
+}
+.r2-dot--vault {
+  background: var(--vault);
+}
+.r2-dot--byo {
+  background: var(--outline);
+}
+@media (max-width: 639px) {
+  .r2-breakdown {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .r2-stat--byo {
+    grid-column: span 2;
+    padding-left: 0;
+    padding-top: 12px;
+    border-left: 0;
+    border-top: 1px solid var(--border-soft);
+  }
+}

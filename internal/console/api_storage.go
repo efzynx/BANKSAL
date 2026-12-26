@@ -76,6 +76,7 @@ type apiStorageResponse struct {
 	Segments   []apiStorageCrumb  `json:"segments"`
 	Folders    []apiStorageFolder `json:"folders"`
 	Objects    []apiStorageObject `json:"objects"`
+	R2Storage  *apiR2StorageUsage `json:"r2_storage,omitempty"`
 }
 
 // handleAPIStorageList mendaftar isi bucket (folder semu, objek, status katalog).
@@ -90,6 +91,12 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage list failed", Detail: err.Error()})
+		return
+	}
+	r2Usage, err := s.r2StorageUsage()
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load storage usage"})
 		return
 	}
 
@@ -136,6 +143,7 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		Segments:   segments,
 		Folders:    folders,
 		Objects:    objects,
+		R2Storage:  &r2Usage,
 	})
 }
 
