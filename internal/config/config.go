@@ -43,7 +43,11 @@ const (
 	defaultSMTPFromName      = "BANKSAL"
 	// defaultPresignTTLSeconds adalah umur presigned URL R2. Pendek dengan
 	// sengaja: URL yang bocor hanya membuka satu track, sebentar.
-	defaultPresignTTLSeconds = 900
+	defaultPresignTTLSeconds      = 900
+	defaultStreamWorkerTTLSeconds = 900
+	defaultStreamWorkerMaxChunk   = 4 * 1024 * 1024
+	minStreamWorkerMaxChunk       = 256 * 1024
+	maxStreamWorkerMaxChunk       = 4 * 1024 * 1024
 )
 
 // LIBRARY_MODE: BANKSAL v2 hanya menggunakan katalog sendiri (SQLite FTS5 +
@@ -91,6 +95,12 @@ type Config struct {
 	LibraryDir string // BANKSAL_LIBRARY_DIR
 	// PresignTTLSeconds adalah umur presigned URL storage jarak jauh.
 	PresignTTLSeconds int // BANKSAL_PRESIGN_TTL
+
+	// Stream worker edge offload untuk track stream-only di bucket R2 utama server.
+	StreamWorkerURL           string // BANKSAL_STREAM_WORKER_URL
+	StreamWorkerSecret        string // BANKSAL_STREAM_WORKER_SECRET
+	StreamWorkerTTLSeconds    int    // BANKSAL_STREAM_WORKER_TTL
+	StreamWorkerMaxChunkBytes int    // BANKSAL_STREAM_WORKER_MAX_CHUNK_BYTES
 
 	// Kredensial Cloudflare R2 (S3 API). Kosong = byte audio dibaca dari disk
 	// lokal. Prefix R2_ sengaja tanpa nama produk: ini namespace SDK/alat S3,
@@ -227,28 +237,32 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	l := &loader{lookup: lookup}
 
 	cfg := &Config{
-		PortalAddr:         l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
-		AddonAddr:          l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
-		DBPath:             l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
-		AdminPassword:      l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
-		Insecure:           l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
-		MediaSecret:        l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
-		EncryptionKey:      l.raw("BANKSAL_ENCRYPTION_KEY", ""),
-		PublicBaseURL:      l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
-		AddonPublicBaseURL: l.str("BANKSAL_ADDON_PUBLIC_BASE_URL", ""),
-		WebOrigins:         l.list("BANKSAL_WEB_ORIGINS"),
-		TrustedProxies:     l.list("TRUSTED_PROXIES"),
-		AddonAuthMode:      l.strAliased("ADDON_AUTH_MODE", []string{"BITCHORD_AUTH_MODE"}, defaultAddonAuthMode),
-		AddonHosts:         l.listAliased("ADDON_HOSTS", []string{"BITCHORD_HOSTS"}),
-		LibraryMode:        l.str("LIBRARY_MODE", defaultLibraryMode),
-		LibraryDir:         l.str("BANKSAL_LIBRARY_DIR", ""),
-		PresignTTLSeconds:  l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
-		R2AccountID:        l.rawAliased("R2_ACCOUNT_ID", nil, ""),
-		R2AccessKeyID:      l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
-		R2SecretAccessKey:  l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
-		R2Bucket:           l.str("R2_BUCKET", ""),
-		R2Endpoint:         l.str("R2_ENDPOINT", ""),
-		R2Prefix:           l.str("R2_PREFIX", ""),
+		PortalAddr:                l.strAliased("BANKSAL_PORTAL_ADDR", []string{"PORTAL_ADDR"}, defaultPortalAddr),
+		AddonAddr:                 l.strAliased("BANKSAL_ADDON_ADDR", []string{"ADDON_ADDR"}, defaultAddonAddr),
+		DBPath:                    l.strAliased("BANKSAL_DB_PATH", []string{"BD_DB_PATH"}, defaultDBPath),
+		AdminPassword:             l.rawAliased("BANKSAL_ADMIN_PASSWORD", []string{"BD_ADMIN_PASSWORD"}, ""),
+		Insecure:                  l.booleanAliased("BANKSAL_INSECURE", []string{"BD_INSECURE"}, false),
+		MediaSecret:               l.rawAliased("BANKSAL_MEDIA_SECRET", []string{"BD_MEDIA_SECRET"}, ""),
+		EncryptionKey:             l.raw("BANKSAL_ENCRYPTION_KEY", ""),
+		PublicBaseURL:             l.strAliased("BANKSAL_PUBLIC_BASE_URL", []string{"BD_PUBLIC_BASE_URL"}, ""),
+		AddonPublicBaseURL:        l.str("BANKSAL_ADDON_PUBLIC_BASE_URL", ""),
+		WebOrigins:                l.list("BANKSAL_WEB_ORIGINS"),
+		TrustedProxies:            l.list("TRUSTED_PROXIES"),
+		AddonAuthMode:             l.strAliased("ADDON_AUTH_MODE", []string{"BITCHORD_AUTH_MODE"}, defaultAddonAuthMode),
+		AddonHosts:                l.listAliased("ADDON_HOSTS", []string{"BITCHORD_HOSTS"}),
+		LibraryMode:               l.str("LIBRARY_MODE", defaultLibraryMode),
+		LibraryDir:                l.str("BANKSAL_LIBRARY_DIR", ""),
+		PresignTTLSeconds:         l.positiveInt("BANKSAL_PRESIGN_TTL", defaultPresignTTLSeconds),
+		StreamWorkerURL:           strings.TrimRight(l.str("BANKSAL_STREAM_WORKER_URL", ""), "/"),
+		StreamWorkerSecret:        strings.TrimSpace(l.raw("BANKSAL_STREAM_WORKER_SECRET", "")),
+		StreamWorkerTTLSeconds:    l.positiveInt("BANKSAL_STREAM_WORKER_TTL", defaultStreamWorkerTTLSeconds),
+		StreamWorkerMaxChunkBytes: l.positiveInt("BANKSAL_STREAM_WORKER_MAX_CHUNK_BYTES", defaultStreamWorkerMaxChunk),
+		R2AccountID:               l.rawAliased("R2_ACCOUNT_ID", nil, ""),
+		R2AccessKeyID:             l.rawAliased("R2_ACCESS_KEY_ID", nil, ""),
+		R2SecretAccessKey:         l.rawAliased("R2_SECRET_ACCESS_KEY", nil, ""),
+		R2Bucket:                  l.str("R2_BUCKET", ""),
+		R2Endpoint:                l.str("R2_ENDPOINT", ""),
+		R2Prefix:                  l.str("R2_PREFIX", ""),
 
 		SMTPHost:     l.str("BANKSAL_SMTP_HOST", ""),
 		SMTPPort:     l.positiveInt("BANKSAL_SMTP_PORT", defaultSMTPPort),
@@ -313,6 +327,23 @@ func load(lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if cfg.AddonPublicBaseURL != "" {
 		problems = append(problems, checkBaseURL("BANKSAL_ADDON_PUBLIC_BASE_URL", cfg.AddonPublicBaseURL)...)
+	}
+	if cfg.StreamWorkerURL != "" {
+		problems = append(problems, checkBaseURL("BANKSAL_STREAM_WORKER_URL", cfg.StreamWorkerURL)...)
+		if !cfg.Insecure && !strings.HasPrefix(strings.ToLower(cfg.StreamWorkerURL), "https://") {
+			problems = append(problems, "BANKSAL_STREAM_WORKER_URL: wajib https:// di produksi agar token HMAC tidak lewat plaintext (atau set BANKSAL_INSECURE=1 untuk dev lokal)")
+		}
+		if len(cfg.StreamWorkerSecret) < 32 {
+			problems = append(problems, "BANKSAL_STREAM_WORKER_SECRET: wajib minimal 32 karakter saat BANKSAL_STREAM_WORKER_URL diisi")
+		}
+	} else if cfg.StreamWorkerSecret != "" {
+		problems = append(problems, "BANKSAL_STREAM_WORKER_URL: wajib diisi bila BANKSAL_STREAM_WORKER_SECRET diatur")
+	}
+	if cfg.StreamWorkerTTLSeconds < 30 || cfg.StreamWorkerTTLSeconds > 3600 {
+		problems = append(problems, fmt.Sprintf("BANKSAL_STREAM_WORKER_TTL: %d di luar rentang 30..3600 detik", cfg.StreamWorkerTTLSeconds))
+	}
+	if cfg.StreamWorkerMaxChunkBytes < minStreamWorkerMaxChunk || cfg.StreamWorkerMaxChunkBytes > maxStreamWorkerMaxChunk {
+		problems = append(problems, fmt.Sprintf("BANKSAL_STREAM_WORKER_MAX_CHUNK_BYTES: %d di luar rentang %d..%d byte", cfg.StreamWorkerMaxChunkBytes, minStreamWorkerMaxChunk, maxStreamWorkerMaxChunk))
 	}
 	if cfg.EncryptionKey != "" {
 		if _, err := secretbox.ParseKey(cfg.EncryptionKey); err != nil {

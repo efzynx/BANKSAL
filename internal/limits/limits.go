@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -449,6 +450,15 @@ func DownloadDenyReason(st store.Settings, u *store.User, t *store.Track, isAdmi
 	return ""
 }
 
+// IsBYOPublicDownload reports whether t is a user-owned BYO R2 track shared for public download.
+func IsBYOPublicDownload(t *store.Track) bool {
+	return t != nil &&
+		t.Scope == store.TrackScopePersonal &&
+		t.StorageID != nil &&
+		strings.TrimSpace(*t.StorageID) != "" &&
+		t.Visibility == store.TrackVisibilityPublicDownload
+}
+
 // DownloadDenyReasonTier adalah varian dinamis dari DownloadDenyReason berbasis tabel tiers.
 func DownloadDenyReasonTier(tier store.TierDef, u *store.User, t *store.Track, isAdmin bool) string {
 	if u == nil || t == nil {
@@ -462,6 +472,10 @@ func DownloadDenyReasonTier(tier store.TierDef, u *store.User, t *store.Track, i
 	}
 	if t.Scope == store.TrackScopePersonal && t.Visibility != store.TrackVisibilityPublicDownload {
 		return DownloadDenyOwnerStreamOnly
+	}
+	// Owner already allowed public downloads from their own BYO R2 bucket, so avoid proxying via VPS.
+	if IsBYOPublicDownload(t) {
+		return ""
 	}
 	if isAdmin {
 		return ""

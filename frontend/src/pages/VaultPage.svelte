@@ -49,7 +49,16 @@
   let selectedIds = $state<string[]>([]);
   let bulkVisibility = $state<'private' | 'public_stream' | 'public_download'>('private');
   let visBusy = $state(false);
+  let confirmPublicDownload = $state(false);
   let allSelected = $derived(vaultTracks.length > 0 && selectedIds.length === vaultTracks.length);
+  let selectedHasBYO = $derived(
+    vaultTracks.some((t) => selectedIds.includes(t.id) && Boolean(t.storage_id)),
+  );
+  $effect(() => {
+    if (selectedHasBYO && bulkVisibility === 'public_stream') {
+      bulkVisibility = 'private';
+    }
+  });
 
   type VaultAlbumFolder = { album: string; tracks: ApiPlayerTrack[] };
   type VaultArtistFolder = { artist: string; albums: VaultAlbumFolder[]; tracks: ApiPlayerTrack[] };
@@ -126,6 +135,20 @@
     vaultTracks = tRes.tracks ?? [];
   }
 
+  function requestApplyVisibility() {
+    if (selectedIds.length === 0 || visBusy) return;
+    if (selectedHasBYO && bulkVisibility === 'public_stream') {
+      bulkVisibility = 'private';
+      showToast('Lagu di BYO R2 hanya mendukung Private atau Public download.', 'error');
+      return;
+    }
+    if (bulkVisibility === 'public_download') {
+      confirmPublicDownload = true;
+      return;
+    }
+    void applyVisibility(bulkVisibility);
+  }
+
   async function applyVisibility(visibility: 'private' | 'public_stream' | 'public_download') {
     if (selectedIds.length === 0 || visBusy) return;
     visBusy = true;
@@ -133,6 +156,7 @@
       const res = await api.setVaultVisibility(selectedIds, visibility);
       showToast(`${res.updated} track diubah ke ${visLabel(res.visibility)}.`, 'success');
       selectedIds = [];
+      confirmPublicDownload = false;
       await reloadVaultTracksOnly();
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengubah visibilitas.', 'error');
@@ -697,15 +721,22 @@
           <label class="t-label-sm muted" for="bulk-visibility">Visibilitas</label>
           <select id="bulk-visibility" class="input" style="max-width:220px" bind:value={bulkVisibility} disabled={visBusy}>
             <option value="private">Private (sembunyikan)</option>
-            <option value="public_stream">Publik — stream-only</option>
+            {#if !selectedHasBYO}
+              <option value="public_stream">Publik — stream-only</option>
+            {/if}
             <option value="public_download">Publik — boleh download</option>
           </select>
-          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={() => applyVisibility(bulkVisibility)}>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={requestApplyVisibility}>
             Terapkan
           </button>
           <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy} onclick={() => (selectedIds = [])}>
             Batal
           </button>
+          {#if selectedHasBYO}
+            <span class="t-label-sm muted" style="flex-basis:100%;">
+              Stream-only tidak tersedia untuk lagu BYO R2 (gunakan Private atau Publik boleh download).
+            </span>
+          {/if}
         </div>
       {/if}
       {#if vaultTracks.length === 0}
@@ -1106,6 +1137,17 @@
       </div>
     </div>
   {/if}
+
+  <ConfirmDialog
+    open={confirmPublicDownload}
+    title="Ubah ke Publik (boleh download)?"
+    message={`Sebanyak ${selectedIds.length} track akan terbuka untuk publik dan siapa pun dapat mengunduh file aslinya. Pastikan Anda berhak membagikan file ini.`}
+    confirmLabel="Ya, buka untuk publik"
+    busy={visBusy}
+    destructive
+    onConfirm={() => void applyVisibility('public_download')}
+    onCancel={() => (confirmPublicDownload = false)}
+  />
 
   <ConfirmDialog
     open={Boolean(deleteTrackTarget)}

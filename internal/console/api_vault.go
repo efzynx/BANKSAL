@@ -191,14 +191,22 @@ func (s *server) resolveTrackStore(u *store.User, t *store.Track) (storage.Store
 		}
 		return s.blob, nil
 	}
-	if !u.BYOActive(s.now().Unix()) {
+	owner := u
+	if t.OwnerUserID != nil && *t.OwnerUserID > 0 && (owner == nil || owner.ID != *t.OwnerUserID) {
+		loaded, err := store.UserByID(s.db, *t.OwnerUserID)
+		if err != nil {
+			return nil, errors.New("pemilik BYO R2 tidak ditemukan")
+		}
+		owner = loaded
+	}
+	if owner == nil || !owner.BYOActive(s.now().Unix()) {
 		return nil, errors.New("akses BYO R2 sedang tidak aktif")
 	}
 	encKey, err := s.encryptionKey()
 	if err != nil {
 		return nil, errors.New("BANKSAL_ENCRYPTION_KEY belum diatur")
 	}
-	stCfg, err := store.GetUserStorage(s.db, u.ID, *t.StorageID)
+	stCfg, err := store.GetUserStorage(s.db, owner.ID, *t.StorageID)
 	if err != nil {
 		return nil, err
 	}
@@ -906,6 +914,14 @@ func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request
 	}
 	changed, err := store.SetTracksVisibility(s.db, u.ID, body.TrackIDs, body.Visibility)
 	if err != nil {
+		if errors.Is(err, store.ErrBYOStreamOnly) {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "byo_stream_only_unsupported",
+				Field:  "visibility",
+				Detail: "Lagu di BYO R2 tidak mendukung Public stream-only. Gunakan Private atau Public download.",
+			})
+			return
+		}
 		if errors.Is(err, store.ErrInvalid) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid visibility", Detail: err.Error()})
 			return
