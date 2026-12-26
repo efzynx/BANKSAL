@@ -77,6 +77,67 @@ let audioEl: HTMLAudioElement | null = null;
 let currentBlobUrl: string | null = null;
 let loadSeq = 0;
 let scrobbledTrackId = '';
+let streamExpiresAtMs = 0;
+let streamRefreshing = false;
+let streamRetryTrackId = '';
+let streamRetryUsed = false;
+
+const STREAM_REFRESH_MARGIN_MS = 15_000;
+const AUDIO_LOAD_ERROR = 'Gagal memuat aliran audio. Periksa koneksi atau coba putar ulang.';
+
+function setStreamExpiry(expiresInSec: number | undefined) {
+  streamExpiresAtMs =
+    typeof expiresInSec === 'number' && expiresInSec > 0
+      ? Date.now() + expiresInSec * 1000
+      : 0;
+}
+
+async function refreshStreamAndResume(savedTime: number, shouldPlay: boolean): Promise<boolean> {
+  const cur = player.current;
+  const el = audioEl;
+  if (!cur || !el || player.fromOfflineCache || streamRefreshing) return false;
+
+  const seq = loadSeq;
+  streamRefreshing = true;
+  player.buffering = true;
+  player.error = '';
+
+  try {
+    const stream = await api.getTrackStream(cur.id);
+    if (seq !== loadSeq) return true;
+    setStreamExpiry(stream.expires_in);
+    const srcUrl = stream.direct ? stream.url : apiAssetUrl(stream.url);
+    const applySeek = () => {
+      if (seq === loadSeq && savedTime > 0) {
+        try {
+          el.currentTime = savedTime;
+        } catch {
+          // Ignore seek errors if duration metadata is not yet available.
+        }
+      }
+    };
+    el.addEventListener('loadedmetadata', applySeek, { once: true });
+    el.src = srcUrl;
+    if (el.readyState >= 1) {
+      el.removeEventListener('loadedmetadata', applySeek);
+      applySeek();
+    }
+    if (shouldPlay) {
+      await el.play();
+    }
+    return true;
+  } catch {
+    if (seq === loadSeq) {
+      player.playing = false;
+      player.buffering = false;
+    }
+    return false;
+  } finally {
+    if (seq === loadSeq) {
+      streamRefreshing = false;
+    }
+  }
+}
 
 function revokeBlob() {
   if (currentBlobUrl) {
@@ -126,9 +187,27 @@ function ensureAudio(): HTMLAudioElement | null {
     void handleTrackEnded();
   });
   el.addEventListener('error', () => {
+    const cur = player.current;
+    if (
+      cur &&
+      !player.fromOfflineCache &&
+      el.src &&
+      !streamRefreshing &&
+      !(streamRetryTrackId === cur.id && streamRetryUsed)
+    ) {
+      streamRetryTrackId = cur.id;
+      streamRetryUsed = true;
+      const savedTime = el.currentTime || player.currentTime || 0;
+      void refreshStreamAndResume(savedTime, true).then((ok) => {
+        if (!ok && player.current?.id === cur.id) {
+          player.error = AUDIO_LOAD_ERROR;
+        }
+      });
+      return;
+    }
     player.playing = false;
     player.buffering = false;
-    player.error = 'Gagal memuat aliran audio. Periksa koneksi atau coba putar ulang.';
+    player.error = AUDIO_LOAD_ERROR;
   });
 
   bindMediaSessionHandlers();
@@ -232,6 +311,10 @@ async function fetchLyricsForTrack(trackId: string, seq: number) {
 async function loadAndPlay(track: ApiPlayerTrack) {
   const seq = ++loadSeq;
   scrobbledTrackId = '';
+  streamExpiresAtMs = 0;
+  streamRefreshing = false;
+  streamRetryTrackId = track.id;
+  streamRetryUsed = false;
   player.current = track;
   player.currentTime = 0;
   player.duration = track.duration || (track.duration_ms ? track.duration_ms / 1000 : 0);
@@ -269,6 +352,7 @@ async function loadAndPlay(track: ApiPlayerTrack) {
     if (!srcUrl) {
       const stream = await api.getTrackStream(track.id);
       if (seq !== loadSeq) return;
+      setStreamExpiry(stream.expires_in);
       srcUrl = stream.direct ? stream.url : apiAssetUrl(stream.url);
     }
 
@@ -361,6 +445,20 @@ export async function resumePlay() {
   if (!el.src && player.current) {
     await loadAndPlay(player.current);
     return;
+  }
+  if (
+    player.current &&
+    !player.fromOfflineCache &&
+    streamExpiresAtMs > 0 &&
+    Date.now() >= streamExpiresAtMs - STREAM_REFRESH_MARGIN_MS
+  ) {
+    const savedTime = el.currentTime || player.currentTime || 0;
+    const refreshed = await refreshStreamAndResume(savedTime, true);
+    if (refreshed) {
+      streamRetryTrackId = player.current.id;
+      streamRetryUsed = false;
+      return;
+    }
   }
   try {
     await el.play();
@@ -522,6 +620,10 @@ export function closeNowPlaying() {
 
 export function resetPlayer() {
   loadSeq++;
+  streamExpiresAtMs = 0;
+  streamRefreshing = false;
+  streamRetryTrackId = '';
+  streamRetryUsed = false;
   if (audioEl) {
     audioEl.pause();
     audioEl.removeAttribute('src');
