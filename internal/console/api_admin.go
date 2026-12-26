@@ -825,11 +825,9 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load stats"})
 		return
 	}
-	r2Usage, err := s.r2StorageUsage()
-	if err != nil {
-		slogError(r, err)
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load storage usage"})
-		return
+	r2Usage, r2Err := s.r2StorageUsage()
+	if r2Err != nil {
+		slogError(r, r2Err)
 	}
 	vm := p.Ringkasan
 	s.freshenStats(v.day(), &vm.BudgetUsed, &vm.TracksToday, &vm.UniqueIPs)
@@ -862,7 +860,7 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"keys": map[string]int64{
 			"total":   vm.Total,
 			"active":  vm.Aktif,
@@ -882,9 +880,12 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		"peak":        vm.Peak,
 		"has_traffic": vm.HasTraffic,
 		"top_ips":     topIPs,
-		"r2_storage":  r2Usage,
 		"uptime":      uptimeText(s.now().Sub(s.startAt)),
-	})
+	}
+	if r2Err == nil {
+		payload["r2_storage"] = r2Usage
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 type apiEvent struct {

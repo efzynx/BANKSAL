@@ -395,7 +395,7 @@
     <Alert kind="error" text={storageJob.error} />
   {/if}
 
-  {#if data?.available && data.r2_storage}
+  {#if data?.r2_storage}
     <R2UsageCard usage={data.r2_storage} compact />
   {/if}
 

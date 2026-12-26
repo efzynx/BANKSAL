@@ -93,11 +93,11 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage list failed", Detail: err.Error()})
 		return
 	}
-	r2Usage, err := s.r2StorageUsage()
-	if err != nil {
+	var r2Usage *apiR2StorageUsage
+	if u, err := s.r2StorageUsage(); err != nil {
 		slogError(r, err)
-		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load storage usage"})
-		return
+	} else {
+		r2Usage = &u
 	}
 
 	segments := make([]apiStorageCrumb, 0, len(vm.Segments))
@@ -143,7 +143,7 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		Segments:   segments,
 		Folders:    folders,
 		Objects:    objects,
-		R2Storage:  &r2Usage,
+		R2Storage:  r2Usage,
 	})
 }
 

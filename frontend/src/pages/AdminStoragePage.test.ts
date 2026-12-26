@@ -763,4 +763,57 @@ describe('AdminStoragePage', () => {
     expect(screen.getByText('200 MB')).toBeInTheDocument();
     expect(screen.getByText('4 track · bucket pengguna')).toBeInTheDocument();
   });
+
+  it('tetap menampilkan kartu pemakaian dan BYO R2 saat R2 server belum aktif (mode disk)', async () => {
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ job: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            available: false,
+            reason: 'Penjelajah hanya tersedia saat R2 terkonfigurasi.',
+            bucket: '',
+            prefix: '',
+            status: '',
+            next: '',
+            truncated: false,
+            count_sudah: 0,
+            count_belum: 0,
+            segments: [],
+            folders: [],
+            objects: [],
+            r2_storage: {
+              configured: false,
+              server_bytes: 20 * 1024 * 1024,
+              server_tracks: 1,
+              global_bytes: 20 * 1024 * 1024,
+              global_tracks: 1,
+              vault_bytes: 0,
+              vault_tracks: 0,
+              byo_bytes: 80 * 1024 * 1024,
+              byo_tracks: 2,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+
+    render(AdminStoragePage);
+    expect(await screen.findByText('Pemakaian Penyimpanan Server')).toBeInTheDocument();
+    expect(screen.getByText('Mode disk · R2 utama belum terkonfigurasi')).toBeInTheDocument();
+    expect(screen.queryByText('Pemakaian R2 Server')).not.toBeInTheDocument();
+    expect(screen.getByText('BYO R2')).toBeInTheDocument();
+    expect(screen.getByText('80,0 MB')).toBeInTheDocument();
+    expect(screen.getByText('2 track · bucket pengguna')).toBeInTheDocument();
+  });
 });

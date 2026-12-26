@@ -20,6 +20,12 @@
 
   let globalShare = $derived(shareText(usage.global_bytes, usage.server_bytes));
   let vaultShare = $derived(shareText(usage.vault_bytes, usage.server_bytes));
+  let heading = $derived(usage.configured ? 'Pemakaian R2 Server' : 'Pemakaian Penyimpanan Server');
+  let barLabel = $derived(
+    usage.configured
+      ? `Komposisi R2 server: Global ${globalShare} (${formatBytes(usage.global_bytes)}), Vault Pribadi ${vaultShare} (${formatBytes(usage.vault_bytes)})`
+      : `Komposisi penyimpanan server: Global ${globalShare} (${formatBytes(usage.global_bytes)}), Vault Pribadi ${vaultShare} (${formatBytes(usage.vault_bytes)})`,
+  );
 </script>
 
 <section
@@ -34,12 +40,12 @@
       </span>
       <div class="card__text">
         <h2 class={compact ? 't-title-md' : 't-title-lg'} id={compact ? 'r2-storage-title' : 'r2-dashboard-title'}>
-          Pemakaian R2 Server
+          {heading}
         </h2>
         {#if usage.configured && usage.bucket}
           <p class="t-label-sm muted r2-card__bucket">{usage.bucket}</p>
         {:else if !usage.configured}
-          <p class="t-label-sm muted">R2 utama belum terkonfigurasi</p>
+          <p class="t-label-sm muted">Mode disk · R2 utama belum terkonfigurasi</p>
         {/if}
       </div>
     </div>
@@ -62,11 +68,7 @@
     </span>
   </div>
 
-  <div
-    class="r2-bar"
-    role="img"
-    aria-label={`Komposisi R2 server: Global ${globalShare} (${formatBytes(usage.global_bytes)}), Vault Pribadi ${vaultShare} (${formatBytes(usage.vault_bytes)})`}
-  >
+  <div class="r2-bar" role="img" aria-label={barLabel}>
     {#if usage.global_bytes > 0}
       <span class="r2-bar__seg r2-bar__seg--global" style="flex-grow:{usage.global_bytes}"></span>
     {/if}
@@ -108,6 +110,10 @@
   </div>
 
   <p class="t-label-sm faint">
-    Dihitung dari file audio terindeks di database (Global + Vault server). File belum terindeks tidak dihitung; sampul disimpan di SQLite.
+    {#if usage.configured}
+      Dihitung dari file audio terindeks di database (Global + Vault server). File belum terindeks tidak dihitung; sampul disimpan di SQLite.
+    {:else}
+      Dihitung dari file audio terindeks di database (Global + Vault lokal server). BYO R2 tetap dihitung terpisah; sampul disimpan di SQLite.
+    {/if}
   </p>
 </section>
