@@ -1410,7 +1410,7 @@ export const api = {
     ),
 
   deleteVaultTracks: (trackIds: string[]) =>
-    request<{ deleted: string[]; used_bytes: number }>('POST', '/api/v1/me/vault/delete', {
+    request<{ deleted: number; used_bytes: number }>('POST', '/api/v1/me/vault/delete', {
       track_ids: trackIds,
     }),
 
