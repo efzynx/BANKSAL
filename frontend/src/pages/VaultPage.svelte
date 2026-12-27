@@ -37,6 +37,7 @@
     targetLabel: string;
     storageId?: string;
     file?: File;
+    speedBps?: number;
     status: 'queued' | 'uploading' | 'indexing' | 'ok' | 'failed' | 'canceled';
     error?: string;
   };
@@ -54,8 +55,13 @@
   let uploading = $state(false);
   let uploadItems = $state<VaultUploadItem[]>([]);
   let activeUploadAbort: AbortController | null = null;
+  let activeUploadItemId: string | null = null;
   let activeVaultUploadId: string | null = null;
+  let cancelAllRequested = false;
+  const autoClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let confirmBulkDelete = $state(false);
+  let bulkDeleting = $state(false);
   let selectedIds = $state<string[]>([]);
   let bulkVisibility = $state<'private' | 'public_stream' | 'public_download'>('private');
   let visBusy = $state(false);
@@ -386,10 +392,32 @@
         clearInterval(byoPollTimer);
         byoPollTimer = null;
       }
+      for (const timer of autoClearTimers.values()) {
+        clearTimeout(timer);
+      }
+      autoClearTimers.clear();
     };
   });
 
+  function clearAutoClearTimer(id: string) {
+    const existing = autoClearTimers.get(id);
+    if (existing) {
+      clearTimeout(existing);
+      autoClearTimers.delete(id);
+    }
+  }
+
+  function scheduleAutoClear(id: string) {
+    clearAutoClearTimer(id);
+    const timer = setTimeout(() => {
+      autoClearTimers.delete(id);
+      uploadItems = uploadItems.filter((it) => !(it.id === id && it.status === 'ok'));
+    }, 5000);
+    autoClearTimers.set(id, timer);
+  }
+
   function cancelVaultUploads() {
+    cancelAllRequested = true;
     if (activeUploadAbort) {
       activeUploadAbort.abort();
       activeUploadAbort = null;
@@ -398,6 +426,7 @@
       void api.cancelVaultUpload(activeVaultUploadId).catch(() => {});
       activeVaultUploadId = null;
     }
+    activeUploadItemId = null;
     for (const item of uploadItems) {
       if (item.status === 'queued' || item.status === 'uploading') {
         item.status = 'canceled';
@@ -405,7 +434,34 @@
     }
   }
 
+  function cancelUploadItem(id: string) {
+    const item = uploadItems.find((it) => it.id === id);
+    if (!item || item.status === 'indexing') return;
+    if (item.status === 'ok' || item.status === 'failed' || item.status === 'canceled') {
+      clearAutoClearTimer(id);
+      uploadItems = uploadItems.filter((it) => it.id !== id);
+      return;
+    }
+    item.status = 'canceled';
+    if (activeUploadItemId === id) {
+      if (activeUploadAbort) {
+        activeUploadAbort.abort();
+        activeUploadAbort = null;
+      }
+      if (activeVaultUploadId) {
+        void api.cancelVaultUpload(activeVaultUploadId).catch(() => {});
+        activeVaultUploadId = null;
+      }
+      activeUploadItemId = null;
+    }
+  }
+
   function clearFinishedUploads() {
+    for (const it of uploadItems) {
+      if (it.status !== 'queued' && it.status !== 'uploading' && it.status !== 'indexing') {
+        clearAutoClearTimer(it.id);
+      }
+    }
     uploadItems = uploadItems.filter((it) => it.status === 'queued' || it.status === 'uploading' || it.status === 'indexing');
   }
 
@@ -429,12 +485,22 @@
     return Math.min(99, Math.round((item.uploaded * 100) / item.size));
   }
 
+  function formatSpeed(bps?: number): string {
+    if (!bps || bps <= 0) return '';
+    if (bps >= 1024 * 1024) {
+      return `${(bps / (1024 * 1024)).toFixed(1).replace('.', ',')} MB/s`;
+    }
+    return `${Math.round(bps / 1024)} KB/s`;
+  }
+
   function uploadItemLabel(item: VaultUploadItem): string {
     switch (item.status) {
       case 'queued':
         return 'Antre';
-      case 'uploading':
-        return `Mengunggah ${uploadItemPercent(item)}%`;
+      case 'uploading': {
+        const spd = formatSpeed(item.speedBps);
+        return spd ? `Mengunggah ${uploadItemPercent(item)}% · ${spd}` : `Mengunggah ${uploadItemPercent(item)}%`;
+      }
       case 'indexing':
         return 'Mengindeks & menyimpan...';
       case 'ok':
@@ -491,8 +557,10 @@
 
     let okCount = 0;
     let failCount = 0;
+    cancelAllRequested = false;
     try {
       for (let i = 0; i < queueEntries.length; i++) {
+        if (cancelAllRequested) break;
         const { file } = queueEntries[i];
         const target = uploadItems.find((it) => it.id === queueEntries[i].item.id);
         if (!target || target.status === 'canceled') continue;
@@ -501,6 +569,8 @@
         target.uploaded = 0;
         const ctrl = new AbortController();
         activeUploadAbort = ctrl;
+        activeUploadItemId = target.id;
+        let myUploadId: string | null = null;
 
         try {
           const init = await api.initVaultUpload({
@@ -508,9 +578,15 @@
             size_bytes: file.size,
             storage_id: targetStorageId || undefined,
           });
+          myUploadId = init.upload_id;
           activeVaultUploadId = init.upload_id;
+          if (ctrl.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
           const chunkSize = Math.min(init.chunk_size || 4 * 1024 * 1024, 4 * 1024 * 1024);
           let offset = 0;
+          let speedSampleBytes = 0;
+          let speedSampleAt = performance.now();
 
           while (offset < file.size) {
             if (ctrl.signal.aborted) {
@@ -528,7 +604,16 @@
                 await api.uploadVaultChunk(init.upload_id, offset, slice, {
                   signal: ctrl.signal,
                   onProgress: (loaded) => {
-                    target.uploaded = Math.min(file.size, baseOffset + loaded);
+                    const nextBytes = Math.min(file.size, baseOffset + loaded);
+                    target.uploaded = nextBytes;
+                    const now = performance.now();
+                    const dtMs = now - speedSampleAt;
+                    if (dtMs >= 350 && nextBytes > speedSampleBytes) {
+                      const inst = ((nextBytes - speedSampleBytes) * 1000) / dtMs;
+                      target.speedBps = target.speedBps ? target.speedBps * 0.6 + inst * 0.4 : inst;
+                      speedSampleBytes = nextBytes;
+                      speedSampleAt = now;
+                    }
                   },
                 });
                 chunkDone = true;
@@ -555,6 +640,9 @@
                 lastChunkErr = chunkErr;
                 if (!retryable || attempt === 2) break;
                 target.uploaded = baseOffset;
+                target.speedBps = 0;
+                speedSampleBytes = baseOffset;
+                speedSampleAt = performance.now();
                 await new Promise((res) => setTimeout(res, 500 * (attempt + 1)));
               }
             }
@@ -563,27 +651,34 @@
             target.uploaded = Math.min(file.size, offset);
           }
 
+          target.speedBps = 0;
           target.status = 'indexing';
           await api.completeVaultUpload(init.upload_id);
-          activeVaultUploadId = null;
+          if (activeVaultUploadId === myUploadId) activeVaultUploadId = null;
+          myUploadId = null;
           target.uploaded = file.size;
           target.file = undefined;
           target.status = 'ok';
+          scheduleAutoClear(target.id);
           okCount++;
         } catch (err) {
-          if (activeVaultUploadId) {
-            void api.cancelVaultUpload(activeVaultUploadId).catch(() => {});
-            activeVaultUploadId = null;
+          if (myUploadId) {
+            void api.cancelVaultUpload(myUploadId).catch(() => {});
+            if (activeVaultUploadId === myUploadId) activeVaultUploadId = null;
           }
           if (err instanceof DOMException && err.name === 'AbortError') {
+            target.speedBps = 0;
             target.status = 'canceled';
-            break;
+            if (cancelAllRequested) break;
+            continue;
           }
+          target.speedBps = 0;
           target.status = 'failed';
           target.error = err instanceof ApiError ? err.detail || err.message : 'Unggahan gagal';
           failCount++;
         } finally {
           if (activeUploadAbort === ctrl) activeUploadAbort = null;
+          if (activeUploadItemId === target.id) activeUploadItemId = null;
         }
       }
 
@@ -597,7 +692,9 @@
     } finally {
       uploading = false;
       uploadingTargetLabel = '';
+      cancelAllRequested = false;
       activeUploadAbort = null;
+      activeUploadItemId = null;
       activeVaultUploadId = null;
     }
   }
@@ -653,6 +750,28 @@
       void loadSession();
     } catch (err) {
       showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track.', 'error');
+    }
+  }
+
+  async function confirmDeleteSelectedVaultTracks() {
+    if (selectedIds.length === 0 || bulkDeleting) return;
+    bulkDeleting = true;
+    const ids = [...selectedIds];
+    confirmBulkDelete = false;
+    try {
+      let deleted = 0;
+      for (let i = 0; i < ids.length; i += 100) {
+        const res = await api.deleteVaultTracks(ids.slice(i, i + 100));
+        deleted += res.deleted ?? 0;
+      }
+      selectedIds = [];
+      showToast(`${deleted} track pribadi dihapus & kuota diperbarui.`, 'info');
+      await loadAll();
+      void loadSession();
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track terpilih.', 'error');
+    } finally {
+      bulkDeleting = false;
     }
   }
 
@@ -1004,7 +1123,7 @@
             <div style="display:flex;gap:8px;">
               {#if uploading}
                 <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
-                  Batalkan
+                  Batalkan semua
                 </button>
               {:else}
                 <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
@@ -1030,6 +1149,11 @@
                   {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
                     <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
                       Coba lagi
+                    </button>
+                  {/if}
+                  {#if item.status !== 'indexing'}
+                    <button type="button" class="btn btn--ghost btn--sm" onclick={() => cancelUploadItem(item.id)}>
+                      {item.status === 'queued' || item.status === 'uploading' ? 'Batal' : 'Hapus'}
                     </button>
                   {/if}
                 </div>
@@ -1098,10 +1222,13 @@
             {/if}
             <option value="public_download">Publik — boleh download</option>
           </select>
-          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy} onclick={requestApplyVisibility}>
+          <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy || bulkDeleting} onclick={requestApplyVisibility}>
             Terapkan
           </button>
-          <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy} onclick={() => (selectedIds = [])}>
+          <button type="button" class="btn btn--danger btn--sm" disabled={visBusy || bulkDeleting} onclick={() => (confirmBulkDelete = true)}>
+            {bulkDeleting ? 'Menghapus...' : `Hapus terpilih (${selectedIds.length})`}
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy || bulkDeleting} onclick={() => (selectedIds = [])}>
             Batal
           </button>
           {#if selectedHasBYO}
@@ -1452,7 +1579,7 @@
               <div style="display:flex;gap:8px;">
                 {#if uploading}
                   <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
-                    Batalkan
+                    Batalkan semua
                   </button>
                 {:else}
                   <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
@@ -1478,6 +1605,11 @@
                     {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
                       <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
                         Coba lagi
+                      </button>
+                    {/if}
+                    {#if item.status !== 'indexing'}
+                      <button type="button" class="btn btn--ghost btn--sm" onclick={() => cancelUploadItem(item.id)}>
+                        {item.status === 'queued' || item.status === 'uploading' ? 'Batal' : 'Hapus'}
                       </button>
                     {/if}
                   </div>
@@ -1804,6 +1936,16 @@
     destructive
     onConfirm={confirmDeleteVaultTrack}
     onCancel={() => (deleteTrackTarget = null)}
+  />
+
+  <ConfirmDialog
+    open={confirmBulkDelete}
+    title={`Hapus ${selectedIds.length} track terpilih?`}
+    message="Seluruh track yang dipilih akan dihapus permanen dari Vault/BYO R2 dan kuota akan diperbarui."
+    confirmLabel="Hapus Semua Terpilih"
+    destructive
+    onConfirm={confirmDeleteSelectedVaultTracks}
+    onCancel={() => (confirmBulkDelete = false)}
   />
 </AppShell>
 
