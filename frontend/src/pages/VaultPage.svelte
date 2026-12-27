@@ -60,6 +60,14 @@
   let cancelAllRequested = false;
   const autoClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let editTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let editTitle = $state('');
+  let editArtist = $state('');
+  let editAlbum = $state('');
+  let editAlbumArtist = $state('');
+  let editTrackNo = $state('');
+  let editSaving = $state(false);
+  let editError = $state('');
   let confirmBulkDelete = $state(false);
   let bulkDeleting = $state(false);
   let selectedIds = $state<string[]>([]);
@@ -745,6 +753,121 @@
     }
   }
 
+  function openEditTrack(track: ApiPlayerTrack) {
+    editTrackTarget = track;
+    editTitle = track.title ?? '';
+    editArtist = track.artist ?? '';
+    editAlbum = track.album ?? '';
+    editAlbumArtist = track.album_artist ?? '';
+    editTrackNo = track.track_no && track.track_no > 0 ? String(track.track_no) : '';
+    editError = '';
+  }
+
+  function closeEditTrack() {
+    if (editSaving) return;
+    editTrackTarget = null;
+    editError = '';
+  }
+
+  async function submitEditTrack(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (!editTrackTarget || editSaving) return;
+    const target = editTrackTarget;
+    const title = editTitle.trim();
+    const artist = editArtist.trim();
+    const album = editAlbum.trim();
+    const albumArtist = editAlbumArtist.trim();
+    const trackNoRaw = editTrackNo.trim();
+
+    if (!title) {
+      editError = 'Judul lagu wajib diisi.';
+      return;
+    }
+    if ([...title].length > 300) {
+      editError = 'Judul lagu maksimal 300 karakter.';
+      return;
+    }
+    if (!artist) {
+      editError = 'Nama artis wajib diisi.';
+      return;
+    }
+    if ([...artist].length > 300) {
+      editError = 'Nama artis maksimal 300 karakter.';
+      return;
+    }
+    if ([...album].length > 300) {
+      editError = 'Nama album maksimal 300 karakter.';
+      return;
+    }
+    if ([...albumArtist].length > 300) {
+      editError = 'Album Artist maksimal 300 karakter.';
+      return;
+    }
+
+    let trackNo: number | undefined;
+    if (trackNoRaw) {
+      if (!/^\d+$/.test(trackNoRaw)) {
+        editError = 'Nomor track harus berupa angka bulat positif.';
+        return;
+      }
+      const parsed = Number.parseInt(trackNoRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 9999) {
+        editError = 'Nomor track harus antara 1 dan 9999.';
+        return;
+      }
+      trackNo = parsed;
+    }
+
+    const patch: {
+      title?: string;
+      artist?: string;
+      album?: string;
+      album_artist?: string;
+      track_no?: number;
+    } = { title, artist, album };
+
+    const prevArtist = (target.artist ?? '').trim();
+    const prevAlbumArtist = (target.album_artist ?? '').trim();
+    if (
+      albumArtist !== prevAlbumArtist ||
+      (albumArtist !== '' && albumArtist !== prevArtist)
+    ) {
+      patch.album_artist = albumArtist;
+    }
+    if (trackNo !== undefined) {
+      patch.track_no = trackNo;
+    }
+
+    editSaving = true;
+    editError = '';
+    try {
+      const res = await api.updateVaultTrack(target.id, patch);
+      const nextTrack: ApiPlayerTrack = res?.track
+        ? res.track
+        : {
+            ...target,
+            title,
+            artist,
+            album,
+            album_artist:
+              patch.album_artist !== undefined
+                ? patch.album_artist || undefined
+                : artist !== prevArtist
+                  ? artist
+                  : target.album_artist,
+            track_no: trackNo ?? target.track_no,
+          };
+      vaultTracks = vaultTracks.map((item) => (item.id === target.id ? nextTrack : item));
+      byoBucketTracks = byoBucketTracks.map((item) => (item.id === target.id ? nextTrack : item));
+      editTrackTarget = null;
+      showToast('Metadata track Vault diperbarui.', 'success');
+    } catch (err) {
+      editError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui metadata track.';
+    } finally {
+      editSaving = false;
+    }
+  }
+
   async function confirmDeleteVaultTrack() {
     if (!deleteTrackTarget) return;
     const id = deleteTrackTarget.id;
@@ -1343,6 +1466,14 @@
                               <button
                                 type="button"
                                 class="tactile-icon-btn"
+                                aria-label={`Edit metadata ${t.title}`}
+                                onclick={() => openEditTrack(t)}
+                              >
+                                <Icon name="edit" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                class="tactile-icon-btn"
                                 aria-label={`Hapus ${t.title}`}
                                 onclick={() => (deleteTrackTarget = t)}
                               >
@@ -1686,6 +1817,14 @@
                   <button
                     type="button"
                     class="tactile-icon-btn"
+                    aria-label={`Edit metadata ${t.title}`}
+                    onclick={() => openEditTrack(t)}
+                  >
+                    <Icon name="edit" size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    class="tactile-icon-btn"
                     aria-label={`Hapus ${t.title}`}
                     onclick={() => (deleteTrackTarget = t)}
                   >
@@ -1932,6 +2071,69 @@
         </button>
       </div>
     </div>
+  </ModalDialog>
+
+  <ModalDialog
+    open={Boolean(editTrackTarget)}
+    title="Edit Metadata Track"
+    subtitle="Perubahan langsung tersimpan ke Vault dan mengelompokkan ulang folder album."
+    icon="edit"
+    onClose={closeEditTrack}
+  >
+    <form onsubmit={submitEditTrack} novalidate class="stack gap-16">
+      {#if editError}
+        <Alert kind="error" text={editError} />
+      {/if}
+      <label class="field">
+        <span class="field__label">Judul</span>
+        <input type="text" class="input" maxlength={300} bind:value={editTitle} disabled={editSaving} required />
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <label class="field">
+          <span class="field__label">Artis</span>
+          <input type="text" class="input" maxlength={300} bind:value={editArtist} disabled={editSaving} required />
+        </label>
+        <label class="field">
+          <span class="field__label">Album</span>
+          <input type="text" class="input" maxlength={300} bind:value={editAlbum} disabled={editSaving} />
+        </label>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 120px;gap:10px;">
+        <div class="field">
+          <label class="field__label" for="edit-track-album-artist">Album Artist (opsional)</label>
+          <input
+            id="edit-track-album-artist"
+            type="text"
+            class="input"
+            maxlength={300}
+            placeholder="Mis. Various Artists"
+            aria-describedby="edit-track-album-artist-hint"
+            bind:value={editAlbumArtist}
+            disabled={editSaving}
+          />
+          <span id="edit-track-album-artist-hint" class="field__hint">Opsional untuk album kolaborasi/kompilasi agar seluruh track tetap satu folder album.</span>
+        </div>
+        <label class="field">
+          <span class="field__label">No. Track</span>
+          <input
+            type="text"
+            inputmode="numeric"
+            class="input"
+            placeholder="1"
+            bind:value={editTrackNo}
+            disabled={editSaving}
+          />
+        </label>
+      </div>
+      <div class="form-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn btn--secondary" disabled={editSaving} onclick={closeEditTrack}>
+          Batal
+        </button>
+        <button type="submit" class="btn btn--primary" disabled={editSaving}>
+          {editSaving ? 'Menyimpan...' : 'Simpan metadata'}
+        </button>
+      </div>
+    </form>
   </ModalDialog>
 
   <ConfirmDialog
