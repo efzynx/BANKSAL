@@ -161,8 +161,12 @@
     }
   }
 
+  let vaultLoadSeq = 0;
+
   async function reloadVaultTracksOnly() {
+    const seq = ++vaultLoadSeq;
     const tRes = await api.listVaultTracks({ limit: 200 });
+    if (seq !== vaultLoadSeq) return;
     vaultTracks = tRes.tracks ?? [];
     if (activeByoId) {
       await loadActiveByoTracks(activeByoId);
@@ -337,6 +341,7 @@
   );
 
   async function loadAll() {
+    const seq = ++vaultLoadSeq;
     loading = true;
     errorMsg = '';
     try {
@@ -347,6 +352,7 @@
         api.getSubsonicToken(),
         api.listApiTokens(),
       ]);
+      if (seq !== vaultLoadSeq) return;
       quota = qRes;
       vaultTracks = tRes.tracks ?? [];
       byoActive = bRes.byo_active;
@@ -757,19 +763,30 @@
     if (selectedIds.length === 0 || bulkDeleting) return;
     bulkDeleting = true;
     const ids = [...selectedIds];
+    const deletedIds = new Set<string>();
     confirmBulkDelete = false;
+    let deleted = 0;
     try {
-      let deleted = 0;
       for (let i = 0; i < ids.length; i += 100) {
-        const res = await api.deleteVaultTracks(ids.slice(i, i + 100));
+        const batch = ids.slice(i, i + 100);
+        const res = await api.deleteVaultTracks(batch);
         deleted += res.deleted ?? 0;
+        for (const id of batch) deletedIds.add(id);
       }
-      selectedIds = [];
+      selectedIds = selectedIds.filter((id) => !deletedIds.has(id));
       showToast(`${deleted} track pribadi dihapus & kuota diperbarui.`, 'info');
       await loadAll();
       void loadSession();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track terpilih.', 'error');
+      if (deletedIds.size > 0) {
+        selectedIds = selectedIds.filter((id) => !deletedIds.has(id));
+        const detail = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus sebagian track.';
+        showToast(`${deleted} track dihapus, lalu berhenti: ${detail}`, 'warning');
+        await loadAll();
+        void loadSession();
+      } else {
+        showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track terpilih.', 'error');
+      }
     } finally {
       bulkDeleting = false;
     }
