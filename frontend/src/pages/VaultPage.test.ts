@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import VaultPage from './VaultPage.svelte';
+import { player } from '../lib/player.svelte';
 import { session } from '../lib/session.svelte';
 
 describe('VaultPage BYO R2 upload and guide', () => {
@@ -623,5 +624,203 @@ describe('VaultPage edit metadata', () => {
       expect(bodies.length).toBe(1);
     });
     expect(bodies[0]).toMatchObject({ artist: 'Artis B', album_artist: 'Various Artists' });
+  });
+
+  it('mengirim track_no null saat nomor track yang ada dikosongkan', async () => {
+    const user = userEvent.setup();
+    const bodies: Array<Record<string, unknown>> = [];
+    setupMock({
+      track: { track_no: 7 },
+      onPatch: (body) => {
+        bodies.push(body);
+        return new Response(
+          JSON.stringify({ track: makeTrack({ ...body, track_no: undefined }) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(VaultPage);
+    await screen.findByText('Lagu Lama');
+
+    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
+    const trackNoInput = await screen.findByLabelText('No. Track');
+    await user.clear(trackNoInput);
+    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+
+    await waitFor(() => {
+      expect(bodies.length).toBe(1);
+    });
+    expect(bodies[0]).toHaveProperty('track_no', null);
+  });
+
+  it('mencegah penutupan dialog saat PATCH berjalan agar error tetap terlihat', async () => {
+    const user = userEvent.setup();
+    let rejectPatch!: (res: Response) => void;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/me/vault/tracks/trk-meta-1' && method === 'PATCH') {
+        return new Promise<Response>((resolve) => {
+          rejectPatch = resolve;
+        });
+      }
+      if (url === '/api/v1/me/vault/quota') {
+        return Promise.resolve(new Response(JSON.stringify({ tier: 'pro', tier_name: 'PRO', quota_bytes: 1024 * 1024 * 1024, quota_unlimited: false, used_bytes: 0, remaining_bytes: 1024 * 1024 * 1024, byo_enabled: false, byo_active: false }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url.startsWith('/api/v1/me/vault/tracks')) {
+        return Promise.resolve(new Response(JSON.stringify({ tracks: [makeTrack()], total: 1, limit: 200, offset: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/byo-storage') {
+        return Promise.resolve(new Response(JSON.stringify({ byo_active: false, storages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/subsonic-token') {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, username: 'metauser' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/tokens') {
+        return Promise.resolve(new Response(JSON.stringify({ tokens: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+
+    const { container } = render(VaultPage);
+    await screen.findByText('Lagu Lama');
+
+    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
+    await user.click(await screen.findByRole('button', { name: 'Simpan metadata' }));
+
+    const dialog = container.querySelector('dialog[open]') as HTMLDialogElement;
+    expect(dialog).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Tutup dialog' })).toBeDisabled();
+    const cancelEv = new Event('cancel', { cancelable: true });
+    fireEvent(dialog, cancelEv);
+    expect(cancelEv.defaultPrevented).toBe(true);
+
+    rejectPatch(
+      new Response(JSON.stringify({ error: 'server_error', detail: 'Simpan gagal di server' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    expect(await screen.findByText('Simpan gagal di server')).toBeInTheDocument();
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Tutup dialog' })).not.toBeDisabled();
+  });
+
+  it('tidak menimpa hasil edit dengan respons refresh lama yang datang terlambat', async () => {
+    const user = userEvent.setup();
+    let listCall = 0;
+    let resolveDelayedList!: (res: Response) => void;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/me/vault/quota') {
+        return Promise.resolve(new Response(JSON.stringify({ tier: 'pro', tier_name: 'PRO', quota_bytes: 1024 * 1024 * 1024, quota_unlimited: false, used_bytes: 0, remaining_bytes: 1024 * 1024 * 1024, byo_enabled: false, byo_active: false }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url.startsWith('/api/v1/me/vault/tracks') && method === 'GET') {
+        listCall += 1;
+        if (listCall === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveDelayedList = resolve;
+          });
+        }
+        return Promise.resolve(new Response(JSON.stringify({ tracks: [makeTrack()], total: 1, limit: 200, offset: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/vault/tracks/trk-meta-1' && method === 'PATCH') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              track: makeTrack({ title: 'Judul Terbaru', album_artist: 'Album Baru' }),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/v1/me/vault/visibility' && method === 'PATCH') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ updated: 1, visibility: 'public_stream' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/v1/me/byo-storage') {
+        return Promise.resolve(new Response(JSON.stringify({ byo_active: false, storages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/subsonic-token') {
+        return Promise.resolve(new Response(JSON.stringify({ configured: false, username: 'metauser' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      if (url === '/api/v1/me/tokens') {
+        return Promise.resolve(new Response(JSON.stringify({ tokens: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+
+    render(VaultPage);
+    await screen.findByText('Lagu Lama');
+
+    await user.click(screen.getByLabelText('Pilih Lagu Lama'));
+    await user.selectOptions(screen.getByLabelText('Visibilitas'), 'public_stream');
+    await user.click(screen.getByRole('button', { name: 'Terapkan' }));
+    await waitFor(() => {
+      expect(listCall).toBe(2);
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Judul');
+    const albumArtistInput = screen.getByLabelText('Album Artist (opsional)');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Judul Terbaru');
+    await user.clear(albumArtistInput);
+    await user.type(albumArtistInput, 'Album Baru');
+    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    expect(await screen.findByText('Judul Terbaru')).toBeInTheDocument();
+
+    resolveDelayedList(
+      new Response(JSON.stringify({ tracks: [makeTrack()], total: 1, limit: 200, offset: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Judul Terbaru')).toBeInTheDocument();
+      expect(screen.getByText('Album Baru')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Lagu Lama')).not.toBeInTheDocument();
+  });
+
+  it('memperbarui metadata track di player aktif dan antrean setelah PATCH berhasil', async () => {
+    const user = userEvent.setup();
+    const initial = makeTrack({ id: 'trk-meta-1', title: 'Lagu Lama', artist: 'Artis Solo' });
+    player.current = initial as never;
+    player.queue = [initial as never];
+    player.queueIndex = 0;
+
+    setupMock({
+      onPatch: (body) =>
+        new Response(JSON.stringify({ track: { ...initial, ...body } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(VaultPage);
+    await screen.findByText('Lagu Lama');
+
+    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Judul');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Judul Playing Baru');
+    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+
+    await waitFor(() => {
+      expect(player.current?.title).toBe('Judul Playing Baru');
+    });
+    expect(player.queue[0].title).toBe('Judul Playing Baru');
+    player.current = null;
+    player.queue = [];
+    player.queueIndex = -1;
   });
 });

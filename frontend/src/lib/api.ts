@@ -1427,7 +1427,7 @@ export const api = {
       artist?: string;
       album?: string;
       album_artist?: string;
-      track_no?: number;
+      track_no?: number | null;
     },
   ) =>
     request<{ track: ApiPlayerTrack }>(

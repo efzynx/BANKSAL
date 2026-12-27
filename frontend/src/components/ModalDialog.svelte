@@ -11,6 +11,7 @@
     iconTone?: 'default' | 'success' | 'error';
     size?: 'sm' | 'md' | 'lg';
     lightDismiss?: boolean;
+    dismissible?: boolean;
     onClose: () => void;
     children: Snippet;
   }
@@ -23,6 +24,7 @@
     iconTone = 'default',
     size = 'md',
     lightDismiss = true,
+    dismissible = true,
     onClose,
     children,
   }: Props = $props();
@@ -49,7 +51,7 @@
   // Fallback light-dismiss bagi browser tanpa HTMLDialogElement.prototype.closedBy (Safari).
   $effect(() => {
     const el = dialogEl;
-    if (!el || !lightDismiss) return;
+    if (!el || !lightDismiss || !dismissible) return;
     if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) {
       return;
     }
@@ -76,7 +78,24 @@
     };
   });
 
+  function handleCancel(e: Event) {
+    if (!dismissible) {
+      e.preventDefault();
+    }
+  }
+
   function handleClose() {
+    if (!dismissible && open) {
+      const el = dialogEl;
+      if (el && !el.open) {
+        if (typeof el.showModal === 'function') {
+          el.showModal();
+        } else {
+          el.setAttribute('open', '');
+        }
+      }
+      return;
+    }
     if (dialogEl) {
       dialogEl.returnValue = '';
     }
@@ -85,7 +104,7 @@
   }
 
   let closedByAttrs = $derived<Record<string, unknown>>({
-    closedby: lightDismiss ? 'any' : 'closerequest',
+    closedby: !dismissible ? 'none' : lightDismiss ? 'any' : 'closerequest',
   });
 </script>
 
@@ -96,6 +115,7 @@
   class:modal--sm={size === 'sm'}
   class:modal--md={size === 'md'}
   aria-labelledby={titleId}
+  oncancel={handleCancel}
   onclose={handleClose}
   {...closedByAttrs}
 >
@@ -119,7 +139,10 @@
       type="button"
       class="icon-btn icon-btn--ghost modal__close"
       aria-label="Tutup dialog"
-      onclick={() => dialogEl?.close()}
+      disabled={!dismissible}
+      onclick={() => {
+        if (dismissible) dialogEl?.close();
+      }}
     >
       <Icon name="close" size={16} />
     </button>

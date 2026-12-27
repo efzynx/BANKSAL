@@ -17,7 +17,7 @@
     type ApiVaultQuota,
   } from '../lib/api';
   import { formatAudioBadge, formatBytes, formatDuration, pct } from '../lib/format';
-  import { playTrack } from '../lib/player.svelte';
+  import { playTrack, updatePlayerTrackMetadata } from '../lib/player.svelte';
   import { themeState, setThemePreference, setDepthAura, type ThemePreference } from '../lib/theme.svelte';
   import { loadSession } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
@@ -170,14 +170,38 @@
   }
 
   let vaultLoadSeq = 0;
+  let vaultEditRev = 0;
+  let inFlightListReqs = 0;
+  const editedTracksById = new Map<string, { rev: number; track: ApiPlayerTrack }>();
+
+  function reconcileEditedTracks(tracks: ApiPlayerTrack[], reqRev: number): ApiPlayerTrack[] {
+    if (editedTracksById.size === 0 || reqRev >= vaultEditRev) return tracks;
+    return tracks.map((item) => {
+      const edited = editedTracksById.get(item.id);
+      return edited && edited.rev > reqRev ? edited.track : item;
+    });
+  }
+
+  function finishListRequest() {
+    inFlightListReqs = Math.max(0, inFlightListReqs - 1);
+    if (inFlightListReqs === 0) {
+      editedTracksById.clear();
+    }
+  }
 
   async function reloadVaultTracksOnly() {
     const seq = ++vaultLoadSeq;
-    const tRes = await api.listVaultTracks({ limit: 200 });
-    if (seq !== vaultLoadSeq) return;
-    vaultTracks = tRes.tracks ?? [];
-    if (activeByoId) {
-      await loadActiveByoTracks(activeByoId);
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
+    try {
+      const tRes = await api.listVaultTracks({ limit: 200 });
+      if (seq !== vaultLoadSeq) return;
+      vaultTracks = reconcileEditedTracks(tRes.tracks ?? [], reqRev);
+      if (activeByoId) {
+        await loadActiveByoTracks(activeByoId);
+      }
+    } finally {
+      finishListRequest();
     }
   }
 
@@ -294,6 +318,8 @@
       return;
     }
     const offset = append ? byoBucketOffset : 0;
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
     if (append) {
       byoLoadingMore = true;
     } else {
@@ -305,7 +331,7 @@
     try {
       const res = await api.listVaultTracks({ storage_id: id, limit: 200, offset });
       if (seq !== byoLoadSeq || activeByoId !== id) return;
-      const page = res.tracks ?? [];
+      const page = reconcileEditedTracks(res.tracks ?? [], reqRev);
       byoBucketTracks = append ? [...byoBucketTracks, ...page] : page;
       byoBucketTotal = typeof res.total === 'number' ? res.total : byoBucketTracks.length;
       byoBucketOffset = offset + page.length;
@@ -320,6 +346,7 @@
         byoLoadedFor = id;
       }
     } finally {
+      finishListRequest();
       if (seq === byoLoadSeq && activeByoId === id) {
         byoTracksLoading = false;
         byoLoadingMore = false;
@@ -350,6 +377,8 @@
 
   async function loadAll() {
     const seq = ++vaultLoadSeq;
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
     loading = true;
     errorMsg = '';
     try {
@@ -362,7 +391,7 @@
       ]);
       if (seq !== vaultLoadSeq) return;
       quota = qRes;
-      vaultTracks = tRes.tracks ?? [];
+      vaultTracks = reconcileEditedTracks(tRes.tracks ?? [], reqRev);
       byoActive = bRes.byo_active;
       byoStorages = bRes.storages ?? [];
       subsonic = sRes;
@@ -395,6 +424,7 @@
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
     } finally {
+      finishListRequest();
       loading = false;
     }
   }
@@ -823,7 +853,7 @@
       artist?: string;
       album?: string;
       album_artist?: string;
-      track_no?: number;
+      track_no?: number | null;
     } = { title, artist, album };
 
     const prevArtist = (target.artist ?? '').trim();
@@ -836,6 +866,8 @@
     }
     if (trackNo !== undefined) {
       patch.track_no = trackNo;
+    } else if (target.track_no && target.track_no > 0) {
+      patch.track_no = null;
     }
 
     editSaving = true;
@@ -855,10 +887,15 @@
                 : artist !== prevArtist
                   ? artist
                   : target.album_artist,
-            track_no: trackNo ?? target.track_no,
+            track_no: patch.track_no === null ? undefined : (trackNo ?? target.track_no),
           };
+      const nextRev = ++vaultEditRev;
+      if (inFlightListReqs > 0) {
+        editedTracksById.set(nextTrack.id, { rev: nextRev, track: nextTrack });
+      }
       vaultTracks = vaultTracks.map((item) => (item.id === target.id ? nextTrack : item));
       byoBucketTracks = byoBucketTracks.map((item) => (item.id === target.id ? nextTrack : item));
+      updatePlayerTrackMetadata(nextTrack);
       editTrackTarget = null;
       showToast('Metadata track Vault diperbarui.', 'success');
     } catch (err) {
@@ -2078,6 +2115,7 @@
     title="Edit Metadata Track"
     subtitle="Perubahan langsung tersimpan ke Vault dan mengelompokkan ulang folder album."
     icon="edit"
+    dismissible={!editSaving}
     onClose={closeEditTrack}
   >
     <form onsubmit={submitEditTrack} novalidate class="stack gap-16">

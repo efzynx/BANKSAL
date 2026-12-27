@@ -1,8 +1,10 @@
 package console
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1016,27 +1018,48 @@ func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request
 	})
 }
 
+type optionalNullableInt struct {
+	present bool
+	value   *int
+}
+
+func (o *optionalNullableInt) UnmarshalJSON(data []byte) error {
+	o.present = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		o.value = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	o.value = &v
+	return nil
+}
+
 // handleAPIVaultTrackPatch memperbarui metadata dasar satu track Vault Pribadi
 // milik pemilik sesi. Track global maupun milik user lain dijawab 404.
 func (s *server) handleAPIVaultTrackPatch(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var body struct {
-		Title       *string `json:"title"`
-		Artist      *string `json:"artist"`
-		Album       *string `json:"album"`
-		AlbumArtist *string `json:"album_artist"`
-		TrackNo     *int    `json:"track_no"`
+		Title       *string             `json:"title"`
+		Artist      *string             `json:"artist"`
+		Album       *string             `json:"album"`
+		AlbumArtist *string             `json:"album_artist"`
+		TrackNo     optionalNullableInt `json:"track_no"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
 	updated, err := store.UpdatePersonalTrackMetadata(s.db, u.ID, id, store.TrackMetadataPatch{
-		Title:       body.Title,
-		Artist:      body.Artist,
-		Album:       body.Album,
-		AlbumArtist: body.AlbumArtist,
-		TrackNo:     body.TrackNo,
+		Title:        body.Title,
+		Artist:       body.Artist,
+		Album:        body.Album,
+		AlbumArtist:  body.AlbumArtist,
+		TrackNo:      body.TrackNo.value,
+		ClearTrackNo: body.TrackNo.present && body.TrackNo.value == nil,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrTrackNotFound) {
