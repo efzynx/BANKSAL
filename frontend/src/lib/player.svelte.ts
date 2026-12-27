@@ -469,6 +469,22 @@ export function removeFromQueue(index: number) {
   }
 }
 
+export function updatePlayerTrackMetadata(track: ApiPlayerTrack) {
+  let updatedCurrent: ApiPlayerTrack | null = null;
+  if (player.current?.id === track.id) {
+    updatedCurrent = { ...player.current, ...track };
+    player.current = updatedCurrent;
+  }
+  for (let i = 0; i < player.queue.length; i += 1) {
+    if (player.queue[i].id === track.id) {
+      player.queue[i] = { ...player.queue[i], ...track };
+    }
+  }
+  if (updatedCurrent) {
+    updateMediaSessionMetadata(updatedCurrent);
+  }
+}
+
 export function clearQueue() {
   if (player.current) {
     player.queue = [player.current];

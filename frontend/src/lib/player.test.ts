@@ -325,4 +325,66 @@ describe('player stream URL refresh', () => {
     expect(getTrackStreamMock).toHaveBeenCalledTimes(1);
     expect(el.play).toHaveBeenCalledTimes(1);
   });
+
+  it('updates playing and queued track metadata without disturbing playback state', async () => {
+    const mod = await import('./player.svelte');
+    const mediaMetaCtor = vi.fn(function (this: Record<string, unknown>, init: Record<string, unknown>) {
+      Object.assign(this, init);
+    });
+    const mediaSession = {
+      metadata: null as Record<string, unknown> | null,
+      playbackState: 'none',
+      setActionHandler: vi.fn(),
+      setPositionState: vi.fn(),
+    };
+    vi.stubGlobal('MediaMetadata', mediaMetaCtor);
+    Object.defineProperty(navigator, 'mediaSession', {
+      value: mediaSession,
+      configurable: true,
+    });
+
+    getTrackStreamMock.mockResolvedValueOnce({
+      track_id: 'trk-1',
+      url: 'https://stream.example.com/stream?exp=1',
+      direct: false,
+      expires_in: 900,
+    });
+
+    const t1 = makeTrack('trk-1');
+    const t2 = makeTrack('trk-2');
+    await mod.playTrack(t1 as never, [t1, t2] as never);
+    const el = audioInstances[0];
+    el.currentTime = 42;
+    mod.player.currentTime = 42;
+    mod.player.playing = true;
+
+    mod.updatePlayerTrackMetadata({
+      ...t1,
+      title: 'Updated 1',
+      artist: 'New Artist',
+      album: 'New Album',
+      album_artist: 'Various Artists',
+    } as never);
+
+    expect(mod.player.current?.title).toBe('Updated 1');
+    expect(mod.player.current?.album_artist).toBe('Various Artists');
+    expect(mod.player.queue[0].title).toBe('Updated 1');
+    expect(mod.player.queue[1].title).toBe('Sample trk-2');
+    expect(el.src).toBe('https://stream.example.com/stream?exp=1');
+    expect(el.currentTime).toBe(42);
+    expect(mod.player.playing).toBe(true);
+    expect(mediaSession.metadata?.title).toBe('Updated 1');
+    expect(mediaSession.metadata?.artist).toBe('New Artist');
+    expect(mediaSession.metadata?.album).toBe('New Album');
+
+    mediaMetaCtor.mockClear();
+    mod.updatePlayerTrackMetadata({
+      ...t2,
+      title: 'Updated 2',
+    } as never);
+
+    expect(mod.player.queue[1].title).toBe('Updated 2');
+    expect(mod.player.current?.title).toBe('Updated 1');
+    expect(mediaMetaCtor).not.toHaveBeenCalled();
+  });
 });

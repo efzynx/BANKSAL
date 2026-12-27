@@ -17,7 +17,7 @@
     type ApiVaultQuota,
   } from '../lib/api';
   import { formatAudioBadge, formatBytes, formatDuration, pct } from '../lib/format';
-  import { playTrack } from '../lib/player.svelte';
+  import { playTrack, updatePlayerTrackMetadata } from '../lib/player.svelte';
   import { themeState, setThemePreference, setDepthAura, type ThemePreference } from '../lib/theme.svelte';
   import { loadSession } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
@@ -60,6 +60,14 @@
   let cancelAllRequested = false;
   const autoClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let deleteTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let editTrackTarget = $state<ApiPlayerTrack | null>(null);
+  let editTitle = $state('');
+  let editArtist = $state('');
+  let editAlbum = $state('');
+  let editAlbumArtist = $state('');
+  let editTrackNo = $state('');
+  let editSaving = $state(false);
+  let editError = $state('');
   let confirmBulkDelete = $state(false);
   let bulkDeleting = $state(false);
   let selectedIds = $state<string[]>([]);
@@ -162,14 +170,38 @@
   }
 
   let vaultLoadSeq = 0;
+  let vaultEditRev = 0;
+  let inFlightListReqs = 0;
+  const editedTracksById = new Map<string, { rev: number; track: ApiPlayerTrack }>();
+
+  function reconcileEditedTracks(tracks: ApiPlayerTrack[], reqRev: number): ApiPlayerTrack[] {
+    if (editedTracksById.size === 0 || reqRev >= vaultEditRev) return tracks;
+    return tracks.map((item) => {
+      const edited = editedTracksById.get(item.id);
+      return edited && edited.rev > reqRev ? edited.track : item;
+    });
+  }
+
+  function finishListRequest() {
+    inFlightListReqs = Math.max(0, inFlightListReqs - 1);
+    if (inFlightListReqs === 0) {
+      editedTracksById.clear();
+    }
+  }
 
   async function reloadVaultTracksOnly() {
     const seq = ++vaultLoadSeq;
-    const tRes = await api.listVaultTracks({ limit: 200 });
-    if (seq !== vaultLoadSeq) return;
-    vaultTracks = tRes.tracks ?? [];
-    if (activeByoId) {
-      await loadActiveByoTracks(activeByoId);
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
+    try {
+      const tRes = await api.listVaultTracks({ limit: 200 });
+      if (seq !== vaultLoadSeq) return;
+      vaultTracks = reconcileEditedTracks(tRes.tracks ?? [], reqRev);
+      if (activeByoId) {
+        await loadActiveByoTracks(activeByoId);
+      }
+    } finally {
+      finishListRequest();
     }
   }
 
@@ -286,6 +318,8 @@
       return;
     }
     const offset = append ? byoBucketOffset : 0;
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
     if (append) {
       byoLoadingMore = true;
     } else {
@@ -297,7 +331,7 @@
     try {
       const res = await api.listVaultTracks({ storage_id: id, limit: 200, offset });
       if (seq !== byoLoadSeq || activeByoId !== id) return;
-      const page = res.tracks ?? [];
+      const page = reconcileEditedTracks(res.tracks ?? [], reqRev);
       byoBucketTracks = append ? [...byoBucketTracks, ...page] : page;
       byoBucketTotal = typeof res.total === 'number' ? res.total : byoBucketTracks.length;
       byoBucketOffset = offset + page.length;
@@ -312,6 +346,7 @@
         byoLoadedFor = id;
       }
     } finally {
+      finishListRequest();
       if (seq === byoLoadSeq && activeByoId === id) {
         byoTracksLoading = false;
         byoLoadingMore = false;
@@ -342,6 +377,8 @@
 
   async function loadAll() {
     const seq = ++vaultLoadSeq;
+    const reqRev = vaultEditRev;
+    inFlightListReqs += 1;
     loading = true;
     errorMsg = '';
     try {
@@ -354,7 +391,7 @@
       ]);
       if (seq !== vaultLoadSeq) return;
       quota = qRes;
-      vaultTracks = tRes.tracks ?? [];
+      vaultTracks = reconcileEditedTracks(tRes.tracks ?? [], reqRev);
       byoActive = bRes.byo_active;
       byoStorages = bRes.storages ?? [];
       subsonic = sRes;
@@ -387,6 +424,7 @@
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
     } finally {
+      finishListRequest();
       loading = false;
     }
   }
@@ -742,6 +780,128 @@
     if (inp.files?.length && activeByoId) {
       void uploadFiles(inp.files, activeByoId);
       inp.value = '';
+    }
+  }
+
+  function openEditTrack(track: ApiPlayerTrack) {
+    editTrackTarget = track;
+    editTitle = track.title ?? '';
+    editArtist = track.artist ?? '';
+    editAlbum = track.album ?? '';
+    editAlbumArtist = track.album_artist ?? '';
+    editTrackNo = track.track_no && track.track_no > 0 ? String(track.track_no) : '';
+    editError = '';
+  }
+
+  function closeEditTrack() {
+    if (editSaving) return;
+    editTrackTarget = null;
+    editError = '';
+  }
+
+  async function submitEditTrack(ev: SubmitEvent) {
+    ev.preventDefault();
+    if (!editTrackTarget || editSaving) return;
+    const target = editTrackTarget;
+    const title = editTitle.trim();
+    const artist = editArtist.trim();
+    const album = editAlbum.trim();
+    const albumArtist = editAlbumArtist.trim();
+    const trackNoRaw = editTrackNo.trim();
+
+    if (!title) {
+      editError = 'Judul lagu wajib diisi.';
+      return;
+    }
+    if ([...title].length > 300) {
+      editError = 'Judul lagu maksimal 300 karakter.';
+      return;
+    }
+    if (!artist) {
+      editError = 'Nama artis wajib diisi.';
+      return;
+    }
+    if ([...artist].length > 300) {
+      editError = 'Nama artis maksimal 300 karakter.';
+      return;
+    }
+    if ([...album].length > 300) {
+      editError = 'Nama album maksimal 300 karakter.';
+      return;
+    }
+    if ([...albumArtist].length > 300) {
+      editError = 'Album Artist maksimal 300 karakter.';
+      return;
+    }
+
+    let trackNo: number | undefined;
+    if (trackNoRaw) {
+      if (!/^\d+$/.test(trackNoRaw)) {
+        editError = 'Nomor track harus berupa angka bulat positif.';
+        return;
+      }
+      const parsed = Number.parseInt(trackNoRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 9999) {
+        editError = 'Nomor track harus antara 1 dan 9999.';
+        return;
+      }
+      trackNo = parsed;
+    }
+
+    const patch: {
+      title?: string;
+      artist?: string;
+      album?: string;
+      album_artist?: string;
+      track_no?: number | null;
+    } = { title, artist, album };
+
+    const prevArtist = (target.artist ?? '').trim();
+    const prevAlbumArtist = (target.album_artist ?? '').trim();
+    if (
+      albumArtist !== prevAlbumArtist ||
+      (albumArtist !== '' && albumArtist !== prevArtist)
+    ) {
+      patch.album_artist = albumArtist;
+    }
+    if (trackNo !== undefined) {
+      patch.track_no = trackNo;
+    } else if (target.track_no && target.track_no > 0) {
+      patch.track_no = null;
+    }
+
+    editSaving = true;
+    editError = '';
+    try {
+      const res = await api.updateVaultTrack(target.id, patch);
+      const nextTrack: ApiPlayerTrack = res?.track
+        ? res.track
+        : {
+            ...target,
+            title,
+            artist,
+            album,
+            album_artist:
+              patch.album_artist !== undefined
+                ? patch.album_artist || undefined
+                : artist !== prevArtist
+                  ? artist
+                  : target.album_artist,
+            track_no: patch.track_no === null ? undefined : (trackNo ?? target.track_no),
+          };
+      const nextRev = ++vaultEditRev;
+      if (inFlightListReqs > 0) {
+        editedTracksById.set(nextTrack.id, { rev: nextRev, track: nextTrack });
+      }
+      vaultTracks = vaultTracks.map((item) => (item.id === target.id ? nextTrack : item));
+      byoBucketTracks = byoBucketTracks.map((item) => (item.id === target.id ? nextTrack : item));
+      updatePlayerTrackMetadata(nextTrack);
+      editTrackTarget = null;
+      showToast('Metadata track Vault diperbarui.', 'success');
+    } catch (err) {
+      editError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui metadata track.';
+    } finally {
+      editSaving = false;
     }
   }
 
@@ -1343,6 +1503,14 @@
                               <button
                                 type="button"
                                 class="tactile-icon-btn"
+                                aria-label={`Edit metadata ${t.title}`}
+                                onclick={() => openEditTrack(t)}
+                              >
+                                <Icon name="edit" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                class="tactile-icon-btn"
                                 aria-label={`Hapus ${t.title}`}
                                 onclick={() => (deleteTrackTarget = t)}
                               >
@@ -1686,6 +1854,14 @@
                   <button
                     type="button"
                     class="tactile-icon-btn"
+                    aria-label={`Edit metadata ${t.title}`}
+                    onclick={() => openEditTrack(t)}
+                  >
+                    <Icon name="edit" size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    class="tactile-icon-btn"
                     aria-label={`Hapus ${t.title}`}
                     onclick={() => (deleteTrackTarget = t)}
                   >
@@ -1932,6 +2108,70 @@
         </button>
       </div>
     </div>
+  </ModalDialog>
+
+  <ModalDialog
+    open={Boolean(editTrackTarget)}
+    title="Edit Metadata Track"
+    subtitle="Perubahan langsung tersimpan ke Vault dan mengelompokkan ulang folder album."
+    icon="edit"
+    dismissible={!editSaving}
+    onClose={closeEditTrack}
+  >
+    <form onsubmit={submitEditTrack} novalidate class="stack gap-16">
+      {#if editError}
+        <Alert kind="error" text={editError} />
+      {/if}
+      <label class="field">
+        <span class="field__label">Judul</span>
+        <input type="text" class="input" maxlength={300} bind:value={editTitle} disabled={editSaving} required />
+      </label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <label class="field">
+          <span class="field__label">Artis</span>
+          <input type="text" class="input" maxlength={300} bind:value={editArtist} disabled={editSaving} required />
+        </label>
+        <label class="field">
+          <span class="field__label">Album</span>
+          <input type="text" class="input" maxlength={300} bind:value={editAlbum} disabled={editSaving} />
+        </label>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 120px;gap:10px;">
+        <div class="field">
+          <label class="field__label" for="edit-track-album-artist">Album Artist (opsional)</label>
+          <input
+            id="edit-track-album-artist"
+            type="text"
+            class="input"
+            maxlength={300}
+            placeholder="Mis. Various Artists"
+            aria-describedby="edit-track-album-artist-hint"
+            bind:value={editAlbumArtist}
+            disabled={editSaving}
+          />
+          <span id="edit-track-album-artist-hint" class="field__hint">Opsional untuk album kolaborasi/kompilasi agar seluruh track tetap satu folder album.</span>
+        </div>
+        <label class="field">
+          <span class="field__label">No. Track</span>
+          <input
+            type="text"
+            inputmode="numeric"
+            class="input"
+            placeholder="1"
+            bind:value={editTrackNo}
+            disabled={editSaving}
+          />
+        </label>
+      </div>
+      <div class="form-actions" style="justify-content:flex-end;">
+        <button type="button" class="btn btn--secondary" disabled={editSaving} onclick={closeEditTrack}>
+          Batal
+        </button>
+        <button type="submit" class="btn btn--primary" disabled={editSaving}>
+          {editSaving ? 'Menyimpan...' : 'Simpan metadata'}
+        </button>
+      </div>
+    </form>
   </ModalDialog>
 
   <ConfirmDialog

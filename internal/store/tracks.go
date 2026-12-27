@@ -930,11 +930,12 @@ func SetTracksVisibility(db *sql.DB, ownerUserID int64, trackIDs []string, visib
 
 // TrackMetadataPatch memuat field metadata opsional untuk pembaruan track Vault Pribadi.
 type TrackMetadataPatch struct {
-	Title       *string
-	Artist      *string
-	Album       *string
-	AlbumArtist *string
-	TrackNo     *int
+	Title        *string
+	Artist       *string
+	Album        *string
+	AlbumArtist  *string
+	TrackNo      *int
+	ClearTrackNo bool
 }
 
 // testHookBeforeMetadataUpdate dipakai pengujian konkurensi untuk mensinkronkan
@@ -1014,7 +1015,9 @@ func UpdatePersonalTrackMetadata(db *sql.DB, ownerUserID int64, trackID string, 
 		sets = append(sets, "artist = ?")
 		args = append(args, nextArtist)
 	}
-	if patch.TrackNo != nil {
+	if patch.ClearTrackNo {
+		sets = append(sets, "track_no = NULL")
+	} else if patch.TrackNo != nil {
 		if *patch.TrackNo < 0 || *patch.TrackNo > 9999 {
 			return nil, fmt.Errorf("%w: track_no tidak valid", ErrInvalid)
 		}

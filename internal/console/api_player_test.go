@@ -1151,6 +1151,21 @@ func TestAPIVaultTrackMetadataPatchAndIsolation(t *testing.T) {
 	if trackNoNull != 1 {
 		t.Fatalf("track_no NULL berubah menjadi non-NULL setelah edit metadata lain")
 	}
+
+	// 7. track_no: null menghapus nomor track yang sudah ada secara eksplisit.
+	resp, body = cAlice.do(http.MethodPatch, "/api/v1/me/vault/tracks/tr-meta-a", map[string]any{
+		"track_no": nil,
+	}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK || strings.Contains(body, `"track_no":5`) {
+		t.Fatalf("clear track_no = %d %s", resp.StatusCode, body)
+	}
+	var clearedNull int
+	if err := h.db.QueryRow(`SELECT CASE WHEN track_no IS NULL THEN 1 ELSE 0 END FROM tracks WHERE id = 'tr-meta-a'`).Scan(&clearedNull); err != nil {
+		t.Fatalf("check cleared track_no null: %v", err)
+	}
+	if clearedNull != 1 {
+		t.Fatalf("track_no=null gagal mengosongkan kolom track_no di DB")
+	}
 }
 
 func TestAPIRegisterSecurityAndHardening(t *testing.T) {

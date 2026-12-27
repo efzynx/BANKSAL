@@ -1420,6 +1420,22 @@ export const api = {
       visibility,
     }),
 
+  updateVaultTrack: (
+    trackId: string,
+    patch: {
+      title?: string;
+      artist?: string;
+      album?: string;
+      album_artist?: string;
+      track_no?: number | null;
+    },
+  ) =>
+    request<{ track: ApiPlayerTrack }>(
+      'PATCH',
+      `/api/v1/me/vault/tracks/${encodeURIComponent(trackId)}`,
+      patch,
+    ),
+
   listBYOStorages: () =>
     request<{ byo_active: boolean; storages: ApiBYOStorage[] }>('GET', '/api/v1/me/byo-storage'),
 
