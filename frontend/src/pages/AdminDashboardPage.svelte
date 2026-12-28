@@ -16,12 +16,12 @@
   type PeriodId = 'day' | 'week' | 'month' | 'year' | 'all';
 
   let loading = $state(true);
-  let refreshing = $state(false);
   let errorMsg = $state('');
+  let staleError = $state('');
+  let lastUpdatedAt = $state<number | null>(null);
   let stats = $state<ApiStatsResponse | null>(null);
   let events = $state<ApiEvent[]>([]);
   let period = $state<PeriodId>('week');
-  let lastUpdatedAt = $state<number | null>(null);
   let reqSeq = 0;
 
   function clientTz(): { tz?: string; tz_offset: number } {
@@ -93,9 +93,7 @@
 
   async function load(opts?: { silent?: boolean }) {
     const mySeq = ++reqSeq;
-    if (opts?.silent) {
-      refreshing = true;
-    } else {
+    if (!opts?.silent) {
       loading = true;
       errorMsg = '';
     }
@@ -108,17 +106,20 @@
       if (mySeq !== reqSeq) return;
       stats = s;
       events = ev.events;
+      staleError = '';
       lastUpdatedAt = Date.now();
       if (s.uptime) setUptime(s.uptime);
     } catch (err) {
       if (mySeq !== reqSeq) return;
-      if (!opts?.silent) {
-        errorMsg = err instanceof ApiError ? err.message : tr('Failed to load admin overview.', 'Gagal memuat ringkasan admin.');
+      const msg = err instanceof ApiError ? err.message : tr('Failed to load admin overview.', 'Gagal memuat ringkasan admin.');
+      if (opts?.silent && stats) {
+        staleError = msg;
+      } else {
+        errorMsg = msg;
       }
     } finally {
       if (mySeq === reqSeq) {
         loading = false;
-        refreshing = false;
       }
     }
   }
@@ -215,25 +216,6 @@
       </p>
     </div>
     <div class="dash-head-actions">
-      <span class="dash-live-pill" title={tr('Automatically refreshes every 60 seconds', 'Refresh otomatis setiap 60 detik')}>
-        <span class="dash-live-dot" class:is-busy={refreshing}></span>
-        <span>
-          {refreshing
-            ? tr('Updating…', 'Memperbarui…')
-            : lastUpdatedAt
-              ? tr(`Live · ${formatClock(lastUpdatedAt)}`, `Live · ${formatClock(lastUpdatedAt)}`)
-              : tr('Live · 1m', 'Live · 1m')}
-        </span>
-      </span>
-      <button
-        type="button"
-        class="btn btn--secondary btn--sm"
-        disabled={refreshing || loading}
-        onclick={() => void load({ silent: Boolean(stats) })}
-      >
-        <Icon name="refresh" size={14} />
-        <span>{tr('Refresh', 'Muat ulang')}</span>
-      </button>
       <a
         class="btn btn--primary only-desktop"
         href="/app/admin/key?dialog=tambah"
@@ -248,7 +230,29 @@
   <Subnav kind="admin" active="ringkasan" />
 
   {#if errorMsg}
-    <Alert kind="error" text={errorMsg} />
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:220px;"><Alert kind="error" text={errorMsg} /></div>
+      <button type="button" class="btn btn--secondary btn--sm" onclick={() => void load()}>
+        {tr('Retry', 'Coba lagi')}
+      </button>
+    </div>
+  {/if}
+
+  {#if staleError}
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:220px;">
+        <Alert
+          kind="warning"
+          text={tr(
+            `Data may be outdated${lastUpdatedAt ? ` (last updated ${formatClock(lastUpdatedAt)})` : ''}. ${staleError}`,
+            `Data mungkin belum terbaru${lastUpdatedAt ? ` (pembaruan terakhir ${formatClock(lastUpdatedAt)})` : ''}. ${staleError}`,
+          )}
+        />
+      </div>
+      <button type="button" class="btn btn--secondary btn--sm" onclick={() => void load({ silent: true })}>
+        {tr('Retry', 'Coba lagi')}
+      </button>
+    </div>
   {/if}
 
   {#if loading || !stats}

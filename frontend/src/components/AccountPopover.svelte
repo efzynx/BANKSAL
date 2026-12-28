@@ -252,6 +252,15 @@
     {/if}
 
     <div class="acct-actions">
+      <button
+        type="button"
+        class="btn btn--secondary btn--block acct-cta"
+        disabled={busyId !== null}
+        onclick={goProfile}
+      >
+        <Icon name="person" size={15} />
+        <span>{tr('Open Profile', 'Buka Profil')}</span>
+      </button>
       <div class="acct-actions-row">
         <button
           type="button"

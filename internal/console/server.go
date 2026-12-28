@@ -226,11 +226,12 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/covers/{hash}", s.apiPlayerGET(s.handleAPICover))
 	api.Handle("GET /api/v1/keys", s.apiUserGET(s.handleAPIKeysList))
 	api.Handle("POST /api/v1/keys", s.apiUserMutate(s.handleAPIKeysCreate))
+	api.Handle("GET /api/v1/keys/{id}/secret", s.apiUserGET(s.handleAPIKeysSecret))
 	api.Handle("POST /api/v1/keys/revoke-all", s.apiOwnerMutate(s.handleAPIKeysRevokeAll))
 	api.Handle("POST /api/v1/keys/{id}/revoke", s.apiUserMutate(s.handleAPIKeysRevoke))
 	api.Handle("POST /api/v1/keys/{id}/restore", s.apiOwnerMutate(s.handleAPIKeysRestore))
 	api.Handle("PATCH /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysPatch))
-	api.Handle("DELETE /api/v1/keys/{id}", s.apiOwnerMutate(s.handleAPIKeysDelete))
+	api.Handle("DELETE /api/v1/keys/{id}", s.apiUserMutate(s.handleAPIKeysDelete))
 
 	// BANKSAL v2 Player Mandiri (Hybrid Global + Vault Pribadi)
 	api.Handle("GET /api/v1/library/albums", s.apiPlayerGET(s.handleAPILibraryAlbums))

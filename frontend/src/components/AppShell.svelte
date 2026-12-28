@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import BrandLogo from './BrandLogo.svelte';
@@ -44,12 +45,40 @@
   let { nav, active, children }: Props = $props();
   let accountMenuOpen = $state(false);
   let accountMenuPlacement = $state<'rail' | 'topbar'>('rail');
+  let dockMoreOpen = $state(false);
+  let moreBtnEl = $state<HTMLButtonElement | null>(null);
+  let moreSheetEl = $state<HTMLDivElement | null>(null);
+
+  function closeDockMore(restoreFocus = false) {
+    if (!dockMoreOpen) return;
+    dockMoreOpen = false;
+    if (restoreFocus) {
+      queueMicrotask(() => moreBtnEl?.focus());
+    }
+  }
+
+  async function toggleDockMore() {
+    if (dockMoreOpen) {
+      closeDockMore(true);
+      return;
+    }
+    dockMoreOpen = true;
+    await tick();
+    moreSheetEl?.querySelector<HTMLAnchorElement>('a')?.focus();
+  }
 
   let owner = $derived(isOwner());
   let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
   let uploadProg = $derived(storageUpload.running ? storageUploadProgress() : null);
   let offlineCount = $derived(Object.keys(offlineState.items).length);
   let accountCount = $derived(session.accounts.length);
+  let dockMoreActive = $derived(
+    active === 'offline' ||
+      active === 'paket' ||
+      active === 'saya' ||
+      active === 'saya_pengaturan' ||
+      nav === 'admin',
+  );
 
   let quotaPct = $derived(
     pct(session.user?.storage_used_bytes ?? 0, session.user?.storage_quota_bytes ?? 1),
@@ -69,6 +98,27 @@
   $effect(() => {
     void router.pathname;
     accountMenuOpen = false;
+    dockMoreOpen = false;
+  });
+
+  $effect(() => {
+    if (!dockMoreOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDockMore(true);
+      }
+    };
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 900px)') : null;
+    const onMq = (e: MediaQueryListEvent) => {
+      if (e.matches) closeDockMore(false);
+    };
+    window.addEventListener('keydown', onKey);
+    mq?.addEventListener('change', onMq);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      mq?.removeEventListener('change', onMq);
+    };
   });
 </script>
 
@@ -347,7 +397,76 @@
   </div>
 </div>
 
-<!-- Mobile Physical Keycap Dock (< 900px) -->
+<!-- Mobile Physical Keycap Dock (< 900px): 3 primary + More menu -->
+{#if dockMoreOpen}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="dock-more-backdrop" onclick={() => closeDockMore(true)} onkeydown={() => {}}></div>
+  <div bind:this={moreSheetEl} class="dock-more-sheet" role="dialog" aria-label={tr('More navigation', 'Navigasi lainnya')}>
+    <a
+      class="dock-more-item"
+      href="/app/offline"
+      aria-current={active === 'offline' ? 'page' : undefined}
+      onclick={(e) => {
+        dockMoreOpen = false;
+        linkClick(e, '/app/offline');
+      }}
+    >
+      <Icon name="offline_pin" size={18} />
+      <span>Offline</span>
+    </a>
+    <a
+      class="dock-more-item"
+      href="/app/paket"
+      aria-current={active === 'paket' ? 'page' : undefined}
+      onclick={(e) => {
+        dockMoreOpen = false;
+        linkClick(e, '/app/paket');
+      }}
+    >
+      <Icon name="verified_user" size={18} />
+      <span>{tr('Plans', 'Paket')}</span>
+    </a>
+    <a
+      class="dock-more-item"
+      href="/app/saya"
+      aria-current={active === 'saya' ? 'page' : undefined}
+      onclick={(e) => {
+        dockMoreOpen = false;
+        linkClick(e, '/app/saya');
+      }}
+    >
+      <Icon name="monitoring" filled={active === 'saya'} size={18} />
+      <span>{tr('Dashboard', 'Dashboard')}</span>
+    </a>
+    <a
+      class="dock-more-item"
+      href="/app/saya/pengaturan"
+      aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
+      onclick={(e) => {
+        dockMoreOpen = false;
+        linkClick(e, '/app/saya/pengaturan');
+      }}
+    >
+      <Icon name="tune" filled={active === 'saya_pengaturan'} size={18} />
+      <span>{tr('Settings', 'Pengaturan')}</span>
+    </a>
+    {#if owner}
+      <a
+        class="dock-more-item"
+        href="/app/admin"
+        aria-current={nav === 'admin' ? 'page' : undefined}
+        onclick={(e) => {
+          dockMoreOpen = false;
+          linkClick(e, '/app/admin');
+        }}
+      >
+        <Icon name="admin_panel_settings" size={18} />
+        <span>Admin</span>
+      </a>
+    {/if}
+  </div>
+{/if}
+
 <nav class="keycap-dock" aria-label={tr('Bottom navigation', 'Navigasi bawah')}>
   <a
     class="keycap-btn"
@@ -357,7 +476,7 @@
     aria-current={active === 'player' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/player')}
   >
-    <Icon name="library_music" size={18} />
+    <Icon name="library_music" size={19} />
     <span>{tr('Browse', 'Jelajah')}</span>
   </a>
   <a
@@ -368,7 +487,7 @@
     aria-current={active === 'koleksi' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/koleksi')}
   >
-    <Icon name="queue_music" size={18} />
+    <Icon name="queue_music" size={19} />
     <span>{tr('Collections', 'Koleksi')}</span>
   </a>
   <a
@@ -379,55 +498,23 @@
     aria-current={active === 'vault' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/vault')}
   >
-    <Icon name="cloud" size={18} />
+    <Icon name="cloud" size={19} />
     <span>Vault</span>
   </a>
-  <a
+  <button
+    bind:this={moreBtnEl}
+    type="button"
     class="keycap-btn"
-    href="/app/offline"
-    title="Offline"
-    aria-label="Offline"
-    aria-current={active === 'offline' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/app/offline')}
+    class:is-active={dockMoreActive || dockMoreOpen}
+    title={tr('More', 'Lainnya')}
+    aria-label={tr('More menu', 'Menu lainnya')}
+    aria-expanded={dockMoreOpen}
+    aria-haspopup="dialog"
+    onclick={() => void toggleDockMore()}
   >
-    <Icon name="offline_pin" size={18} />
-    <span>Offline</span>
-  </a>
-  <a
-    class="keycap-btn"
-    href="/app/saya"
-    title={tr('Dashboard', 'Dashboard')}
-    aria-label={tr('Dashboard', 'Dashboard')}
-    aria-current={active === 'saya' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/app/saya')}
-  >
-    <Icon name="monitoring" filled={active === 'saya'} size={18} />
-    <span>{tr('Dashboard', 'Dashboard')}</span>
-  </a>
-  <a
-    class="keycap-btn"
-    href="/app/saya/pengaturan"
-    title={tr('Settings', 'Pengaturan')}
-    aria-label={tr('Settings', 'Pengaturan')}
-    aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
-  >
-    <Icon name="tune" filled={active === 'saya_pengaturan'} size={18} />
-    <span>{tr('Settings', 'Pengaturan')}</span>
-  </a>
-  {#if owner}
-    <a
-      class="keycap-btn"
-      href="/app/admin"
-      title="Admin"
-      aria-label="Admin"
-      aria-current={nav === 'admin' ? 'page' : undefined}
-      onclick={(e) => linkClick(e, '/app/admin')}
-    >
-      <Icon name="admin_panel_settings" size={18} />
-      <span>Admin</span>
-    </a>
-  {/if}
+    <Icon name="more_vert" size={19} />
+    <span>{tr('More', 'Lainnya')}</span>
+  </button>
 </nav>
 
 <style>

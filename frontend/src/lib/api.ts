@@ -64,6 +64,7 @@ export interface ApiLimits {
   days: number;
   user_max_days?: number;
   allow_never_expire?: boolean;
+  secret_backup?: boolean;
   tracks_per_ip: number;
   max_per_key: number;
   budget_gb: number;
@@ -88,6 +89,7 @@ export interface ApiKey {
   days_left: number;
   days_total: number;
   never_expire?: boolean;
+  has_secret?: boolean;
   unlimited: boolean;
   revoked: boolean;
   quota_text: string;
@@ -1003,6 +1005,9 @@ export const api = {
 
   patchKey: (id: number, patch: ApiPatchKeyInput) =>
     request<{ key: ApiKey }>('PATCH', `/api/v1/keys/${id}`, patch),
+
+  getKeySecret: (id: number) =>
+    request<{ plain: string }>('GET', `/api/v1/keys/${id}/secret`),
 
   deleteKey: (id: number) =>
     request<{ deleted: boolean; id: number }>('DELETE', `/api/v1/keys/${id}`),

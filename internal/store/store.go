@@ -19,7 +19,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -557,6 +557,11 @@ CREATE INDEX IF NOT EXISTS addon_stream_events_played_at
   ON addon_stream_events(played_at DESC);
 CREATE INDEX IF NOT EXISTS addon_stream_events_dedupe
   ON addon_stream_events(key_id, ip_hash, track_id, played_at DESC);
+`,
+	},
+	// → versi 18: salinan terenkripsi AES-GCM api key untuk fitur salin aman.
+	{ddl: `
+ALTER TABLE keys ADD COLUMN secret_enc BLOB;
 `,
 	},
 }

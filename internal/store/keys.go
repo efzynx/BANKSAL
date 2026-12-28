@@ -90,6 +90,8 @@ type Key struct {
 	IPHash       *string
 	// UserID adalah pemilik key (NULL untuk key lama tanpa akun).
 	UserID *int64
+	// SecretEnc adalah salinan terenkripsi AES-GCM key mentah (opsional, NULL untuk key lama).
+	SecretEnc []byte
 }
 
 // StatusOf mengembalikan status turunan pada waktu now (unix detik).
@@ -494,6 +496,11 @@ func RestoreByID(db *sql.DB, id int64) error {
 // DeleteByID menghapus permanen: baris usage dan baris key hilang dalam satu
 // transaksi. ErrNotFound bila id tidak ada.
 func DeleteByID(db *sql.DB, id int64) error {
+	return DeleteByIDAs(db, id, nil)
+}
+
+// DeleteByIDAs removes a key and its daily usage rows while recording the acting user in the audit log.
+func DeleteByIDAs(db *sql.DB, id int64, actorUserID *int64) error {
 	if db == nil {
 		return errors.New("store: DeleteByID: db nil")
 	}
@@ -503,8 +510,8 @@ func DeleteByID(db *sql.DB, id int64) error {
 	}
 	defer tx.Rollback()
 
-	var exists int64
-	err = tx.QueryRow(`SELECT id FROM keys WHERE id = ?`, id).Scan(&exists)
+	var note string
+	err = tx.QueryRow(`SELECT COALESCE(note, '') FROM keys WHERE id = ?`, id).Scan(&note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -520,7 +527,11 @@ func DeleteByID(db *sql.DB, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit hapus key #%d: %w", id, err)
 	}
-	LogEvent(db, "delete", nil, nil, fmt.Sprintf("key #%d dihapus permanen", id))
+	detail := fmt.Sprintf("key #%d dihapus permanen", id)
+	if strings.TrimSpace(note) != "" {
+		detail = fmt.Sprintf("key #%d (%s) dihapus permanen", id, strings.TrimSpace(note))
+	}
+	LogEventUser(db, "delete", actorUserID, nil, nil, detail)
 	bumpKeysVersion()
 	return nil
 }
@@ -692,8 +703,25 @@ func RevokeWithPassword(db *sql.DB, plain, password string) error {
 	return nil
 }
 
+// SetKeySecret stores the encrypted raw key copy for copy-on-demand retrieval.
+func SetKeySecret(db *sql.DB, id int64, enc []byte) error {
+	if db == nil {
+		return errors.New("store: SetKeySecret: db nil")
+	}
+	res, err := db.Exec(`UPDATE keys SET secret_enc = ? WHERE id = ?`, enc, id)
+	if err != nil {
+		return fmt.Errorf("store: simpan secret key #%d: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	bumpKeysVersion()
+	return nil
+}
+
 // keyColumns adalah daftar kolom yang selalu discan ke Key, berurutan.
-const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash, user_id`
+const keyColumns = `id, hash, hint, password_hash, note, created_at, expires_at, revoked_at, unlimited, daily_mb, daily_tracks, slots, ip_hash, user_id, secret_enc`
 
 // scanner adalah *sql.Row atau *sql.Rows.
 type scanner interface {
@@ -713,11 +741,12 @@ func scanKey(s scanner) (*Key, error) {
 		slots       sql.NullInt64
 		ipHash      sql.NullString
 		userID      sql.NullInt64
+		secretEnc   []byte
 	)
 	if err := s.Scan(
 		&k.ID, &k.Hash, &k.Hint, &password, &note,
 		&k.CreatedAt, &k.ExpiresAt, &revoked, &unlimited,
-		&dailyMB, &dailyTracks, &slots, &ipHash, &userID,
+		&dailyMB, &dailyTracks, &slots, &ipHash, &userID, &secretEnc,
 	); err != nil {
 		return nil, err
 	}
@@ -752,6 +781,9 @@ func scanKey(s scanner) (*Key, error) {
 	if userID.Valid {
 		v := userID.Int64
 		k.UserID = &v
+	}
+	if len(secretEnc) > 0 {
+		k.SecretEnc = secretEnc
 	}
 	return &k, nil
 }

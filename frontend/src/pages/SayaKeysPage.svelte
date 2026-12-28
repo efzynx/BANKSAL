@@ -43,6 +43,9 @@
   let issued = $state<{ plain: string; name: string; days: number } | null>(null);
   let revokeTarget = $state<ApiKey | null>(null);
   let revoking = $state(false);
+  let deleteTarget = $state<ApiKey | null>(null);
+  let deleting = $state(false);
+  let copyingId = $state<number | null>(null);
 
   let activeCount = $derived(keys.filter((k) => k.status === 'aktif').length);
   let filteredKeys = $derived.by(() => {
@@ -159,12 +162,84 @@
     }
   }
 
-  async function copyKeyHint(text: string) {
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return;
+    deleting = true;
+    const target = deleteTarget;
     try {
-      await navigator.clipboard.writeText(text);
-      showToast(tr('Key identifier copied.', 'Penanda key disalin.'), 'success');
-    } catch {
-      showToast(tr('Clipboard unavailable.', 'Clipboard tidak tersedia.'), 'error');
+      await api.deleteKey(target.id);
+      keys = keys.filter((k) => k.id !== target.id);
+      usage = {
+        ...usage,
+        key_count: keys.length,
+        active_count: keys.filter((k) => k.status === 'aktif').length,
+      };
+      deleteTarget = null;
+      showToast(tr('BitChord addon key deleted permanently.', 'Key addon BitChord dihapus permanen.'), 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Unable to delete API key.', 'Key tidak bisa dihapus.'), 'error');
+    } finally {
+      deleting = false;
+    }
+  }
+
+  async function copyKeySecret(k: ApiKey) {
+    if (copyingId !== null) return;
+    const actorID = session.user?.id;
+    copyingId = k.id;
+    try {
+      if (k.has_secret && !k.revoked) {
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          let cancelled = false;
+          let apiErr: unknown = null;
+          const item = new ClipboardItem({
+            'text/plain': api.getKeySecret(k.id).then(
+              (res) => {
+                if (session.user?.id !== actorID) {
+                  cancelled = true;
+                  throw new Error('account switched');
+                }
+                return new Blob([res.plain], { type: 'text/plain' });
+              },
+              (err) => {
+                apiErr = err;
+                throw err;
+              },
+            ),
+          });
+          try {
+            await navigator.clipboard.write([item]);
+            if (session.user?.id === actorID) {
+              showToast(tr('API key copied to clipboard.', 'API key disalin ke clipboard.'), 'success');
+            }
+          } catch (err) {
+            if (cancelled || session.user?.id !== actorID) return;
+            throw apiErr ?? err;
+          }
+          return;
+        }
+        const res = await api.getKeySecret(k.id);
+        if (session.user?.id !== actorID) return;
+        await navigator.clipboard.writeText(res.plain);
+        showToast(tr('API key copied to clipboard.', 'API key disalin ke clipboard.'), 'success');
+      } else {
+        await navigator.clipboard.writeText(k.copy_value);
+        if (session.user?.id !== actorID) return;
+        const backupEnabled = limits.secret_backup !== false;
+        showToast(
+          k.revoked
+            ? tr('Key identifier copied (revoked keys cannot be copied in full).', 'Penanda key disalin (key yang dicabut tidak dapat disalin penuh).')
+            : backupEnabled
+              ? tr('This older key has no encrypted backup. Create a new key to copy the full value.', 'Key lama ini tidak memiliki salinan terenkripsi. Buat key baru untuk menyalin nilai penuh.')
+              : tr('Key identifier copied. Server encryption is not configured for full-key backups.', 'Penanda key disalin. Enkripsi server belum dikonfigurasi untuk backup key penuh.'),
+          'info',
+        );
+      }
+    } catch (err) {
+      if (session.user?.id !== actorID) return;
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Clipboard unavailable.', 'Clipboard tidak tersedia.'), 'error');
+    } finally {
+      copyingId = null;
     }
   }
 </script>
@@ -205,9 +280,11 @@
         <div class="card__title-group">
           <span class="icon-tile"><Icon name="add" size={18} /></span>
           <div class="card__text">
-            <h2 class="t-title-lg" id="buat-key-title">{tr('Issue Addon Key', 'Terbitkan Key Addon')}</h2>
+            <h2 class="t-title-lg" id="buat-key-title">{tr('Addon Key', 'Addon Key')}</h2>
             <p class="t-body-md muted">
-              {tr('Shown once on creation. Quotas automatically follow your account tier.', 'Ditampilkan sekali saat terbit. Kuota otomatis mengikuti tier akun Anda.')}
+              {limits.secret_backup !== false
+                ? tr('New keys are encrypted so you can copy them securely later. Quotas follow your tier.', 'Key baru disimpan terenkripsi agar bisa disalin kapan saja. Kuota mengikuti tier Anda.')
+                : tr('Shown once on creation (encrypted key backup is disabled on this server). Quotas follow your tier.', 'Ditampilkan sekali saat dibuat (backup key terenkripsi nonaktif di server ini). Kuota mengikuti tier Anda.')}
             </p>
           </div>
         </div>
@@ -257,7 +334,7 @@
         <div class="form-actions">
           <button type="submit" class="btn btn--primary" disabled={creating}>
             <Icon name="check" size={15} />
-            <span>{creating ? tr('Issuing...', 'Menerbitkan...') : tr('Issue BitChord Key', 'Terbitkan Key BitChord')}</span>
+            <span>{creating ? tr('Creating...', 'Membuat...') : tr('Create Key', 'Buat Key')}</span>
           </button>
         </div>
       </form>
@@ -277,7 +354,7 @@
           <strong class="keys-stat__val">{rp(activeCount)}</strong>
         </div>
         <div class="keys-stat">
-          <span class="t-label-sm muted">{tr('Total Issued', 'Total Terbit')}</span>
+          <span class="t-label-sm muted">{tr('Total Keys', 'Total Key')}</span>
           <strong class="keys-stat__val">{rp(keys.length)}</strong>
         </div>
         <div class="keys-stat">
@@ -299,13 +376,13 @@
   </div>
 
   <section class="card" aria-labelledby="daftar-key-title">
-    <div class="card__head">
+    <div class="keys-list-head">
       <div class="card__text">
-        <h2 class="t-title-lg" id="daftar-key-title">{tr('Issued Keys', 'Daftar Key')}</h2>
+        <h2 class="t-title-lg" id="daftar-key-title">{tr('My Keys', 'Daftar Key')}</h2>
         <p class="t-body-md muted">
           {tr(
-            `${rp(activeCount)} active of ${rp(keys.length)} total. Only the hash and 6-character hint are stored.`,
-            `${rp(activeCount)} aktif dari ${rp(keys.length)} key. Hanya hash dan 6 karakter hint yang disimpan.`,
+            `${rp(activeCount)} active of ${rp(keys.length)} total. Keys are masked in the list.`,
+            `${rp(activeCount)} aktif dari ${rp(keys.length)} key. Nilai key disamarkan di daftar.`,
           )}
         </p>
       </div>
@@ -330,16 +407,21 @@
         {#each filteredKeys as k (k.id)}
           <article class="kcard" class:is-revoked={k.revoked}>
             <div class="kcard__head">
-              <div style="min-width:0;">
+              <div class="kcard__identity">
                 <h3 class="kcard__name">{k.name}</h3>
                 <div class="kcard__key-row">
-                  <code class="cell-key">{k.masked}</code>
+                  <code class="cell-key kcard__secret" aria-label={tr('Masked API key', 'API key tersamarkan')}>bks_live_••••••••••••</code>
                   <button
                     type="button"
                     class="icon-btn icon-btn--ghost"
-                    title={tr('Copy identifier', 'Salin penanda')}
-                    aria-label={tr(`Copy key identifier for ${k.name}`, `Salin penanda key ${k.name}`)}
-                    onclick={() => void copyKeyHint(k.copy_value)}
+                    disabled={copyingId === k.id}
+                    title={k.has_secret && !k.revoked
+                      ? tr('Copy full API key', 'Salin API key penuh')
+                      : tr('Copy key identifier', 'Salin penanda key')}
+                    aria-label={k.has_secret && !k.revoked
+                      ? tr(`Copy API key for ${k.name}`, `Salin API key ${k.name}`)
+                      : tr(`Copy key identifier for ${k.name}`, `Salin penanda key ${k.name}`)}
+                    onclick={() => void copyKeySecret(k)}
                   >
                     <Icon name="content_copy" size={14} />
                   </button>
@@ -373,14 +455,18 @@
             </dl>
 
             <footer class="kcard__foot">
-              {#if k.revoked}
-                <span class="t-label-sm muted">{tr('No longer usable', 'Tidak dapat digunakan')}</span>
-              {:else}
+              {#if !k.revoked}
                 <button type="button" class="btn btn--secondary btn--sm" onclick={() => (revokeTarget = k)}>
                   <Icon name="key_off" size={14} />
-                  <span>{tr('Revoke Key', 'Cabut Key')}</span>
+                  <span>{tr('Revoke', 'Cabut')}</span>
                 </button>
+              {:else}
+                <span class="t-label-sm muted" style="margin-inline-end:auto;">{tr('Revoked', 'Dicabut')}</span>
               {/if}
+              <button type="button" class="btn btn--danger btn--sm" onclick={() => (deleteTarget = k)}>
+                <Icon name="delete_forever" size={14} />
+                <span>{tr('Delete', 'Hapus')}</span>
+              </button>
             </footer>
           </article>
         {/each}
@@ -390,8 +476,8 @@
         icon="inbox"
         title={filter === 'all' ? tr('No BitChord addon keys yet', 'Belum ada key addon BitChord') : tr('No matching keys', 'Tidak ada key yang cocok')}
         text={filter === 'all'
-          ? tr('Issue a key above when you want to add BANKSAL to BitChord.', 'Terbitkan key di atas saat Anda ingin memasang BANKSAL di BitChord.')
-          : tr('Switch the filter above to view all issued keys.', 'Ganti filter di atas untuk melihat seluruh key yang pernah dibuat.')}
+          ? tr('Create a key above when you want to add BANKSAL to BitChord.', 'Buat key di atas saat Anda ingin memasang BANKSAL di BitChord.')
+          : tr('Switch the filter above to view all keys.', 'Ganti filter di atas untuk melihat semua key.')}
       />
     {/if}
   </section>
@@ -408,15 +494,31 @@
     open={Boolean(revokeTarget)}
     title={tr('Revoke BitChord addon key?', 'Cabut key addon BitChord?')}
     message={tr(
-      `The addon key "${revokeTarget?.name ?? ''}" will stop working immediately in BitChord. This action cannot be undone by members.`,
-      `Key addon "${revokeTarget?.name ?? ''}" akan langsung berhenti bekerja di BitChord. Tindakan ini tidak dapat dibatalkan oleh member.`,
+      `The addon key "${revokeTarget?.name ?? ''}" will stop working immediately in BitChord.`,
+      `Key addon "${revokeTarget?.name ?? ''}" akan langsung berhenti bekerja di BitChord.`,
     )}
-    confirmLabel={tr('Revoke Key', 'Cabut Key')}
+    confirmLabel={tr('Revoke', 'Cabut')}
     destructive
     busy={revoking}
     onConfirm={confirmRevoke}
     onCancel={() => {
       if (!revoking) revokeTarget = null;
+    }}
+  />
+
+  <ConfirmDialog
+    open={Boolean(deleteTarget)}
+    title={tr('Delete API key permanently?', 'Hapus API key permanen?')}
+    message={tr(
+      `The addon key "${deleteTarget?.name ?? ''}" and its daily usage totals will be permanently deleted. Aggregate playback history may remain. This cannot be undone.`,
+      `Key addon "${deleteTarget?.name ?? ''}" beserta total pemakaian hariannya akan dihapus permanen. Riwayat statistik pemutaran agregat dapat tetap tersimpan. Tindakan ini tidak dapat dibatalkan.`,
+    )}
+    confirmLabel={tr('Delete Permanently', 'Hapus Permanen')}
+    destructive
+    busy={deleting}
+    onConfirm={confirmDelete}
+    onCancel={() => {
+      if (!deleting) deleteTarget = null;
     }}
   />
 </AppShell>
@@ -474,14 +576,30 @@
     align-items: center;
     gap: 8px;
   }
+  .keys-list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
   .keys-filter {
     display: inline-flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
     gap: 4px;
     padding: 4px;
     border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--inset-90);
-    flex-wrap: wrap;
+    scrollbar-width: none;
+  }
+  .keys-filter::-webkit-scrollbar {
+    display: none;
   }
   .keys-filter__btn {
     padding: 6px 12px;
@@ -491,6 +609,8 @@
     color: var(--soft);
     font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
   }
   .keys-filter__btn.is-active {
@@ -499,14 +619,14 @@
   }
   .keys-redesign-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr));
     gap: 14px;
   }
   .kcard {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 16px;
+    padding: 18px 20px;
     border-radius: 16px;
     border: 1px solid var(--border);
     background: var(--inset-90);
@@ -518,24 +638,37 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
+  }
+  .kcard__identity {
+    min-width: 0;
+    flex: 1;
   }
   .kcard__name {
-    margin: 0 0 4px;
+    margin: 0 0 6px;
     font-size: 1rem;
     font-weight: 700;
     color: var(--ink);
     word-break: break-word;
   }
   .kcard__key-row {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 6px 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .kcard__secret {
+    letter-spacing: 0.04em;
+    white-space: nowrap;
   }
   .kcard__meta {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 12px;
     margin: 0;
   }
   .kcard__meta dt {
@@ -551,10 +684,13 @@
   }
   .kcard__foot {
     margin-top: auto;
-    padding-top: 10px;
+    padding-top: 12px;
     border-top: 1px solid var(--border);
     display: flex;
+    align-items: center;
     justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   @media (max-width: 520px) {
     .keys-stat-grid {

@@ -43,32 +43,32 @@
         </div>
       </div>
 
-      <div class="tactile-segment" role="group" aria-label={tr('Appearance theme preference', 'Preferensi tema tampilan')}>
+      <div class="uset-theme-grid" role="group" aria-label={tr('Appearance theme preference', 'Preferensi tema tampilan')}>
         <button
           type="button"
-          class="tactile-segment__btn"
+          class="tactile-segment__btn uset-theme-btn"
           aria-pressed={themeState.preference === 'system'}
           onclick={() => pickTheme('system')}
         >
-          <span>{tr('System', 'Sistem')} ({themeState.resolved === 'dark' ? tr('Dark', 'Gelap') : tr('Light', 'Terang')})</span>
+          <span>{tr('System', 'Sistem')}</span>
         </button>
         <button
           type="button"
-          class="tactile-segment__btn"
+          class="tactile-segment__btn uset-theme-btn"
           aria-pressed={themeState.preference === 'dark'}
           onclick={() => pickTheme('dark')}
         >
           <Icon name="dark_mode" size={14} />
-          <span>{tr('Dark Hi-Fi', 'Gelap Hi-Fi')}</span>
+          <span>{tr('Dark', 'Gelap')}</span>
         </button>
         <button
           type="button"
-          class="tactile-segment__btn"
+          class="tactile-segment__btn uset-theme-btn"
           aria-pressed={themeState.preference === 'light'}
           onclick={() => pickTheme('light')}
         >
           <Icon name="light_mode" size={14} />
-          <span>Retro Sage</span>
+          <span>{tr('Light', 'Terang')}</span>
         </button>
       </div>
 
@@ -198,19 +198,28 @@
     border-color: var(--accent-45);
     background: var(--high);
   }
+  .uset-theme-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    padding: 4px;
+    border-radius: 14px;
+    background: var(--lowest);
+    box-shadow: var(--tactile-recess);
+  }
+  .uset-theme-btn {
+    justify-content: center;
+    min-width: 0;
+    padding: 8px 6px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
   .uset-link__text {
     display: flex;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-  }
-  :global(.tactile-segment) {
-    max-width: 100%;
-    flex-wrap: wrap;
-  }
-  @media (max-width: 640px) {
-    :global(.tactile-segment) {
-      border-radius: 16px;
-    }
   }
 </style>
