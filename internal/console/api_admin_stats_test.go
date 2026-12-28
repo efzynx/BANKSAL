@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -682,4 +683,114 @@ func TestAPIMeOverviewAndNeverExpireKeys(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected player bearer token rejected on /api/v1/me/overview, got %d %s", resp.StatusCode, body)
 	}
+}
+
+func TestAPIKeySecretAndMemberDeleteIsolation(t *testing.T) {
+	encKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	h := newHarnessWith(t, func(cfg *config.Config) {
+		cfg.EncryptionKey = encKey
+	})
+	alice := h.newMember("alicekey", "strong-pass-123")
+	h.newMember("bobkey", "strong-pass-123")
+
+	aliceClient := newAPIClient(t, h)
+	aliceClient.login("alicekey", "strong-pass-123")
+	bobClient := newAPIClient(t, h)
+	bobClient.login("bobkey", "strong-pass-123")
+
+	resp, body := aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Alice Copy Key",
+		"never_expire": true,
+	}, aliceClient.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create key = %d %s", resp.StatusCode, body)
+	}
+	var created struct {
+		Plain string `json:"plain"`
+		Key   struct {
+			ID        int64 `json:"id"`
+			HasSecret bool  `json:"has_secret"`
+		} `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatalf("decode created key: %v", err)
+	}
+	if !created.Key.HasSecret || created.Plain == "" {
+		t.Fatalf("expected has_secret=true and plain key, got %+v", created)
+	}
+
+	// Creator can copy the decrypted key via cookie session with no-store.
+	resp, body = aliceClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice GET secret = %d %s", resp.StatusCode, body)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	var sec struct {
+		Plain string `json:"plain"`
+	}
+	if err := json.Unmarshal([]byte(body), &sec); err != nil || sec.Plain != created.Plain {
+		t.Fatalf("secret mismatch: got %q want %q (err=%v)", sec.Plain, created.Plain, err)
+	}
+
+	// Other member cannot read secret or delete Alice's key.
+	resp, _ = bobClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob GET secret = %d, want 404", resp.StatusCode)
+	}
+	resp, _ = bobClient.do(http.MethodDelete, "/api/v1/keys/"+itoa64Test(created.Key.ID), nil, bobClient.csrfHeader())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob DELETE alice key = %d, want 404", resp.StatusCode)
+	}
+
+	// Player bearer token cannot access /secret.
+	_, plainTok, err := store.CreateAPIToken(h.db, alice.ID, "Alice Player", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	tokClient := newAPIClient(t, h)
+	resp, _ = tokClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, map[string]string{
+		"Authorization": "Bearer " + plainTok,
+	})
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("player token GET secret = %d, want 401/403", resp.StatusCode)
+	}
+
+	// Revoked key refuses secret retrieval with 409.
+	resp, _ = aliceClient.do(http.MethodPost, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/revoke", nil, aliceClient.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice revoke = %d", resp.StatusCode)
+	}
+	resp, _ = aliceClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("revoked key GET secret = %d, want 409", resp.StatusCode)
+	}
+
+	// Legacy key without secret_enc returns 404.
+	legacy, err := store.CreateKey(h.db, store.CreateOpts{Note: "Legacy", UserID: &alice.ID})
+	if err != nil {
+		t.Fatalf("create legacy key: %v", err)
+	}
+	resp, _ = aliceClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(legacy.ID)+"/secret", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("legacy GET secret = %d, want 404", resp.StatusCode)
+	}
+
+	// Owner of key can permanently delete their own key.
+	resp, _ = aliceClient.do(http.MethodDelete, "/api/v1/keys/"+itoa64Test(created.Key.ID), nil, aliceClient.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice DELETE own key = %d", resp.StatusCode)
+	}
+	if _, err := store.FindByID(h.db, created.Key.ID); err == nil {
+		t.Fatalf("expected deleted key to be gone")
+	}
+}
+
+func itoa64Test(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

@@ -2732,16 +2732,15 @@ progress.quota-progress::-moz-progress-bar {
   }
   .keycap-dock {
     position: fixed;
-    left: 8px;
-    right: 8px;
+    left: 10px;
+    right: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     z-index: 45;
     display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    gap: 4px;
-    padding: 5px;
-    border-radius: 20px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px;
+    border-radius: 22px;
     background: var(--glass-strong);
     backdrop-filter: blur(18px);
     border: 1px solid var(--border-solid);
@@ -2754,14 +2753,14 @@ progress.quota-progress::-moz-progress-bar {
     justify-content: center;
     gap: 3px;
     min-width: 0;
-    height: 48px;
-    padding: 0 2px;
+    height: 52px;
+    padding: 0 4px;
     border-radius: 14px;
     background: var(--base);
     color: var(--soft);
     box-shadow: var(--tactile-extrude);
     border: 1px solid var(--border);
-    font-size: 9.5px;
+    font-size: 10.5px;
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -2772,12 +2771,53 @@ progress.quota-progress::-moz-progress-bar {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .keycap-btn[aria-current="page"] {
+  .keycap-btn[aria-current="page"],
+  .keycap-btn.is-active {
     color: var(--accent);
     box-shadow: var(--tactile-recess);
   }
   .keycap-btn:active {
     transform: translateY(1px);
+  }
+  .dock-more-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 46;
+    background: transparent;
+  }
+  .dock-more-sheet {
+    position: fixed;
+    right: 12px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    z-index: 47;
+    min-width: 196px;
+    max-width: calc(100vw - 24px);
+    padding: 8px;
+    border-radius: 18px;
+    background: var(--glass-strong);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--border-solid);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .dock-more-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 12px;
+    color: var(--ink);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background 140ms var(--ease), color 140ms var(--ease);
+  }
+  .dock-more-item:hover,
+  .dock-more-item[aria-current="page"] {
+    background: var(--inset-90);
+    color: var(--accent);
   }
 }
 
@@ -2793,21 +2833,6 @@ progress.quota-progress::-moz-progress-bar {
   }
   .dap-utility-volume {
     flex: 1 1 100%;
-  }
-}
-
-@media (max-width: 440px) {
-  .keycap-dock {
-    left: 6px;
-    right: 6px;
-    gap: 3px;
-    padding: 4px;
-  }
-  .keycap-btn {
-    height: 44px;
-  }
-  .keycap-btn span {
-    display: none;
   }
 }
 

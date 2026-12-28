@@ -12,6 +12,7 @@ import (
 
 	"github.com/efzynx/banksal/internal/auth"
 	"github.com/efzynx/banksal/internal/config"
+	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -208,6 +209,7 @@ type apiKey struct {
 	Hint         string `json:"hint"`
 	Masked       string `json:"masked"`
 	CopyValue    string `json:"copy_value"`
+	HasSecret    bool   `json:"has_secret"`
 	Status       string `json:"status"`
 	StatusLabel  string `json:"status_label"`
 	Tone         string `json:"tone"`
@@ -327,6 +329,7 @@ func (s *server) toAPIKeyLang(k *store.Key, lang string) apiKey {
 		Hint:         row.Hint,
 		Masked:       row.Masked,
 		CopyValue:    row.CopyValue,
+		HasSecret:    len(k.SecretEnc) > 0,
 		Status:       string(st),
 		StatusLabel:  statusLabelForLang(st, k.Unlimited, lang),
 		Tone:         row.Tone,
@@ -456,6 +459,62 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 		Limit:  limit,
 		Limits: lim,
 	})
+}
+
+func keySecretAAD(id int64) []byte {
+	return []byte(fmt.Sprintf("key:%d:secret", id))
+}
+
+func (s *server) handleAPIKeysSecret(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	id := atoi64(r.PathValue("id"))
+	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	k, err := store.FindByID(s.db, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
+		return
+	}
+	if !hasAdminAccess(r, u) && (k.UserID == nil || *k.UserID != u.ID) {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	if k.RevokedAt != nil {
+		writeJSON(w, http.StatusConflict, apiError{
+			Error:  "key revoked",
+			Detail: trReq(r, "Revoked keys cannot be copied.", "Key yang sudah dicabut tidak dapat disalin."),
+		})
+		return
+	}
+	if len(k.SecretEnc) == 0 {
+		writeJSON(w, http.StatusNotFound, apiError{
+			Error:  "secret unavailable",
+			Detail: trReq(r, "This legacy key has no encrypted backup. Create a new key to copy the full value.", "Key lama ini tidak memiliki salinan terenkripsi. Buat key baru untuk menyalin nilai penuh."),
+		})
+		return
+	}
+	encKey, err := s.encryptionKey()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, apiError{
+			Error:  "encryption unavailable",
+			Detail: trReq(r, "Server encryption key is not configured.", "Kunci enkripsi server belum dikonfigurasi."),
+		})
+		return
+	}
+	plain, err := secretbox.Open(encKey, k.SecretEnc, keySecretAAD(k.ID))
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to decrypt key"})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"plain": string(plain)})
 }
 
 // handleAPIKeysCreate menerbitkan key baru. user_id selalu diambil dari sesi,
@@ -662,6 +721,14 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		return
 	}
 
+	if encKey, eerr := s.encryptionKey(); eerr == nil {
+		if ct, serr := secretbox.Seal(encKey, []byte(created.Plain), keySecretAAD(created.ID)); serr == nil {
+			if err := store.SetKeySecret(s.db, created.ID, ct); err != nil {
+				slogError(r, err)
+			}
+		}
+	}
+
 	k, err := store.FindByID(s.db, created.ID)
 	if err != nil {
 		slogError(r, err)
@@ -854,10 +921,25 @@ func (s *server) handleAPIKeysRestore(w http.ResponseWriter, r *http.Request, _ 
 	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKeyReq(r, updated)})
 }
 
-// handleAPIKeysDelete menghapus satu key permanen beserta usage-nya (khusus owner).
-func (s *server) handleAPIKeysDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+// handleAPIKeysDelete menghapus satu key permanen beserta usage-nya.
+// Owner dapat menghapus key mana pun; member hanya boleh menghapus key miliknya sendiri.
+func (s *server) handleAPIKeysDelete(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	id := atoi64(r.PathValue("id"))
 	if id <= 0 {
+		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+		return
+	}
+	k, err := store.FindByID(s.db, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+			return
+		}
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
+		return
+	}
+	if !hasAdminAccess(r, u) && (k.UserID == nil || *k.UserID != u.ID) {
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 		return
 	}

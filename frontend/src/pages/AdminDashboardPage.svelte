@@ -16,12 +16,10 @@
   type PeriodId = 'day' | 'week' | 'month' | 'year' | 'all';
 
   let loading = $state(true);
-  let refreshing = $state(false);
   let errorMsg = $state('');
   let stats = $state<ApiStatsResponse | null>(null);
   let events = $state<ApiEvent[]>([]);
   let period = $state<PeriodId>('week');
-  let lastUpdatedAt = $state<number | null>(null);
   let reqSeq = 0;
 
   function clientTz(): { tz?: string; tz_offset: number } {
@@ -93,9 +91,7 @@
 
   async function load(opts?: { silent?: boolean }) {
     const mySeq = ++reqSeq;
-    if (opts?.silent) {
-      refreshing = true;
-    } else {
+    if (!opts?.silent) {
       loading = true;
       errorMsg = '';
     }
@@ -108,7 +104,6 @@
       if (mySeq !== reqSeq) return;
       stats = s;
       events = ev.events;
-      lastUpdatedAt = Date.now();
       if (s.uptime) setUptime(s.uptime);
     } catch (err) {
       if (mySeq !== reqSeq) return;
@@ -118,7 +113,6 @@
     } finally {
       if (mySeq === reqSeq) {
         loading = false;
-        refreshing = false;
       }
     }
   }
@@ -215,25 +209,6 @@
       </p>
     </div>
     <div class="dash-head-actions">
-      <span class="dash-live-pill" title={tr('Automatically refreshes every 60 seconds', 'Refresh otomatis setiap 60 detik')}>
-        <span class="dash-live-dot" class:is-busy={refreshing}></span>
-        <span>
-          {refreshing
-            ? tr('Updating…', 'Memperbarui…')
-            : lastUpdatedAt
-              ? tr(`Live · ${formatClock(lastUpdatedAt)}`, `Live · ${formatClock(lastUpdatedAt)}`)
-              : tr('Live · 1m', 'Live · 1m')}
-        </span>
-      </span>
-      <button
-        type="button"
-        class="btn btn--secondary btn--sm"
-        disabled={refreshing || loading}
-        onclick={() => void load({ silent: Boolean(stats) })}
-      >
-        <Icon name="refresh" size={14} />
-        <span>{tr('Refresh', 'Muat ulang')}</span>
-      </button>
       <a
         class="btn btn--primary only-desktop"
         href="/app/admin/key?dialog=tambah"
