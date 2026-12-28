@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
-  import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
@@ -191,22 +190,12 @@
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--primary" href="/app/paket" onclick={(e) => linkClick(e, '/app/paket')}>
-        <Icon name="verified_user" size={15} />
-        <span>{tr('Plans & Support', 'Paket & Donasi')}</span>
-      </a>
-      <a class="btn btn--secondary" href="/app/saya/pengaturan" onclick={(e) => linkClick(e, '/app/saya/pengaturan')}>
-        <Icon name="tune" size={15} />
-        <span>{tr('Settings', 'Pengaturan')}</span>
-      </a>
       <button type="button" class="btn btn--ghost" onclick={handleLogout}>
         <Icon name="logout" size={15} />
         <span>{tr('Sign Out', 'Keluar')}</span>
       </button>
     </div>
   </div>
-
-  <Subnav kind="member" active="saya" />
 
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />
@@ -591,6 +580,8 @@
   }
   .udash-period {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     gap: 4px;
     padding: 4px;
     border-radius: 12px;
@@ -605,6 +596,7 @@
     color: var(--soft);
     font-size: 12.5px;
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
   }
   .udash-period__btn.is-active {
@@ -667,6 +659,15 @@
   @media (max-width: 640px) {
     .udash-meta-grid {
       grid-template-columns: 1fr;
+    }
+    .udash-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .udash-row > .btn,
+    .udash-row > .nowrap {
+      align-self: flex-start;
     }
   }
 </style>

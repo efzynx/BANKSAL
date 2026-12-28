@@ -52,6 +52,11 @@
 
   function goProfile() {
     onClose();
+    navigate('/app/saya/profil');
+  }
+
+  function goDashboard() {
+    onClose();
     navigate('/app/saya');
   }
 
@@ -270,10 +275,10 @@
         type="button"
         class="btn btn--secondary btn--block acct-cta"
         disabled={busyId !== null}
-        onclick={goProfile}
+        onclick={goDashboard}
       >
-        <Icon name="person" size={15} />
-        <span>{tr('Dashboard & Account', 'Dashboard & Akun')}</span>
+        <Icon name="monitoring" size={15} />
+        <span>{tr('Dashboard', 'Dashboard')}</span>
       </button>
       <button
         type="button"

@@ -47,11 +47,24 @@
     return null;
   });
 
-  function planRelation(plan: ApiBillingPlan): 'new' | 'renew' | 'upgrade' | 'blocked_downgrade' {
-    if (!activePaidSub || !subInfo) return 'new';
-    const curSlug = activePaidSub.tier_slug.toLowerCase();
+  const RENEW_WINDOW_SEC = 3 * 24 * 60 * 60;
+
+  type PlanRelation = 'new' | 'renew' | 'current_active' | 'current_manual' | 'upgrade' | 'blocked_downgrade';
+
+  function planRelation(plan: ApiBillingPlan): PlanRelation {
+    if (!subInfo || subInfo.is_owner) return 'new';
     const targetSlug = plan.slug.toLowerCase();
-    if (curSlug === targetSlug) return 'renew';
+    const curUserSlug = (subInfo.tier || '').toLowerCase();
+    if (subInfo.tier_source === 'manual' && curUserSlug === targetSlug) {
+      return 'current_manual';
+    }
+    if (!activePaidSub) return 'new';
+    const curSlug = activePaidSub.tier_slug.toLowerCase();
+    if (curSlug === targetSlug) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const remaining = activePaidSub.current_period_end - nowSec;
+      return subInfo.in_grace || remaining <= RENEW_WINDOW_SEC ? 'renew' : 'current_active';
+    }
     const curSort = subInfo.tier_sort_order ?? 0;
     const targetSort = plan.sort_order ?? 0;
     const curMonthlyPrice =
@@ -141,7 +154,8 @@
       navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
       return;
     }
-    if (planRelation(plan) === 'blocked_downgrade') {
+    const rel = planRelation(plan);
+    if (rel === 'blocked_downgrade' || rel === 'current_active' || rel === 'current_manual') {
       return;
     }
     if (activeOrder) {
@@ -239,26 +253,6 @@
     <Alert kind="info" text={tr('Billing is not enabled on this server yet. Administrators can configure QRIS or Mayar V2 under Settings → Payments.', 'Pembayaran belum diaktifkan pada server ini. Admin dapat mengaktifkan QRIS Mandiri atau Mayar V2 di menu Pengaturan → Pembayaran.')} />
   {/if}
 
-  {#if subInfo}
-    <section class="card pr-status">
-      <div>
-        <span class="t-label-sm muted">{tr('Current Access Tier', 'Status Akses Saat Ini')}</span>
-        <div class="pr-status__row">
-          <span class={`tier-chip tier-chip--${subInfo.tier_color}`}>{subInfo.tier_name}</span>
-          {#if subInfo.is_owner}
-            <span class="t-body-sm">{tr('Owner (unlimited)', 'Owner (tanpa batas)')}</span>
-          {:else if subInfo.tier_source === 'manual'}
-            <span class="t-body-sm muted">{tr('Assigned manually by administrator', 'Ditetapkan manual oleh admin')}</span>
-          {:else if subInfo.in_grace}
-            <span class="t-body-sm" style="color:#f59e0b;">{tr(`Grace period until ${fmtDate(subInfo.subscription?.grace_until)}`, `Masa tenggang hingga ${fmtDate(subInfo.subscription?.grace_until)}`)}</span>
-          {:else if subInfo.subscription?.status === 'active'}
-            <span class="t-body-sm muted">{tr(`Active until ${fmtDate(subInfo.subscription.current_period_end)}`, `Aktif hingga ${fmtDate(subInfo.subscription.current_period_end)}`)}</span>
-          {/if}
-        </div>
-      </div>
-    </section>
-  {/if}
-
   {#if activeOrder}
     <section class="card pr-active-banner">
       <div>
@@ -305,79 +299,101 @@
       {#each plans as plan (plan.slug)}
         {@const price = period === 'yearly' ? plan.price_yearly_idr : plan.price_monthly_idr}
         {@const rel = planRelation(plan)}
-        <article class="card pr-card">
-          <div class="pr-card__head">
-            <span class={`tier-chip tier-chip--${plan.badge_color}`}>{plan.name}</span>
-            <h2 class="t-display-sm">{price > 0 ? fmtIDR(price) : tr('Unavailable', 'Belum tersedia')}</h2>
-            <span class="t-label-sm muted">{period === 'yearly' ? tr('per year (365 days)', 'per tahun (365 hari)') : tr('per month (30 days)', 'per bulan (30 hari)')}</span>
-          </div>
-          {#if plan.description}
-            <p class="t-body-sm muted">{plan.description}</p>
-          {/if}
-          <ul class="pr-list">
-            <li><Icon name="check" size={14} /> Vault {plan.vault_unlimited ? 'Unlimited' : `${plan.vault_quota_gb} GB`}</li>
-            <li><Icon name="check" size={14} /> {tr('Streaming', 'Stream')} {plan.can_stream ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
-            <li><Icon name="check" size={14} /> {tr('Offline Downloads', 'Download Offline')} {plan.can_download ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
-            <li><Icon name="check" size={14} /> BYO R2 {plan.byo_enabled ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}</li>
-            {#if plan.exempt_stream_quota}
-              <li><Icon name="check" size={14} /> {tr('Exempt from daily streaming quota', 'Bebas kuota streaming harian')}</li>
+        <div class="pr-col">
+          <article class="card pr-card">
+            <div class="pr-card__head">
+              <span class={`tier-chip tier-chip--${plan.badge_color}`}>{plan.name}</span>
+              <h2 class="t-display-sm">{price > 0 ? fmtIDR(price) : tr('Unavailable', 'Belum tersedia')}</h2>
+              <span class="t-label-sm muted">{period === 'yearly' ? tr('per year (365 days)', 'per tahun (365 hari)') : tr('per month (30 days)', 'per bulan (30 hari)')}</span>
+            </div>
+            {#if plan.description}
+              <p class="t-body-sm muted">{plan.description}</p>
             {/if}
-          </ul>
-          <button
-            type="button"
-            class="btn btn--primary btn--block"
-            disabled={!billingEnabled || price <= 0 || rel === 'blocked_downgrade'}
-            onclick={() => startPlanCheckout(plan)}
-          >
-            {#if rel === 'blocked_downgrade'}
-              {tr('Upgrade Only', 'Hanya Bisa Upgrade')}
+            <ul class="pr-list">
+              <li><Icon name="check" size={14} /> Vault {plan.vault_unlimited ? 'Unlimited' : `${plan.vault_quota_gb} GB`}</li>
+              <li><Icon name="check" size={14} /> {tr('Streaming', 'Stream')} {plan.can_stream ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
+              <li><Icon name="check" size={14} /> {tr('Offline Downloads', 'Download Offline')} {plan.can_download ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
+              <li><Icon name="check" size={14} /> BYO R2 {plan.byo_enabled ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}</li>
+              {#if plan.exempt_stream_quota}
+                <li><Icon name="check" size={14} /> {tr('Exempt from daily streaming quota', 'Bebas kuota streaming harian')}</li>
+              {/if}
+            </ul>
+            <button
+              type="button"
+              class="btn btn--primary btn--block"
+              disabled={!billingEnabled || price <= 0 || rel === 'blocked_downgrade' || rel === 'current_active' || rel === 'current_manual'}
+              onclick={() => startPlanCheckout(plan)}
+            >
+              {#if rel === 'current_manual' || rel === 'current_active'}
+                {tr('Current Plan', 'Paket Saat Ini')}
+              {:else if rel === 'blocked_downgrade'}
+                {tr('Upgrade Only', 'Hanya Bisa Upgrade')}
+              {:else if rel === 'renew'}
+                {tr(`Renew ${plan.name}`, `Perpanjang ${plan.name}`)}
+              {:else if rel === 'upgrade'}
+                {tr(`Upgrade to ${plan.name}`, `Upgrade ke ${plan.name}`)}
+              {:else}
+                {tr(`Choose ${plan.name}`, `Pilih ${plan.name}`)}
+              {/if}
+            </button>
+          </article>
+          <div class="pr-card__note-slot">
+            {#if rel === 'current_manual'}
+              <p class="pr-card__note t-label-sm muted">{tr('Assigned manually by administrator.', 'Diberikan manual oleh admin.')}</p>
+            {:else if rel === 'current_active'}
+              <p class="pr-card__note t-label-sm muted">{tr(`Active until ${fmtDate(activePaidSub?.current_period_end)}. Renewal opens 3 days before expiry.`, `Aktif hingga ${fmtDate(activePaidSub?.current_period_end)}. Perpanjangan dibuka H-3.`)}</p>
             {:else if rel === 'renew'}
-              {tr(`Renew ${plan.name}`, `Perpanjang ${plan.name}`)}
-            {:else if rel === 'upgrade'}
-              {tr(`Upgrade to ${plan.name}`, `Upgrade ke ${plan.name}`)}
-            {:else}
-              {tr(`Choose ${plan.name}`, `Pilih ${plan.name}`)}
+              <p class="pr-card__note t-label-sm muted">
+                {#if subInfo?.in_grace}
+                  {tr(`Grace period until ${fmtDate(subInfo.subscription?.grace_until)}.`, `Masa tenggang hingga ${fmtDate(subInfo.subscription?.grace_until)}.`)}
+                {:else}
+                  {tr(`Expires ${fmtDate(activePaidSub?.current_period_end)}.`, `Berakhir ${fmtDate(activePaidSub?.current_period_end)}.`)}
+                {/if}
+              </p>
             {/if}
-          </button>
-        </article>
+          </div>
+        </div>
       {:else}
         <div class="card">
           <p class="muted">{tr('No paid plans are currently enabled.', 'Belum ada paket berbayar yang diaktifkan oleh admin.')}</p>
         </div>
       {/each}
 
-      <article class="card pr-card pr-card--donation">
-        <div class="pr-card__head">
-          <span class="tier-chip tier-chip--rose">{tr('Supporter', 'Donatur Sukarela')}</span>
-          <h2 class="t-display-sm">{tr('Support BANKSAL', 'Dukung BANKSAL')}</h2>
-          <span class="t-label-sm muted">{tr('One-time contribution (does not change tier)', 'Pembayaran sekali (tidak mengubah tier)')}</span>
-        </div>
-        <div class="pr-presets">
-          {#each DONATION_PRESETS as amt (amt)}
-            <button
-              type="button"
-              class="btn btn--secondary btn--sm"
-              class:is-picked={donationAmount === amt}
-              onclick={() => (donationAmount = amt)}
-            >
-              {fmtIDR(amt)}
-            </button>
-          {/each}
-        </div>
-        <label class="field">
-          <span class="field__label field__label--sm">{tr('Amount (IDR)', 'Nominal (IDR)')}</span>
-          <input class="input" type="number" min={donationMin} max={donationMax} step="1000" bind:value={donationAmount} />
-        </label>
-        <button
-          type="button"
-          class="btn btn--secondary btn--block"
-          disabled={!billingEnabled}
-          onclick={startDonationCheckout}
-        >
-          <Icon name="favorite" size={14} />
-          <span>{tr('Send Support', 'Kirim Donasi')}</span>
-        </button>
-      </article>
+      <div class="pr-col">
+        <article class="card pr-card pr-card--donation">
+          <div class="pr-card__head">
+            <span class="tier-chip tier-chip--rose">{tr('Supporter', 'Donatur Sukarela')}</span>
+            <h2 class="t-display-sm">{tr('Support BANKSAL', 'Dukung BANKSAL')}</h2>
+            <span class="t-label-sm muted">{tr('One-time contribution (does not change tier)', 'Pembayaran sekali (tidak mengubah tier)')}</span>
+          </div>
+          <div class="pr-presets">
+            {#each DONATION_PRESETS as amt (amt)}
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                class:is-picked={donationAmount === amt}
+                onclick={() => (donationAmount = amt)}
+              >
+                {fmtIDR(amt)}
+              </button>
+            {/each}
+          </div>
+          <label class="field">
+            <span class="field__label field__label--sm">{tr('Amount (IDR)', 'Nominal (IDR)')}</span>
+            <input class="input" type="number" min={donationMin} max={donationMax} step="1000" bind:value={donationAmount} />
+          </label>
+          <button
+            type="button"
+            class="btn btn--secondary btn--block"
+            disabled={!billingEnabled}
+            onclick={startDonationCheckout}
+          >
+            <Icon name="favorite" size={14} />
+            <span>{tr('Send Support', 'Kirim Donasi')}</span>
+          </button>
+        </article>
+        <div class="pr-card__note-slot" aria-hidden="true"></div>
+      </div>
     </div>
 
     {#if session.authenticated && orders.length > 0}
@@ -459,8 +475,6 @@
 {/if}
 
 <style>
-  .pr-status { margin-bottom: 18px; }
-  .pr-status__row { display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap; }
   .pr-active-banner {
     display: flex;
     justify-content: space-between;
@@ -501,15 +515,36 @@
   }
   .pr-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
     gap: 16px;
     align-items: stretch;
+  }
+  .pr-col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
   }
   .pr-card {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    height: 100%;
+    flex: 1;
+    min-width: 0;
+  }
+  .pr-card__note-slot {
+    min-height: 0;
+    padding-inline: 4px;
+  }
+  @media (min-width: 640px) {
+    .pr-card__note-slot {
+      min-height: 2.8em;
+    }
+  }
+  .pr-card__note {
+    margin: 0;
+    text-align: center;
+    line-height: 1.35;
   }
   .pr-card__head { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .pr-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; }

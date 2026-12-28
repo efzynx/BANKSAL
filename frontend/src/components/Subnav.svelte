@@ -20,10 +20,8 @@
           { key: 'pengaturan', href: '/app/admin/pengaturan', label: tr('Settings', 'Pengaturan'), icon: 'shield_lock' },
         ] as const)
       : ([
-          { key: 'saya', href: '/app/saya', label: tr('Dashboard', 'Dashboard'), icon: 'monitoring' },
           { key: 'saya_profil', href: '/app/saya/profil', label: tr('Profile', 'Profil'), icon: 'person' },
           { key: 'saya_key', href: '/app/saya/key', label: 'API Keys', icon: 'vpn_key' },
-          { key: 'saya_pengaturan', href: '/app/saya/pengaturan', label: tr('Settings', 'Pengaturan'), icon: 'tune' },
         ] as const),
   );
 </script>

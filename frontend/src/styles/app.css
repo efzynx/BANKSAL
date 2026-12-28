@@ -617,6 +617,8 @@ table {
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .pill__dot {
   width: 8px;

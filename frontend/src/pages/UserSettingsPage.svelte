@@ -1,6 +1,5 @@
 <script lang="ts">
   import AppShell from '../components/AppShell.svelte';
-  import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
   import { themeState, setThemePreference, setDepthAura, type ThemePreference } from '../lib/theme.svelte';
   import { i18n, setLang, tr } from '../lib/i18n.svelte';
@@ -32,8 +31,6 @@
       </p>
     </div>
   </div>
-
-  <Subnav kind="member" active="saya_pengaturan" />
 
   <div class="portal-split">
     <section class="card" aria-labelledby="appearance-title">
@@ -206,5 +203,14 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+  }
+  :global(.tactile-segment) {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  @media (max-width: 640px) {
+    :global(.tactile-segment) {
+      border-radius: 16px;
+    }
   }
 </style>
