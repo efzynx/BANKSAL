@@ -1156,6 +1156,7 @@ table {
 .legal-section li {
   font-size: clamp(14px, 0.92vw, 15px);
   line-height: 1.66;
+  max-width: 78ch;
 }
 .legal-section ul {
   list-style: disc;
