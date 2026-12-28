@@ -659,8 +659,8 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 	values := make(map[string]string, len(inputs))
 	for _, in := range inputs {
 		if in.val == nil {
-			if store.IsBooleanSetting(in.key) {
-				// Klien lama boleh tidak mengirim policy baru; nilai tersimpan dipertahankan.
+			if store.IsBooleanSetting(in.key) || in.key == store.SettingDurasiMaksimalKey {
+				// Preserve stored value when omitted (legacy policy flags and deprecated global key cap).
 				continue
 			}
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: trReq(r, "Value is required.", "Nilai wajib diisi.")})

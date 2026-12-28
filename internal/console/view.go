@@ -365,7 +365,7 @@ func (v *views) settings() store.Settings {
 
 func limitsOf(s store.Settings) Limits {
 	return Limits{
-		Days:        s.DurasiMaksimalKey,
+		Days:        store.MaxKeyDays,
 		TracksPerIP: s.KuotaPerIP,
 		MaxPerKey:   s.KuotaMaksPerKey,
 		BudgetGB:    s.BudgetHarian,

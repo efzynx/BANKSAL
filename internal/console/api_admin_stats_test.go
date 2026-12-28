@@ -809,6 +809,64 @@ func TestAPIKeySecretAndMemberDeleteIsolation(t *testing.T) {
 	}
 }
 
+func TestStaleGlobalKeyLifespanIgnored(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	memberPw := strings.Join([]string{"stale", "lifespan", "pw"}, "-")
+	member := h.newMember("stalecap", memberPw)
+	tierPro := store.TierPro
+	if err := store.UpdateUserQuota(h.db, member.ID, store.UserQuotaPatch{Tier: &tierPro}); err != nil {
+		t.Fatalf("UpdateUserQuota: %v", err)
+	}
+	if err := store.SetSettings(h.db, map[string]string{store.SettingDurasiMaksimalKey: "7"}); err != nil {
+		t.Fatalf("SetSettings durasi_maksimal_key=7: %v", err)
+	}
+
+	// Owner limits and finite key creation ignore stale global 7-day setting.
+	resp, body := owner.do(http.MethodGet, "/api/v1/keys", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"days":30`) || !strings.Contains(body, `"user_max_days":30`) {
+		t.Fatalf("owner GET /api/v1/keys = %d %s, want days=30 & user_max_days=30", resp.StatusCode, body)
+	}
+	resp, body = owner.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Owner 30d",
+		"never_expire": false,
+		"days":         30,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner create 30d key = %d %s", resp.StatusCode, body)
+	}
+
+	// Member on Pro (KeyDays=30) also ignores stale global 7-day setting.
+	memberClient := newAPIClient(t, h)
+	memberClient.login("stalecap", memberPw)
+	resp, body = memberClient.do(http.MethodGet, "/api/v1/keys?scope=mine", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"user_max_days":30`) {
+		t.Fatalf("member GET /api/v1/keys = %d %s, want user_max_days=30", resp.StatusCode, body)
+	}
+	resp, body = memberClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Pro 30d",
+		"never_expire": false,
+		"days":         30,
+	}, memberClient.csrfHeader())
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("pro member create 30d key = %d %s", resp.StatusCode, body)
+	}
+
+	// PUT /api/v1/settings succeeds when durasi_maksimal_key is omitted.
+	resp, body = owner.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"kuota_per_ip":       120,
+		"kuota_maks_per_key": 60,
+		"budget_harian":      20,
+		"stream_bersamaan":   3,
+		"buat_key_per_jam":   5,
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/settings without durasi_maksimal_key = %d %s", resp.StatusCode, body)
+	}
+}
+
 func itoa64Test(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
