@@ -47,6 +47,9 @@
   let statusFilter = $state<'' | 'belum' | 'sudah'>('');
   let afterToken = $state('');
   let data = $state<ApiStorageResponse | null>(null);
+  let loadSeq = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastQueriedSearch = '';
 
   let selected = $state<string[]>([]);
   let searchQuery = $state('');
@@ -58,12 +61,20 @@
   let organizePreview = $state<ApiOrganizePreviewResponse | null>(null);
   let loadingOrganize = $state(false);
 
+  let filteredFolders = $derived.by(() => {
+    const list = data?.folders ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
+  });
+
   let filteredObjects = $derived.by(() => {
     const list = data?.objects ?? [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
       (o) =>
+        o.key.toLowerCase().includes(q) ||
         o.name.toLowerCase().includes(q) ||
         (o.title ?? '').toLowerCase().includes(q) ||
         (o.artist ?? '').toLowerCase().includes(q) ||
@@ -113,20 +124,25 @@
     nextPrefix = prefix,
     nextStatus = statusFilter,
     nextAfter = afterToken,
-    opts?: { preserveSelection?: boolean },
+    opts?: { preserveSelection?: boolean; q?: string },
   ) {
+    const mySeq = ++loadSeq;
+    const qVal = (opts?.q ?? searchQuery).trim();
     loading = true;
     errorMsg = '';
     try {
       const res = await api.listStorage({
         prefix: nextPrefix || undefined,
         status: nextStatus || undefined,
-        after: nextAfter || undefined,
+        after: qVal ? undefined : nextAfter || undefined,
+        q: qVal || undefined,
       });
+      if (mySeq !== loadSeq) return;
       data = res;
       prefix = res.prefix;
       statusFilter = res.status;
-      afterToken = nextAfter;
+      afterToken = qVal ? '' : nextAfter;
+      lastQueriedSearch = qVal;
       if (opts?.preserveSelection) {
         const visible = new Set(res.objects.map((o) => o.key));
         selected = selected.filter((k) => visible.has(k));
@@ -134,10 +150,22 @@
         selected = [];
       }
     } catch (err) {
+      if (mySeq !== loadSeq) return;
       errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load storage contents.', 'Gagal memuat isi storage.');
     } finally {
-      loading = false;
+      if (mySeq === loadSeq) {
+        loading = false;
+      }
     }
+  }
+
+  function scheduleSearch(val: string) {
+    if (searchTimer) clearTimeout(searchTimer);
+    const trimmed = val.trim();
+    if (trimmed === lastQueriedSearch) return;
+    searchTimer = setTimeout(() => {
+      void load(prefix, statusFilter, '', { q: trimmed });
+    }, 250);
   }
 
   // Gunakan onMount (bukan $effect) agar pembaruan polling storageJob.active
@@ -152,6 +180,7 @@
       void load(prefix, statusFilter, afterToken, { preserveSelection: true });
     });
     return () => {
+      if (searchTimer) clearTimeout(searchTimer);
       unsubJob();
       unsubUpload();
     };
@@ -709,9 +738,10 @@
         <input
           type="search"
           class="storage-search__input"
-          placeholder={tr('Filter title, artist, or album...', 'Filter judul, artis, atau album...')}
+          placeholder={tr('Search title, artist, or album...', 'Cari judul, artis, atau album...')}
           aria-label={tr('Filter title, artist, or album', 'Filter judul, artis, atau album')}
           bind:value={searchQuery}
+          oninput={(e) => scheduleSearch((e.currentTarget as HTMLInputElement).value)}
         />
       </div>
     </div>
@@ -733,7 +763,7 @@
         <span class="pill">{tr(`${filteredObjects.length} objects`, `${filteredObjects.length} objek`)}</span>
       </div>
 
-      {#if data.folders.length > 0 || filteredObjects.length > 0}
+      {#if filteredFolders.length > 0 || filteredObjects.length > 0}
         <table class="keys-table">
           <caption>{tr(`Contents of ${data.prefix || 'bucket'}`, `Isi ${data.prefix || 'bucket'}`)}</caption>
           <thead>
@@ -756,7 +786,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each data.folders as f (f.path)}
+            {#each filteredFolders as f (f.path)}
               <tr>
                 <td class="storage-select-col"></td>
                 <td>

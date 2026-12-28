@@ -1052,6 +1052,10 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 			})
 		}
 
+		liveHistory := s.live.recordAndHistory(len(activeList), activeStreams)
+		if liveHistory == nil {
+			liveHistory = []liveHistoryPoint{}
+		}
 		payload["playback"] = map[string]any{
 			"period":             string(pb.Period),
 			"total_plays":        pb.TotalPlays,
@@ -1088,6 +1092,7 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 				"active_streams":   activeStreams,
 				"active_users":     len(activeList),
 				"active_listeners": activeList,
+				"history":          liveHistory,
 				"window_seconds":   int64(liveListenerTTL / time.Second),
 				"updated_at":       s.now().Unix(),
 			},

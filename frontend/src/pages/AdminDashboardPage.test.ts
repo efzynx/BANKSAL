@@ -88,6 +88,10 @@ describe('AdminDashboardPage global playback & live stats', () => {
                 active_listeners: [
                   { user_id: 2, username: 'alice', display_name: 'Alice', source_client: 'desktop', last_active_at: Math.floor(Date.now() / 1000), track_title: 'Midnight Highway', track_artist: 'Synthwave Co', active_stream: true },
                 ],
+                history: [
+                  { at_unix: Math.floor(Date.now() / 1000) - 120, active_users: 1, active_streams: 1 },
+                  { at_unix: Math.floor(Date.now() / 1000) - 60, active_users: 2, active_streams: 2 },
+                ],
                 window_seconds: 300,
                 updated_at: Math.floor(Date.now() / 1000),
               },
@@ -99,11 +103,13 @@ describe('AdminDashboardPage global playback & live stats', () => {
     });
   }
 
-  it('renders global playback stats, live listeners, inner activity scroll, and auto-refreshes every 60s', async () => {
+  it('renders global playback stats, live listener trend chart, inner activity scroll, and auto-refreshes every 60s', async () => {
     mockDashboard();
     render(AdminDashboardPage);
 
-    expect(await screen.findByText('Live Active Listeners')).toBeInTheDocument();
+    expect(await screen.findByText('Live Listener Trend')).toBeInTheDocument();
+    expect(document.querySelector('.live-chart-svg')).toBeInTheDocument();
+    expect(screen.queryByText('Alice')).not.toBeInTheDocument();
     expect(screen.getAllByText('Midnight Highway').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Synthwave Co').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Night Drive').length).toBeGreaterThanOrEqual(1);

@@ -135,7 +135,7 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, Accept-Language")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, Accept-Language, X-Banksal-Client")
 			h.Set("Access-Control-Max-Age", "600")
 			// Retry-After dipakai saat 429 login; Content-Length dan Content-Type
 			// dipakai frontend saat menghitung progres unduhan offline PWA.

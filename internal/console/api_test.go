@@ -1279,6 +1279,26 @@ func TestAPIStorageListAndAuth(t *testing.T) {
 	if !got.Available || got.CountSudah != 1 || got.CountBelum != 1 || len(got.Objects) != 1 || got.Objects[0].Key != "belum.flac" || got.Objects[0].SizeBytes != 2048 {
 		t.Fatalf("hasil storage tidak cocok: %+v", got)
 	}
+
+	// Search by indexed title/artist/album works across folders.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?q=artis", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET storage search = %d %s", resp.StatusCode, body)
+	}
+	var searchGot struct {
+		Folders []struct {
+			Path string `json:"path"`
+		} `json:"folders"`
+		Objects []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &searchGot); err != nil {
+		t.Fatalf("decode storage search: %v", err)
+	}
+	if len(searchGot.Folders) != 0 || len(searchGot.Objects) != 1 || searchGot.Objects[0].Key != "sudah.flac" {
+		t.Fatalf("hasil storage search tidak cocok: %+v", searchGot)
+	}
 }
 
 // TestAPIStorageIndexJobPartialAndRetention: job 3 objek (2 berhasil, 1 gagal)
