@@ -496,6 +496,11 @@ func RestoreByID(db *sql.DB, id int64) error {
 // DeleteByID menghapus permanen: baris usage dan baris key hilang dalam satu
 // transaksi. ErrNotFound bila id tidak ada.
 func DeleteByID(db *sql.DB, id int64) error {
+	return DeleteByIDAs(db, id, nil)
+}
+
+// DeleteByIDAs removes a key and its daily usage rows while recording the acting user in the audit log.
+func DeleteByIDAs(db *sql.DB, id int64, actorUserID *int64) error {
 	if db == nil {
 		return errors.New("store: DeleteByID: db nil")
 	}
@@ -505,8 +510,8 @@ func DeleteByID(db *sql.DB, id int64) error {
 	}
 	defer tx.Rollback()
 
-	var exists int64
-	err = tx.QueryRow(`SELECT id FROM keys WHERE id = ?`, id).Scan(&exists)
+	var note string
+	err = tx.QueryRow(`SELECT COALESCE(note, '') FROM keys WHERE id = ?`, id).Scan(&note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -522,7 +527,11 @@ func DeleteByID(db *sql.DB, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit hapus key #%d: %w", id, err)
 	}
-	LogEvent(db, "delete", nil, nil, fmt.Sprintf("key #%d dihapus permanen", id))
+	detail := fmt.Sprintf("key #%d dihapus permanen", id)
+	if strings.TrimSpace(note) != "" {
+		detail = fmt.Sprintf("key #%d (%s) dihapus permanen", id, strings.TrimSpace(note))
+	}
+	LogEventUser(db, "delete", actorUserID, nil, nil, detail)
 	bumpKeysVersion()
 	return nil
 }

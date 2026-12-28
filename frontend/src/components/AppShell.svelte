@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import BrandLogo from './BrandLogo.svelte';
@@ -45,6 +46,26 @@
   let accountMenuOpen = $state(false);
   let accountMenuPlacement = $state<'rail' | 'topbar'>('rail');
   let dockMoreOpen = $state(false);
+  let moreBtnEl = $state<HTMLButtonElement | null>(null);
+  let moreSheetEl = $state<HTMLDivElement | null>(null);
+
+  function closeDockMore(restoreFocus = false) {
+    if (!dockMoreOpen) return;
+    dockMoreOpen = false;
+    if (restoreFocus) {
+      queueMicrotask(() => moreBtnEl?.focus());
+    }
+  }
+
+  async function toggleDockMore() {
+    if (dockMoreOpen) {
+      closeDockMore(true);
+      return;
+    }
+    dockMoreOpen = true;
+    await tick();
+    moreSheetEl?.querySelector<HTMLAnchorElement>('a')?.focus();
+  }
 
   let owner = $derived(isOwner());
   let runningJob = $derived(storageJob.active?.status === 'running' ? storageJob.active : null);
@@ -85,11 +106,19 @@
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        dockMoreOpen = false;
+        closeDockMore(true);
       }
     };
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 900px)') : null;
+    const onMq = (e: MediaQueryListEvent) => {
+      if (e.matches) closeDockMore(false);
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    mq?.addEventListener('change', onMq);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      mq?.removeEventListener('change', onMq);
+    };
   });
 </script>
 
@@ -371,8 +400,8 @@
 <!-- Mobile Physical Keycap Dock (< 900px): 3 primary + More menu -->
 {#if dockMoreOpen}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="dock-more-backdrop" onclick={() => (dockMoreOpen = false)} onkeydown={() => {}}></div>
-  <div class="dock-more-sheet" role="dialog" aria-label={tr('More navigation', 'Navigasi lainnya')}>
+  <div class="dock-more-backdrop" onclick={() => closeDockMore(true)} onkeydown={() => {}}></div>
+  <div bind:this={moreSheetEl} class="dock-more-sheet" role="dialog" aria-label={tr('More navigation', 'Navigasi lainnya')}>
     <a
       class="dock-more-item"
       href="/app/offline"
@@ -473,6 +502,7 @@
     <span>Vault</span>
   </a>
   <button
+    bind:this={moreBtnEl}
     type="button"
     class="keycap-btn"
     class:is-active={dockMoreActive || dockMoreOpen}
@@ -480,7 +510,7 @@
     aria-label={tr('More menu', 'Menu lainnya')}
     aria-expanded={dockMoreOpen}
     aria-haspopup="dialog"
-    onclick={() => (dockMoreOpen = !dockMoreOpen)}
+    onclick={() => void toggleDockMore()}
   >
     <Icon name="more_vert" size={19} />
     <span>{tr('More', 'Lainnya')}</span>

@@ -17,6 +17,8 @@
 
   let loading = $state(true);
   let errorMsg = $state('');
+  let staleError = $state('');
+  let lastUpdatedAt = $state<number | null>(null);
   let stats = $state<ApiStatsResponse | null>(null);
   let events = $state<ApiEvent[]>([]);
   let period = $state<PeriodId>('week');
@@ -104,11 +106,16 @@
       if (mySeq !== reqSeq) return;
       stats = s;
       events = ev.events;
+      staleError = '';
+      lastUpdatedAt = Date.now();
       if (s.uptime) setUptime(s.uptime);
     } catch (err) {
       if (mySeq !== reqSeq) return;
-      if (!opts?.silent) {
-        errorMsg = err instanceof ApiError ? err.message : tr('Failed to load admin overview.', 'Gagal memuat ringkasan admin.');
+      const msg = err instanceof ApiError ? err.message : tr('Failed to load admin overview.', 'Gagal memuat ringkasan admin.');
+      if (opts?.silent && stats) {
+        staleError = msg;
+      } else {
+        errorMsg = msg;
       }
     } finally {
       if (mySeq === reqSeq) {
@@ -223,7 +230,29 @@
   <Subnav kind="admin" active="ringkasan" />
 
   {#if errorMsg}
-    <Alert kind="error" text={errorMsg} />
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:220px;"><Alert kind="error" text={errorMsg} /></div>
+      <button type="button" class="btn btn--secondary btn--sm" onclick={() => void load()}>
+        {tr('Retry', 'Coba lagi')}
+      </button>
+    </div>
+  {/if}
+
+  {#if staleError}
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:220px;">
+        <Alert
+          kind="warning"
+          text={tr(
+            `Data may be outdated${lastUpdatedAt ? ` (last updated ${formatClock(lastUpdatedAt)})` : ''}. ${staleError}`,
+            `Data mungkin belum terbaru${lastUpdatedAt ? ` (pembaruan terakhir ${formatClock(lastUpdatedAt)})` : ''}. ${staleError}`,
+          )}
+        />
+      </div>
+      <button type="button" class="btn btn--secondary btn--sm" onclick={() => void load({ silent: true })}>
+        {tr('Retry', 'Coba lagi')}
+      </button>
+    </div>
   {/if}
 
   {#if loading || !stats}

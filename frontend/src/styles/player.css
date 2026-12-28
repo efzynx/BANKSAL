@@ -2672,6 +2672,13 @@ progress.quota-progress::-moz-progress-bar {
   display: none;
 }
 
+@media (min-width: 900px) {
+  .dock-more-backdrop,
+  .dock-more-sheet {
+    display: none;
+  }
+}
+
 @media (max-width: 1023px) {
   .portal-split {
     grid-template-columns: 1fr;

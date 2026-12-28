@@ -185,22 +185,58 @@
 
   async function copyKeySecret(k: ApiKey) {
     if (copyingId !== null) return;
+    const actorID = session.user?.id;
     copyingId = k.id;
     try {
       if (k.has_secret && !k.revoked) {
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          let cancelled = false;
+          let apiErr: unknown = null;
+          const item = new ClipboardItem({
+            'text/plain': api.getKeySecret(k.id).then(
+              (res) => {
+                if (session.user?.id !== actorID) {
+                  cancelled = true;
+                  throw new Error('account switched');
+                }
+                return new Blob([res.plain], { type: 'text/plain' });
+              },
+              (err) => {
+                apiErr = err;
+                throw err;
+              },
+            ),
+          });
+          try {
+            await navigator.clipboard.write([item]);
+            if (session.user?.id === actorID) {
+              showToast(tr('API key copied to clipboard.', 'API key disalin ke clipboard.'), 'success');
+            }
+          } catch (err) {
+            if (cancelled || session.user?.id !== actorID) return;
+            throw apiErr ?? err;
+          }
+          return;
+        }
         const res = await api.getKeySecret(k.id);
+        if (session.user?.id !== actorID) return;
         await navigator.clipboard.writeText(res.plain);
         showToast(tr('API key copied to clipboard.', 'API key disalin ke clipboard.'), 'success');
       } else {
         await navigator.clipboard.writeText(k.copy_value);
+        if (session.user?.id !== actorID) return;
+        const backupEnabled = limits.secret_backup !== false;
         showToast(
           k.revoked
             ? tr('Key identifier copied (revoked keys cannot be copied in full).', 'Penanda key disalin (key yang dicabut tidak dapat disalin penuh).')
-            : tr('Legacy key — create a new key to copy the full value.', 'Key lama — buat key baru untuk menyalin nilai penuh.'),
+            : backupEnabled
+              ? tr('This older key has no encrypted backup. Create a new key to copy the full value.', 'Key lama ini tidak memiliki salinan terenkripsi. Buat key baru untuk menyalin nilai penuh.')
+              : tr('Key identifier copied. Server encryption is not configured for full-key backups.', 'Penanda key disalin. Enkripsi server belum dikonfigurasi untuk backup key penuh.'),
           'info',
         );
       }
     } catch (err) {
+      if (session.user?.id !== actorID) return;
       showToast(err instanceof ApiError ? err.detail || err.message : tr('Clipboard unavailable.', 'Clipboard tidak tersedia.'), 'error');
     } finally {
       copyingId = null;
@@ -246,7 +282,9 @@
           <div class="card__text">
             <h2 class="t-title-lg" id="buat-key-title">{tr('Addon Key', 'Addon Key')}</h2>
             <p class="t-body-md muted">
-              {tr('New keys are encrypted so you can copy them securely later. Quotas follow your tier.', 'Key baru disimpan terenkripsi agar bisa disalin kapan saja. Kuota mengikuti tier Anda.')}
+              {limits.secret_backup !== false
+                ? tr('New keys are encrypted so you can copy them securely later. Quotas follow your tier.', 'Key baru disimpan terenkripsi agar bisa disalin kapan saja. Kuota mengikuti tier Anda.')
+                : tr('Shown once on creation (encrypted key backup is disabled on this server). Quotas follow your tier.', 'Ditampilkan sekali saat dibuat (backup key terenkripsi nonaktif di server ini). Kuota mengikuti tier Anda.')}
             </p>
           </div>
         </div>
@@ -472,8 +510,8 @@
     open={Boolean(deleteTarget)}
     title={tr('Delete API key permanently?', 'Hapus API key permanen?')}
     message={tr(
-      `The addon key "${deleteTarget?.name ?? ''}" and its usage logs will be permanently deleted. This cannot be undone.`,
-      `Key addon "${deleteTarget?.name ?? ''}" beserta catatan pemakaiannya akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`,
+      `The addon key "${deleteTarget?.name ?? ''}" and its daily usage totals will be permanently deleted. Aggregate playback history may remain. This cannot be undone.`,
+      `Key addon "${deleteTarget?.name ?? ''}" beserta total pemakaian hariannya akan dihapus permanen. Riwayat statistik pemutaran agregat dapat tetap tersimpan. Tindakan ini tidak dapat dibatalkan.`,
     )}
     confirmLabel={tr('Delete Permanently', 'Hapus Permanen')}
     destructive

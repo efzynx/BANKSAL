@@ -182,6 +182,7 @@ type apiLimits struct {
 	Days             int   `json:"days"`
 	UserMaxDays      int   `json:"user_max_days,omitempty"`
 	AllowNeverExpire bool  `json:"allow_never_expire"`
+	SecretBackup     bool  `json:"secret_backup"`
 	TracksPerIP      int   `json:"tracks_per_ip"`
 	MaxPerKey        int   `json:"max_per_key"`
 	BudgetGB         int   `json:"budget_gb"`
@@ -357,6 +358,8 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 	settings := s.settings()
 	lim := toAPILimits(limitsOf(settings))
 	lim.AllowNeverExpire = hasAdminAccess(r, u) || settings.AllowNeverExpireKeys != 0
+	_, encErr := s.encryptionKey()
+	lim.SecretBackup = encErr == nil
 	if hasAdminAccess(r, u) {
 		lim.UserMaxDays = settings.DurasiMaksimalKey
 	} else {
@@ -481,7 +484,7 @@ func (s *server) handleAPIKeysSecret(w http.ResponseWriter, r *http.Request, _ a
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
 		return
 	}
-	if !hasAdminAccess(r, u) && (k.UserID == nil || *k.UserID != u.ID) {
+	if k.UserID == nil || *k.UserID != u.ID {
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 		return
 	}
@@ -726,6 +729,8 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			if err := store.SetKeySecret(s.db, created.ID, ct); err != nil {
 				slogError(r, err)
 			}
+		} else {
+			slogError(r, serr)
 		}
 	}
 
@@ -943,7 +948,7 @@ func (s *server) handleAPIKeysDelete(w http.ResponseWriter, r *http.Request, _ a
 		writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 		return
 	}
-	if err := store.DeleteByID(s.db, id); err != nil {
+	if err := store.DeleteByIDAs(s.db, id, &u.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 			return

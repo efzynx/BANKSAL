@@ -64,6 +64,7 @@ export interface ApiLimits {
   days: number;
   user_max_days?: number;
   allow_never_expire?: boolean;
+  secret_backup?: boolean;
   tracks_per_ip: number;
   max_per_key: number;
   budget_gb: number;

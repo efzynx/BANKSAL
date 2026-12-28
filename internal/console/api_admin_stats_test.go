@@ -695,6 +695,8 @@ func TestAPIKeySecretAndMemberDeleteIsolation(t *testing.T) {
 	})
 	alice := h.newMember("alicekey", "strong-pass-123")
 	h.newMember("bobkey", "strong-pass-123")
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
 
 	aliceClient := newAPIClient(t, h)
 	aliceClient.login("alicekey", "strong-pass-123")
@@ -737,10 +739,20 @@ func TestAPIKeySecretAndMemberDeleteIsolation(t *testing.T) {
 		t.Fatalf("secret mismatch: got %q want %q (err=%v)", sec.Plain, created.Plain, err)
 	}
 
-	// Other member cannot read secret or delete Alice's key.
+	// List response exposes secret_backup=true when encryption key is set.
+	resp, body = aliceClient.do(http.MethodGet, "/api/v1/keys?scope=mine", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"secret_backup":true`) {
+		t.Fatalf("expected secret_backup=true in list response: %d %s", resp.StatusCode, body)
+	}
+
+	// Other member and even owner cannot read Alice's plaintext secret; Bob cannot delete Alice's key.
 	resp, _ = bobClient.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("bob GET secret = %d, want 404", resp.StatusCode)
+	}
+	resp, _ = owner.do(http.MethodGet, "/api/v1/keys/"+itoa64Test(created.Key.ID)+"/secret", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("owner GET member secret = %d, want 404", resp.StatusCode)
 	}
 	resp, _ = bobClient.do(http.MethodDelete, "/api/v1/keys/"+itoa64Test(created.Key.ID), nil, bobClient.csrfHeader())
 	if resp.StatusCode != http.StatusNotFound {
@@ -780,13 +792,20 @@ func TestAPIKeySecretAndMemberDeleteIsolation(t *testing.T) {
 		t.Fatalf("legacy GET secret = %d, want 404", resp.StatusCode)
 	}
 
-	// Owner of key can permanently delete their own key.
+	// Owner of key can permanently delete their own key and audit log records the actor.
 	resp, _ = aliceClient.do(http.MethodDelete, "/api/v1/keys/"+itoa64Test(created.Key.ID), nil, aliceClient.csrfHeader())
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("alice DELETE own key = %d", resp.StatusCode)
 	}
 	if _, err := store.FindByID(h.db, created.Key.ID); err == nil {
 		t.Fatalf("expected deleted key to be gone")
+	}
+	var delActor *int64
+	if err := h.db.QueryRow(`SELECT user_id FROM events WHERE kind = 'delete' ORDER BY id DESC LIMIT 1`).Scan(&delActor); err != nil {
+		t.Fatalf("query delete audit event: %v", err)
+	}
+	if delActor == nil || *delActor != alice.ID {
+		t.Fatalf("expected delete audit event actor=%d, got %+v", alice.ID, delActor)
 	}
 }
 
