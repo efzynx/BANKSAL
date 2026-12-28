@@ -32,6 +32,14 @@
   let checkoutTarget = $state<CheckoutTarget | null>(null);
   let checkoutOrder = $state<ApiBillingOrder | null>(null);
   let cancellingOrderId = $state('');
+  let nowSec = $state(Math.floor(Date.now() / 1000));
+
+  $effect(() => {
+    const id = setInterval(() => {
+      nowSec = Math.floor(Date.now() / 1000);
+    }, 60_000);
+    return () => clearInterval(id);
+  });
 
   let activeOrder = $derived(
     orders.find((o) => o.status === 'creating' || o.status === 'pending' || o.status === 'awaiting_verification') ?? null,
@@ -40,16 +48,23 @@
   let activePaidSub = $derived.by(() => {
     if (!subInfo || subInfo.is_owner || !subInfo.subscription) return null;
     const s = subInfo.subscription;
-    const nowSec = Math.floor(Date.now() / 1000);
     if ((s.status === 'active' || s.status === 'grace') && s.grace_until > nowSec) {
       return s;
     }
     return null;
   });
 
+  let missingGracePlan = $derived(
+    Boolean(
+      subInfo?.in_grace &&
+        activePaidSub &&
+        !plans.some((p) => p.slug.toLowerCase() === activePaidSub!.tier_slug.toLowerCase()),
+    ),
+  );
+
   const RENEW_WINDOW_SEC = 3 * 24 * 60 * 60;
 
-  type PlanRelation = 'new' | 'renew' | 'current_active' | 'current_manual' | 'upgrade' | 'blocked_downgrade';
+  type PlanRelation = 'new' | 'renew' | 'switch_period' | 'current_active' | 'current_manual' | 'upgrade' | 'blocked_downgrade';
 
   function planRelation(plan: ApiBillingPlan): PlanRelation {
     if (!subInfo || subInfo.is_owner) return 'new';
@@ -58,10 +73,13 @@
     if (subInfo.tier_source === 'manual' && curUserSlug === targetSlug) {
       return 'current_manual';
     }
-    if (!activePaidSub) return 'new';
+    if (!activePaidSub || subInfo.tier_source !== 'subscription') return 'new';
     const curSlug = activePaidSub.tier_slug.toLowerCase();
+    if (curUserSlug !== curSlug) return 'new';
     if (curSlug === targetSlug) {
-      const nowSec = Math.floor(Date.now() / 1000);
+      if (activePaidSub.billing_period && activePaidSub.billing_period !== period) {
+        return 'switch_period';
+      }
       const remaining = activePaidSub.current_period_end - nowSec;
       return subInfo.in_grace || remaining <= RENEW_WINDOW_SEC ? 'renew' : 'current_active';
     }
@@ -253,6 +271,16 @@
     <Alert kind="info" text={tr('Billing is not enabled on this server yet. Administrators can configure QRIS or Mayar V2 under Settings → Payments.', 'Pembayaran belum diaktifkan pada server ini. Admin dapat mengaktifkan QRIS Mandiri atau Mayar V2 di menu Pengaturan → Pembayaran.')} />
   {/if}
 
+  {#if missingGracePlan}
+    <Alert
+      kind="info"
+      text={tr(
+        `Your current ${subInfo?.tier_name ?? ''} subscription is in grace period until ${fmtDate(subInfo?.subscription?.grace_until)}.`,
+        `Langganan ${subInfo?.tier_name ?? ''} Anda berada dalam masa tenggang hingga ${fmtDate(subInfo?.subscription?.grace_until)}.`,
+      )}
+    />
+  {/if}
+
   {#if activeOrder}
     <section class="card pr-active-banner">
       <div>
@@ -328,6 +356,8 @@
                 {tr('Current Plan', 'Paket Saat Ini')}
               {:else if rel === 'blocked_downgrade'}
                 {tr('Upgrade Only', 'Hanya Bisa Upgrade')}
+              {:else if rel === 'switch_period'}
+                {period === 'yearly' ? tr('Switch to Yearly', 'Beralih ke Tahunan') : tr('Switch to Monthly', 'Beralih ke Bulanan')}
               {:else if rel === 'renew'}
                 {tr(`Renew ${plan.name}`, `Perpanjang ${plan.name}`)}
               {:else if rel === 'upgrade'}
@@ -342,6 +372,8 @@
               <p class="pr-card__note t-label-sm muted">{tr('Assigned manually by administrator.', 'Diberikan manual oleh admin.')}</p>
             {:else if rel === 'current_active'}
               <p class="pr-card__note t-label-sm muted">{tr(`Active until ${fmtDate(activePaidSub?.current_period_end)}. Renewal opens 3 days before expiry.`, `Aktif hingga ${fmtDate(activePaidSub?.current_period_end)}. Perpanjangan dibuka H-3.`)}</p>
+            {:else if rel === 'switch_period'}
+              <p class="pr-card__note t-label-sm muted">{tr(`Active until ${fmtDate(activePaidSub?.current_period_end)}. Switching extends from expiry.`, `Aktif hingga ${fmtDate(activePaidSub?.current_period_end)}. Perpanjangan dilanjutkan dari masa akhir.`)}</p>
             {:else if rel === 'renew'}
               <p class="pr-card__note t-label-sm muted">
                 {#if subInfo?.in_grace}

@@ -192,7 +192,12 @@
 
     {#if activeAccount || session.user}
       {@const cur = activeAccount}
-      <button type="button" class="acct-card acct-card--active" onclick={goProfile}>
+      <button
+        type="button"
+        class="acct-card acct-card--active"
+        title={tr('Open Profile & API Keys', 'Buka Profil & API Key')}
+        onclick={goProfile}
+      >
         <span class="acct-avatar acct-avatar--active">
           {#if session.user.avatar_url}
             <img src={apiAssetUrl(session.user.avatar_url)} alt={`Avatar ${session.user.display || session.user.username}`} />

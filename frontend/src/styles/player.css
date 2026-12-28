@@ -207,6 +207,7 @@
   gap: 8px;
   margin-left: auto;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .spatial-topbar__ver {
   font-family: var(--font-mono);
