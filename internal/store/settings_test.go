@@ -37,6 +37,7 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 		DownloadPro:             1,
 		DownloadPremium:         1,
 		AllowRegistration:       1,
+		AllowNeverExpireKeys:    1,
 		TierFreeKeyDays:         DefaultSettings.TierFreeKeyDays,
 		TierFreeDailyTracks:     DefaultSettings.TierFreeDailyTracks,
 		TierFreeDailyMB:         DefaultSettings.TierFreeDailyMB,
@@ -67,8 +68,8 @@ func TestLoadSettingsSeedsFromConfig(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n); err != nil {
 		t.Fatalf("hitung settings: %v", err)
 	}
-	if n != 34 {
-		t.Fatalf("baris settings = %d, mau 34", n)
+	if n != 35 {
+		t.Fatalf("baris settings = %d, mau 35", n)
 	}
 
 	if _, err := LoadSettings(nil, cfg); err == nil {

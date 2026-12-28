@@ -1,6 +1,8 @@
 package console
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"sort"
 	"strings"
@@ -76,17 +78,28 @@ func inferClientSource(r *http.Request, explicit string) string {
 	return "web"
 }
 
-func liveCredFromRequest(r *http.Request, source string) (credKind, credID, credLabel, credHint string) {
+func liveCredFromRequest(r *http.Request, sessToken, source string) (credKind, credID, credLabel, credHint string) {
 	if r != nil {
 		if tok := apiTokenFromContext(r.Context()); tok != nil {
 			return "token", tok.ID, tok.Name, ""
 		}
 	}
+	devID := ""
+	if trimmed := strings.TrimSpace(sessToken); trimmed != "" {
+		sum := sha256.Sum256([]byte(trimmed))
+		devID = "sess:" + hex.EncodeToString(sum[:6])
+	}
 	switch store.NormalizeClientSource(source) {
 	case "web", "pwa":
-		return "session", "web", "Web Console", ""
+		if devID == "" {
+			devID = "web"
+		}
+		return "session", devID, "Web Console", ""
 	default:
-		return "session", source, "", ""
+		if devID == "" {
+			devID = source
+		}
+		return "session", devID, "", ""
 	}
 }
 

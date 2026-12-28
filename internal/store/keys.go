@@ -339,6 +339,9 @@ func FindByID(db *sql.DB, id int64) (*Key, error) {
 	return k, nil
 }
 
+// ActiveKeyWhere matches keys that have not been revoked and have not expired (expires_at = 0 means never expire).
+const ActiveKeyWhere = "revoked_at IS NULL AND (expires_at = 0 OR expires_at > ?)"
+
 // ListKeys mengembalikan satu halaman key plus total baris yang cocok filter
 // (untuk pager).
 func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
@@ -352,7 +355,7 @@ func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
 	switch opts.Status {
 	case "":
 	case Aktif:
-		where = append(where, "revoked_at IS NULL AND (expires_at = 0 OR expires_at > ?)")
+		where = append(where, ActiveKeyWhere)
 		args = append(args, now)
 	case Dicabut:
 		where = append(where, "revoked_at IS NOT NULL")
@@ -593,7 +596,7 @@ func UpdateKey(db *sql.DB, id int64, patch KeyPatch) error {
 	if patch.NeverExpire != nil && *patch.NeverExpire {
 		sets = append(sets, "expires_at = 0")
 		cols = append(cols, "expires_at")
-	} else if patch.Days != nil {
+	} else if patch.Days != nil && (k.ExpiresAt != 0 || (patch.NeverExpire != nil && !*patch.NeverExpire)) {
 		days := *patch.Days
 		switch {
 		case days < 1:

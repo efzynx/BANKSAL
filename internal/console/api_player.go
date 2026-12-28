@@ -439,7 +439,7 @@ func (s *server) signStreamWorkerURL(trackPath, trackID string, userID int64) (s
 	return base + "/stream?" + q.Encode(), ttl, true
 }
 
-func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	t, err := store.GetTrackVisible(s.db, id, u.ID)
 	if err != nil {
@@ -505,7 +505,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	}
 
 	liveSrc := inferClientSource(r, "")
-	credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+	credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
 	endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 	defer endLive()
 	// Edge Worker and direct R2 bypass VPS byte counting, so charge SizeBytes once per issuance to preserve daily budgets.
@@ -535,7 +535,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 // handleAPILibraryTrackMedia menyajikan byte audio Range langsung untuk mode
 // disk lokal (atau 302 redirect ke presigned R2), serta mendukung ?proxy=1
 // untuk fallback unduhan offline saat bucket R2 belum mengatur header CORS.
-func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	t, err := store.GetTrackVisible(s.db, id, u.ID)
 	if err != nil {
@@ -586,7 +586,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	if !proxy {
 		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
 			liveSrc := inferClientSource(r, "")
-			credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+			credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
 			endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 			defer endLive()
 			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
@@ -615,7 +615,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 			defer rc.Close()
 
 			liveSrc := inferClientSource(r, "")
-			credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+			credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
 			endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 			defer endLive()
 			s.lim.BookUser(actor, exempt, t.ID)
@@ -645,7 +645,7 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	defer f.Close()
 
 	liveSrc := inferClientSource(r, "")
-	credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+	credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
 	endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 	defer endLive()
 	s.lim.BookUser(actor, exempt, t.ID)
@@ -1041,7 +1041,7 @@ func (s *server) handleAPIMeStats(w http.ResponseWriter, r *http.Request, _ auth
 	})
 }
 
-func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, sess auth.Session, u *store.User) {
 	var body struct {
 		TrackID          string `json:"track_id"`
 		DurationPlayedMS int64  `json:"duration_played_ms"`
@@ -1067,7 +1067,7 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 	}
 	if trk, err := store.GetTrackVisible(s.db, trackID, u.ID); err == nil {
 		liveSrc := inferClientSource(r, srcClient)
-		credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+		credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
 		s.live.recordDevice(u, liveSrc, credKind, credID, credLabel, credHint, trk)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true})
@@ -1208,6 +1208,9 @@ func (s *server) handleAPIMeOverview(w http.ResponseWriter, r *http.Request, _ a
 	td := store.ResolveTier(s.db, s.settings(), u.Tier)
 	var subOut map[string]any
 	if sub, serr := store.SubscriptionByUser(s.db, u.ID); serr == nil && sub != nil {
+		isCurrentTier := u.TierSource == "subscription" &&
+			strings.EqualFold(sub.TierSlug, string(u.Tier)) &&
+			(sub.Status == "active" || sub.Status == "grace")
 		subOut = map[string]any{
 			"tier_slug":          sub.TierSlug,
 			"status":             sub.Status,
@@ -1215,6 +1218,7 @@ func (s *server) handleAPIMeOverview(w http.ResponseWriter, r *http.Request, _ a
 			"current_period_end": sub.CurrentPeriodEnd,
 			"grace_until":        sub.GraceUntil,
 			"days_left":          daysBetween(now, sub.CurrentPeriodEnd),
+			"is_current_tier":    isCurrentTier,
 		}
 	}
 

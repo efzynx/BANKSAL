@@ -519,7 +519,7 @@ func (v *views) ringkasan(r *http.Request) (*Page, error) {
 	vm := &RingkasanVM{Limits: limitsOf(s)}
 	if err := v.db.QueryRow(
 		`SELECT COUNT(*),
-		        COALESCE(SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END), 0),
+		        COALESCE(SUM(CASE WHEN `+store.ActiveKeyWhere+` THEN 1 ELSE 0 END), 0),
 		        COALESCE(SUM(CASE WHEN revoked_at IS NOT NULL THEN 1 ELSE 0 END), 0)
 		   FROM keys`, now,
 	).Scan(&vm.Total, &vm.Aktif, &vm.Dicabut); err != nil {

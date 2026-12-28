@@ -255,7 +255,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/history", s.apiPlayerGET(s.handleAPIHistoryList))
 	api.Handle("POST /api/v1/history", s.apiPlayerMutate(s.handleAPIHistoryPost))
 	api.Handle("GET /api/v1/me/stats", s.apiPlayerGET(s.handleAPIMeStats))
-	api.Handle("GET /api/v1/me/overview", s.apiAccountGET(s.handleAPIMeOverview))
+	api.Handle("GET /api/v1/me/overview", s.apiUserGET(s.handleAPIMeOverview))
 	api.Handle("GET /api/v1/me/subsonic-token", s.apiUserGET(s.handleAPISubsonicTokenGet))
 	api.Handle("POST /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenCreate))
 	api.Handle("DELETE /api/v1/me/subsonic-token", s.apiUserMutate(s.handleAPISubsonicTokenDelete))

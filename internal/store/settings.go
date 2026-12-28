@@ -26,13 +26,14 @@ const (
 	SettingIPSalt            = "ip_salt"
 
 	// Kebijakan akses per tier (0/1). Bisa diubah admin di Pengaturan.
-	SettingStreamFree        = "stream_free"
-	SettingStreamPro         = "stream_pro"
-	SettingStreamPremium     = "stream_premium"
-	SettingDownloadFree      = "download_free"
-	SettingDownloadPro       = "download_pro"
-	SettingDownloadPremium   = "download_premium"
-	SettingAllowRegistration = "allow_registration"
+	SettingStreamFree           = "stream_free"
+	SettingStreamPro            = "stream_pro"
+	SettingStreamPremium        = "stream_premium"
+	SettingDownloadFree         = "download_free"
+	SettingDownloadPro          = "download_pro"
+	SettingDownloadPremium      = "download_premium"
+	SettingAllowRegistration    = "allow_registration"
+	SettingAllowNeverExpireKeys = "allow_never_expire_keys"
 
 	// Template key & kuota Vault bawaan per tier (dipakai otomatis saat buat key & ubah tier).
 	SettingTierFreeKeyDays      = "tier_free_key_days"
@@ -76,19 +77,20 @@ type TierTemplate struct {
 // (mis. pemanggil memakai DB yang belum lewat LoadSettings). Nilainya sama
 // dengan default env §4.
 var DefaultSettings = Settings{
-	DurasiMaksimalKey: 30,
-	KuotaPerIP:        120,
-	KuotaMaksPerKey:   60,
-	BudgetHarian:      20,
-	StreamBersamaan:   3,
-	BuatKeyPerJam:     5,
-	StreamFree:        1,
-	StreamPro:         1,
-	StreamPremium:     1,
-	DownloadFree:      0,
-	DownloadPro:       1,
-	DownloadPremium:   1,
-	AllowRegistration: 1,
+	DurasiMaksimalKey:    30,
+	KuotaPerIP:           120,
+	KuotaMaksPerKey:      60,
+	BudgetHarian:         20,
+	StreamBersamaan:      3,
+	BuatKeyPerJam:        5,
+	StreamFree:           1,
+	StreamPro:            1,
+	StreamPremium:        1,
+	DownloadFree:         0,
+	DownloadPro:          1,
+	DownloadPremium:      1,
+	AllowRegistration:    1,
+	AllowNeverExpireKeys: 1,
 
 	TierFreeKeyDays:      7,
 	TierFreeDailyTracks:  20,
@@ -118,19 +120,20 @@ var DefaultSettings = Settings{
 // Settings adalah angka runtime yang boleh diubah admin. Sumber kebenaran
 // adalah tabel settings, bukan env; env hanya nilai seed saat boot.
 type Settings struct {
-	DurasiMaksimalKey int // hari, 1..30 — default dan maksimum masa berlaku key
-	KuotaPerIP        int // distinct track per IP per hari
-	KuotaMaksPerKey   int // batas atas override daily_tracks per key
-	BudgetHarian      int // GB byte global per hari
-	StreamBersamaan   int // slot stream bersamaan per IP
-	BuatKeyPerJam     int // pembuatan key portal per IP per jam
-	StreamFree        int // izin stream katalog global untuk tier free (0/1)
-	StreamPro         int // izin stream katalog global untuk tier pro (0/1)
-	StreamPremium     int // izin stream katalog global untuk tier premium (0/1)
-	DownloadFree      int // izin unduh/offline untuk tier free (0/1)
-	DownloadPro       int // izin unduh/offline untuk tier pro (0/1)
-	DownloadPremium   int // izin unduh/offline untuk tier premium (0/1)
-	AllowRegistration int // izin pendaftaran akun publik (0/1)
+	DurasiMaksimalKey    int // hari, 1..30 — default dan maksimum masa berlaku key
+	KuotaPerIP           int // distinct track per IP per hari
+	KuotaMaksPerKey      int // batas atas override daily_tracks per key
+	BudgetHarian         int // GB byte global per hari
+	StreamBersamaan      int // slot stream bersamaan per IP
+	BuatKeyPerJam        int // pembuatan key portal per IP per jam
+	StreamFree           int // izin stream katalog global untuk tier free (0/1)
+	StreamPro            int // izin stream katalog global untuk tier pro (0/1)
+	StreamPremium        int // izin stream katalog global untuk tier premium (0/1)
+	DownloadFree         int // izin unduh/offline untuk tier free (0/1)
+	DownloadPro          int // izin unduh/offline untuk tier pro (0/1)
+	DownloadPremium      int // izin unduh/offline untuk tier premium (0/1)
+	AllowRegistration    int // izin pendaftaran akun publik (0/1)
+	AllowNeverExpireKeys int // izin member membuat addon key tanpa kedaluwarsa (0/1)
 
 	TierFreeKeyDays      int
 	TierFreeDailyTracks  int
@@ -221,19 +224,20 @@ func (s Settings) DownloadAllowed(t Tier) bool {
 type bound struct{ min, max int }
 
 var settingBounds = map[string]bound{
-	SettingDurasiMaksimalKey: {1, 30},
-	SettingKuotaPerIP:        {1, 10000},
-	SettingKuotaMaksPerKey:   {1, 1000},
-	SettingBudgetHarian:      {1, 10000},
-	SettingStreamBersamaan:   {1, 64},
-	SettingBuatKeyPerJam:     {1, 120},
-	SettingStreamFree:        {0, 1},
-	SettingStreamPro:         {0, 1},
-	SettingStreamPremium:     {0, 1},
-	SettingDownloadFree:      {0, 1},
-	SettingDownloadPro:       {0, 1},
-	SettingDownloadPremium:   {0, 1},
-	SettingAllowRegistration: {0, 1},
+	SettingDurasiMaksimalKey:    {1, 30},
+	SettingKuotaPerIP:           {1, 10000},
+	SettingKuotaMaksPerKey:      {1, 1000},
+	SettingBudgetHarian:         {1, 10000},
+	SettingStreamBersamaan:      {1, 64},
+	SettingBuatKeyPerJam:        {1, 120},
+	SettingStreamFree:           {0, 1},
+	SettingStreamPro:            {0, 1},
+	SettingStreamPremium:        {0, 1},
+	SettingDownloadFree:         {0, 1},
+	SettingDownloadPro:          {0, 1},
+	SettingDownloadPremium:      {0, 1},
+	SettingAllowRegistration:    {0, 1},
+	SettingAllowNeverExpireKeys: {0, 1},
 
 	SettingTierFreeKeyDays:      {1, 30},
 	SettingTierFreeDailyTracks:  {0, 1000},
@@ -265,7 +269,7 @@ func IsBooleanSetting(name string) bool {
 	switch name {
 	case SettingStreamFree, SettingStreamPro, SettingStreamPremium,
 		SettingDownloadFree, SettingDownloadPro, SettingDownloadPremium,
-		SettingAllowRegistration,
+		SettingAllowRegistration, SettingAllowNeverExpireKeys,
 		SettingTierFreeUnlimited, SettingTierProUnlimited, SettingTierPremiumUnlimited,
 		SettingTierFreeBYOEnabled, SettingTierProBYOEnabled, SettingTierPremiumBYOEnabled:
 		return true
@@ -285,19 +289,20 @@ func clampSetting(name string, n int) int {
 
 // settingSeedFn memetakan nama setelan ke nilai env pada Config.
 var settingSeedFn = map[string]func(*config.Config) int{
-	SettingDurasiMaksimalKey: func(c *config.Config) int { return c.KeyTTLDays },
-	SettingKuotaPerIP:        func(c *config.Config) int { return c.DailyTracksPerIP },
-	SettingKuotaMaksPerKey:   func(c *config.Config) int { return c.KeyMaxDailyTracks },
-	SettingBudgetHarian:      func(c *config.Config) int { return c.DailyBudgetGB },
-	SettingStreamBersamaan:   func(c *config.Config) int { return c.MediaConcurrency },
-	SettingBuatKeyPerJam:     func(c *config.Config) int { return c.KeyCreatePerHour },
-	SettingStreamFree:        func(*config.Config) int { return 1 },
-	SettingStreamPro:         func(*config.Config) int { return 1 },
-	SettingStreamPremium:     func(*config.Config) int { return 1 },
-	SettingDownloadFree:      func(*config.Config) int { return 0 },
-	SettingDownloadPro:       func(*config.Config) int { return 1 },
-	SettingDownloadPremium:   func(*config.Config) int { return 1 },
-	SettingAllowRegistration: func(*config.Config) int { return 1 },
+	SettingDurasiMaksimalKey:    func(c *config.Config) int { return c.KeyTTLDays },
+	SettingKuotaPerIP:           func(c *config.Config) int { return c.DailyTracksPerIP },
+	SettingKuotaMaksPerKey:      func(c *config.Config) int { return c.KeyMaxDailyTracks },
+	SettingBudgetHarian:         func(c *config.Config) int { return c.DailyBudgetGB },
+	SettingStreamBersamaan:      func(c *config.Config) int { return c.MediaConcurrency },
+	SettingBuatKeyPerJam:        func(c *config.Config) int { return c.KeyCreatePerHour },
+	SettingStreamFree:           func(*config.Config) int { return 1 },
+	SettingStreamPro:            func(*config.Config) int { return 1 },
+	SettingStreamPremium:        func(*config.Config) int { return 1 },
+	SettingDownloadFree:         func(*config.Config) int { return 0 },
+	SettingDownloadPro:          func(*config.Config) int { return 1 },
+	SettingDownloadPremium:      func(*config.Config) int { return 1 },
+	SettingAllowRegistration:    func(*config.Config) int { return 1 },
+	SettingAllowNeverExpireKeys: func(*config.Config) int { return 1 },
 
 	SettingTierFreeKeyDays:      func(*config.Config) int { return DefaultSettings.TierFreeKeyDays },
 	SettingTierFreeDailyTracks:  func(*config.Config) int { return DefaultSettings.TierFreeDailyTracks },
@@ -477,6 +482,8 @@ func loadSettings(db *sql.DB) (Settings, error) {
 			s.DownloadPremium = n
 		case SettingAllowRegistration:
 			s.AllowRegistration = n
+		case SettingAllowNeverExpireKeys:
+			s.AllowNeverExpireKeys = n
 		case SettingTierFreeKeyDays:
 			s.TierFreeKeyDays = n
 		case SettingTierFreeDailyTracks:

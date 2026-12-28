@@ -62,6 +62,8 @@ export interface ApiSessionResponse {
 
 export interface ApiLimits {
   days: number;
+  user_max_days?: number;
+  allow_never_expire?: boolean;
   tracks_per_ip: number;
   max_per_key: number;
   budget_gb: number;
@@ -171,6 +173,7 @@ export interface ApiMeOverview {
     current_period_end: number;
     grace_until: number;
     days_left: number;
+    is_current_tier?: boolean;
   } | null;
   vault: {
     used_bytes: number;

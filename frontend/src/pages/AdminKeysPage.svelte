@@ -115,6 +115,7 @@
   let editTarget = $state<ApiKey | null>(null);
   let editName = $state('');
   let editStatus = $state<'aktif' | 'dicabut'>('aktif');
+  let editNeverExpire = $state(false);
   let editDays = $state('');
   let editSlots = $state('');
   let editTracks = $state('');
@@ -258,6 +259,7 @@
     editTarget = k;
     editName = k.name;
     editStatus = k.revoked ? 'dicabut' : 'aktif';
+    editNeverExpire = Boolean(k.never_expire || k.expires_at === 0);
     editDays = String(k.days_total || limits.days);
     editSlots = k.slots != null ? String(k.slots) : '';
     editTracks = k.daily_tracks != null ? String(k.daily_tracks) : '';
@@ -285,12 +287,15 @@
       slots: editSlots.trim() === '' ? 0 : Number(editSlots),
     };
 
-    if (editDays.trim() !== '') {
+    if (editNeverExpire) {
+      patch.never_expire = true;
+    } else if (editDays.trim() !== '') {
       const d = Number(editDays);
       if (!Number.isInteger(d) || d < 1 || d > limits.days) {
         editError = tr(`Validity must be 1..${limits.days} days.`, `Masa berlaku harus 1..${limits.days} hari.`);
         return;
       }
+      patch.never_expire = false;
       patch.days = d;
     }
     if (!Number.isInteger(patch.daily_tracks) || (patch.daily_tracks ?? 0) < 0 || (patch.daily_tracks ?? 0) > limits.max_per_key) {
@@ -812,6 +817,25 @@
           </div>
         </div>
 
+        <div class="toggle-row" data-on={editNeverExpire ? 'true' : undefined}>
+          <div class="toggle-row__text">
+            <span class="t-title-md">{tr('Never expire', 'Tanpa kedaluwarsa')}</span>
+            <span class="t-label-sm muted">
+              {editNeverExpire
+                ? tr('Key stays active until revoked and still syncs with tier quota changes.', 'Key tetap aktif sampai dicabut dan tetap mengikuti perubahan kuota tier.')
+                : tr('Key expires after the number of days below (counted from creation date).', 'Key kedaluwarsa setelah jumlah hari di bawah (dihitung dari tanggal dibuat).')}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="switch"
+            role="switch"
+            aria-checked={editNeverExpire}
+            aria-label={tr('Never expire', 'Tanpa kedaluwarsa')}
+            onclick={() => (editNeverExpire = !editNeverExpire)}
+          ></button>
+        </div>
+
         <div class="field__row">
           <div class="field">
             <label class="field__label field__label--sm" for="edit-hari">{tr('Validity', 'Masa berlaku')}</label>
@@ -822,6 +846,7 @@
                 min={1}
                 max={limits.days}
                 inputmode="numeric"
+                disabled={editNeverExpire}
                 bind:value={editDays}
               />
               <span class="number-box__unit">{tr('days', 'hari')}</span>

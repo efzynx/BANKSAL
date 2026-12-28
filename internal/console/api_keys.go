@@ -178,18 +178,21 @@ func apiQualityOf(codec string) string {
 // ---- API keys -------------------------------------------------------------
 
 type apiLimits struct {
-	Days        int   `json:"days"`
-	TracksPerIP int   `json:"tracks_per_ip"`
-	MaxPerKey   int   `json:"max_per_key"`
-	BudgetGB    int   `json:"budget_gb"`
-	BudgetBytes int64 `json:"budget_bytes"`
-	Slots       int   `json:"slots"`
-	KeysPerHour int   `json:"keys_per_hour"`
+	Days             int   `json:"days"`
+	UserMaxDays      int   `json:"user_max_days,omitempty"`
+	AllowNeverExpire bool  `json:"allow_never_expire"`
+	TracksPerIP      int   `json:"tracks_per_ip"`
+	MaxPerKey        int   `json:"max_per_key"`
+	BudgetGB         int   `json:"budget_gb"`
+	BudgetBytes      int64 `json:"budget_bytes"`
+	Slots            int   `json:"slots"`
+	KeysPerHour      int   `json:"keys_per_hour"`
 }
 
 func toAPILimits(l Limits) apiLimits {
 	return apiLimits{
 		Days:        l.Days,
+		UserMaxDays: l.Days,
 		TracksPerIP: l.TracksPerIP,
 		MaxPerKey:   l.MaxPerKey,
 		BudgetGB:    l.BudgetGB,
@@ -348,7 +351,19 @@ func (s *server) toAPIKeyLang(k *store.Key, lang string) apiKey {
 // handleAPIKeysList mengembalikan daftar key: owner mendapat semua key (atau
 // miliknya sendiri bila scope=mine), member selalu hanya mendapat miliknya.
 func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
-	lim := toAPILimits(limitsOf(s.settings()))
+	settings := s.settings()
+	lim := toAPILimits(limitsOf(settings))
+	lim.AllowNeverExpire = hasAdminAccess(r, u) || settings.AllowNeverExpireKeys != 0
+	if hasAdminAccess(r, u) {
+		lim.UserMaxDays = settings.DurasiMaksimalKey
+	} else {
+		td := store.ResolveTier(s.db, settings, u.Tier)
+		days := td.KeyDays
+		if days < 1 || days > settings.DurasiMaksimalKey {
+			days = settings.DurasiMaksimalKey
+		}
+		lim.UserMaxDays = days
+	}
 	q := r.URL.Query()
 	query := strings.TrimSpace(q.Get("q"))
 	status := normalStatus(q.Get("status"))
@@ -555,9 +570,30 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		// Otomatis terapkan batas numerik template sesuai tier akun member.
 		// Flag unlimited tetap khusus owner agar kuota per-IP & budget global server tetap berlaku.
 		applyTemplate(&opts, u.Tier, false)
+		maxDays := opts.Days
 		if body.NeverExpire != nil && *body.NeverExpire {
+			if settings.AllowNeverExpireKeys == 0 {
+				writeJSON(w, http.StatusForbidden, apiError{
+					Error:  "forbidden",
+					Field:  "never_expire",
+					Detail: trReq(r, "Never-expiring keys are disabled by server policy.", "Key tanpa kedaluwarsa dinonaktifkan oleh kebijakan server."),
+				})
+				return
+			}
 			opts.NeverExpire = true
 		} else if body.Days != nil {
+			if *body.Days < 1 || *body.Days > maxDays {
+				writeJSON(w, http.StatusBadRequest, apiError{
+					Error: "invalid days",
+					Field: "days",
+					Detail: trReq(
+						r,
+						fmt.Sprintf("Validity must be between 1 and %d days for your tier.", maxDays),
+						fmt.Sprintf("Masa berlaku harus antara 1 sampai %d hari untuk tier Anda.", maxDays),
+					),
+				})
+				return
+			}
 			opts.Days = *body.Days
 		}
 	} else {

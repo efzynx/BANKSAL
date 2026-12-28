@@ -295,20 +295,25 @@
           <div class="udash-meta-item">
             <span class="t-label-sm muted">{tr('Validity', 'Masa Berlaku')}</span>
             <div class="t-title-md" style="margin-top:4px;">
-              {#if overview.subscription}
+              {#if overview.subscription?.is_current_tier}
                 {formatDate(overview.subscription.current_period_end)}
-                <span class="t-label-sm muted">({overview.subscription.days_left} {tr('days left', 'hari lagi')})</span>
+                <span class="t-label-sm muted">({Math.max(0, overview.subscription.days_left)} {tr('days left', 'hari lagi')})</span>
               {:else if overview.tier.source === 'manual'}
                 {tr('Managed by admin', 'Diatur admin')}
               {:else}
                 {tr('No expiry (Free)', 'Tanpa batas (Gratis)')}
               {/if}
             </div>
+            {#if overview.subscription && !overview.subscription.is_current_tier}
+              <div class="t-label-sm muted" style="margin-top:2px;">
+                {tr(`Previous plan ended ${formatDate(overview.subscription.current_period_end)}`, `Paket sebelumnya berakhir ${formatDate(overview.subscription.current_period_end)}`)}
+              </div>
+            {/if}
           </div>
           <div class="udash-meta-item">
             <span class="t-label-sm muted">{tr('Subscription Status', 'Status Langganan')}</span>
             <div style="margin-top:4px;">
-              {#if overview.subscription}
+              {#if overview.subscription?.is_current_tier}
                 <Badge label={subStatusLabel(overview.subscription.status)} tone={subStatusTone(overview.subscription.status)} small />
               {:else}
                 <Badge label={overview.tier.source === 'manual' ? tr('Manual', 'Manual') : tr('Active', 'Aktif')} tone="neutral" small />

@@ -3,6 +3,7 @@ package console_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -573,5 +574,112 @@ func TestAPIMeOverviewAndNeverExpireKeys(t *testing.T) {
 	}
 	if synced.DailyTracks == nil || *synced.DailyTracks != 7 {
 		t.Fatalf("expected never-expire key to sync daily_tracks=7, got %+v", synced.DailyTracks)
+	}
+
+	// Editing a never-expiring key with only Days must keep expires_at = 0.
+	finiteDays := 10
+	if err := store.UpdateKey(h.db, createdKey.Key.ID, store.KeyPatch{Days: &finiteDays}); err != nil {
+		t.Fatalf("UpdateKey days-only on never-expire: %v", err)
+	}
+	stillNever, err := store.FindByID(h.db, createdKey.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID stillNever: %v", err)
+	}
+	if stillNever.ExpiresAt != 0 {
+		t.Fatalf("expected expires_at=0 when only Days passed on never-expire key, got %d", stillNever.ExpiresAt)
+	}
+
+	// UpdateTier must also sync never-expiring member keys.
+	tierDef, err := store.TierBySlug(h.db, string(alice.Tier))
+	if err != nil {
+		t.Fatalf("TierBySlug: %v", err)
+	}
+	if _, err := store.UpdateTier(h.db, tierDef.Slug, store.TierInput{
+		Slug:                 tierDef.Slug,
+		Name:                 tierDef.Name,
+		BadgeColor:           tierDef.BadgeColor,
+		SortOrder:            tierDef.SortOrder,
+		IsDefault:            tierDef.IsDefault,
+		CanStream:            tierDef.CanStream,
+		CanDownload:          tierDef.CanDownload,
+		ExemptStreamQuota:    tierDef.ExemptStreamQuota,
+		BYOEnabled:           tierDef.BYOEnabled,
+		VaultQuotaGB:         tierDef.VaultQuotaGB,
+		VaultUnlimited:       tierDef.VaultUnlimited,
+		KeyDays:              7,
+		DailyTracks:          9,
+		DailyTracksUnlimited: false,
+		DailyMB:              tierDef.DailyMB,
+		DailyMBUnlimited:     tierDef.DailyMBUnlimited,
+		Slots:                tierDef.Slots,
+		SlotsUnlimited:       tierDef.SlotsUnlimited,
+		KeyUnlimited:         tierDef.KeyUnlimited,
+		PriceMonthlyIDR:      tierDef.PriceMonthlyIDR,
+		PriceYearlyIDR:       tierDef.PriceYearlyIDR,
+		IsPurchasable:        tierDef.IsPurchasable,
+		Description:          tierDef.Description,
+	}); err != nil {
+		t.Fatalf("UpdateTier: %v", err)
+	}
+	afterTier, err := store.FindByID(h.db, createdKey.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID afterTier: %v", err)
+	}
+	if afterTier.DailyTracks == nil || *afterTier.DailyTracks != 9 {
+		t.Fatalf("expected UpdateTier to sync never-expire key daily_tracks=9, got %+v", afterTier.DailyTracks)
+	}
+
+	// Member cannot request days above their tier's KeyDays.
+	resp, body = aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Too Long",
+		"never_expire": false,
+		"days":         30,
+	}, map[string]string{"X-CSRF-Token": aliceClient.csrf})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when member requests days > tier KeyDays, got %d %s", resp.StatusCode, body)
+	}
+
+	// Disabling allow_never_expire_keys blocks member never_expire creation and hides it in limits.
+	if err := store.SetSettings(h.db, map[string]string{store.SettingAllowNeverExpireKeys: "0"}); err != nil {
+		t.Fatalf("SetSettings allow_never_expire_keys=0: %v", err)
+	}
+	resp, body = aliceClient.do(http.MethodGet, "/api/v1/keys?scope=mine", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET keys?scope=mine = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"allow_never_expire":false`) || !strings.Contains(body, `"user_max_days":7`) {
+		t.Fatalf("expected limits to reflect policy, got %s", body)
+	}
+	resp, body = aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Blocked Never",
+		"never_expire": true,
+	}, map[string]string{"X-CSRF-Token": aliceClient.csrf})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when never_expire disabled by server policy, got %d %s", resp.StatusCode, body)
+	}
+
+	// Admin overview active key count includes never-expiring keys.
+	var activeSum int
+	if err := h.db.QueryRow(
+		`SELECT COALESCE(SUM(CASE WHEN `+store.ActiveKeyWhere+` THEN 1 ELSE 0 END), 0) FROM keys`,
+		now.Unix(),
+	).Scan(&activeSum); err != nil {
+		t.Fatalf("count active keys: %v", err)
+	}
+	if activeSum < 1 {
+		t.Fatalf("expected ActiveKeyWhere to include never-expire key, got %d", activeSum)
+	}
+
+	// Player-scoped Bearer token must not access GET /api/v1/me/overview.
+	_, plainTok, err := store.CreateAPIToken(h.db, alice.ID, "Alice Player", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	tokClient := newAPIClient(t, h)
+	resp, body = tokClient.do(http.MethodGet, "/api/v1/me/overview", nil, map[string]string{
+		"Authorization": "Bearer " + plainTok,
+	})
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected player bearer token rejected on /api/v1/me/overview, got %d %s", resp.StatusCode, body)
 	}
 }

@@ -35,7 +35,7 @@
   });
 
   let nameInput = $state('');
-  let expiryChoice = $state<'never' | '7' | '30' | '90' | '365'>('never');
+  let expiryChoice = $state<string>('never');
   let nameError = $state('');
   let creating = $state(false);
   let filter = $state<KeyFilter>('all');
@@ -51,19 +51,23 @@
     return keys;
   });
 
+  let allowNeverExpire = $derived(limits.allow_never_expire !== false);
+  let effectiveMaxDays = $derived(Math.max(1, limits.user_max_days ?? limits.days ?? 30));
+
   let expiryOptions = $derived.by(() => {
-    const max = limits.days || 30;
-    const opts: Array<{ value: 'never' | '7' | '30' | '90' | '365'; label: string }> = [
-      { value: 'never', label: tr('Never expire (recommended)', 'Tanpa kedaluwarsa (disarankan)') },
-    ];
-    for (const d of [7, 30, 90, 365] as const) {
-      if (d <= max) {
-        const label =
-          d === 365
-            ? tr('1 year', '1 tahun')
-            : tr(`${d} days`, `${d} hari`);
-        opts.push({ value: String(d) as '7' | '30' | '90' | '365', label });
-      }
+    const max = effectiveMaxDays;
+    const opts: Array<{ value: string; label: string }> = [];
+    if (allowNeverExpire) {
+      opts.push({ value: 'never', label: tr('Never expire (recommended)', 'Tanpa kedaluwarsa (disarankan)') });
+    }
+    const daySet = new Set<number>();
+    for (const d of [7, 30, 90, 365]) {
+      if (d <= max) daySet.add(d);
+    }
+    daySet.add(max);
+    for (const d of Array.from(daySet).sort((a, b) => a - b)) {
+      const label = d === 365 ? tr('1 year', '1 tahun') : tr(`${d} days`, `${d} hari`);
+      opts.push({ value: String(d), label });
     }
     return opts;
   });
@@ -76,6 +80,13 @@
       keys = data.keys;
       limits = data.limits;
       if (data.usage) usage = data.usage;
+      const allowNever = data.limits.allow_never_expire !== false;
+      const maxDays = Math.max(1, data.limits.user_max_days ?? data.limits.days ?? 30);
+      if (!allowNever && expiryChoice === 'never') {
+        expiryChoice = String(maxDays);
+      } else if (expiryChoice !== 'never' && Number(expiryChoice) > maxDays) {
+        expiryChoice = String(maxDays);
+      }
     } catch (err) {
       errorMsg = err instanceof ApiError ? err.message : tr('Failed to load BitChord addon keys.', 'Gagal memuat daftar key addon BitChord.');
     } finally {
