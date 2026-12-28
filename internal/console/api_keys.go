@@ -361,12 +361,12 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 	_, encErr := s.encryptionKey()
 	lim.SecretBackup = encErr == nil
 	if hasAdminAccess(r, u) {
-		lim.UserMaxDays = settings.DurasiMaksimalKey
+		lim.UserMaxDays = store.MaxKeyDays
 	} else {
 		td := store.ResolveTier(s.db, settings, u.Tier)
 		days := td.KeyDays
-		if days < 1 || days > settings.DurasiMaksimalKey {
-			days = settings.DurasiMaksimalKey
+		if days < 1 || days > store.MaxKeyDays {
+			days = store.MaxKeyDays
 		}
 		lim.UserMaxDays = days
 	}
@@ -567,11 +567,8 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	applyTemplate := func(opts *store.CreateOpts, tier store.Tier, allowUnlimited bool) {
 		td := store.ResolveTier(s.db, settings, tier)
 		days := td.KeyDays
-		if days < 1 {
-			days = settings.DurasiMaksimalKey
-		}
-		if days > settings.DurasiMaksimalKey {
-			days = settings.DurasiMaksimalKey
+		if days < 1 || days > store.MaxKeyDays {
+			days = store.MaxKeyDays
 		}
 		opts.Days = days
 		if allowUnlimited {
@@ -604,7 +601,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 
 	opts := store.CreateOpts{
 		Note:   note,
-		Days:   settings.DurasiMaksimalKey,
+		Days:   store.MaxKeyDays,
 		UserID: &userID,
 	}
 

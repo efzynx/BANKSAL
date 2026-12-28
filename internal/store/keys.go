@@ -37,11 +37,15 @@ const (
 	// mengaktifkan flag unlimited penuh pada key. Nilai NULL tetap berarti
 	// mengikuti batas global server.
 	KeyLimitUnlimited = -1
+	// MaxKeyDays is the upper bound and default validity (in days) for finite
+	// addon keys, replacing the removed global admin setting so stale DB values
+	// such as 7 days cannot lock deployments out of longer finite keys.
+	MaxKeyDays = 30
 )
 
 // Error yang bisa dibedakan pemanggil (handler/admin).
 var (
-	// ErrOverMaxDays: masa berlaku melebihi durasi_maksimal_key.
+	// ErrOverMaxDays: masa berlaku melebihi MaxKeyDays.
 	ErrOverMaxDays = errors.New("store: masa berlaku melebihi durasi maksimal")
 	// ErrOverMaxTracks: override daily_tracks melebihi kuota_maks_per_key.
 	ErrOverMaxTracks = errors.New("store: override daily_tracks melebihi kuota maksimal per key")
@@ -214,7 +218,7 @@ func HashKey(plain string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CreateKey menerbitkan key baru. Durasi wajib 1..durasi_maksimal_key dan
+// CreateKey menerbitkan key baru. Durasi wajib 1..MaxKeyDays dan
 // expires_at dihitung dari created_at, bukan dari waktu ubah.
 func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	if db == nil {
@@ -231,11 +235,11 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 		days := opts.Days
 		switch {
 		case days == 0:
-			days = settings.DurasiMaksimalKey
+			days = MaxKeyDays
 		case days < 1:
 			return nil, fmt.Errorf("%w: days harus >= 1 (didapat %d)", ErrInvalid, days)
-		case days > settings.DurasiMaksimalKey:
-			return nil, fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, settings.DurasiMaksimalKey)
+		case days > MaxKeyDays:
+			return nil, fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, MaxKeyDays)
 		}
 		expires = now + int64(days)*DaySeconds
 	}
@@ -612,8 +616,8 @@ func UpdateKey(db *sql.DB, id int64, patch KeyPatch) error {
 		switch {
 		case days < 1:
 			return fmt.Errorf("%w: days harus >= 1 (didapat %d)", ErrInvalid, days)
-		case days > settings.DurasiMaksimalKey:
-			return fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, settings.DurasiMaksimalKey)
+		case days > MaxKeyDays:
+			return fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, MaxKeyDays)
 		}
 		sets = append(sets, "expires_at = ?")
 		args = append(args, k.CreatedAt+int64(days)*DaySeconds)

@@ -18,7 +18,7 @@ describe('AdminSettingsPage', () => {
     session.user = { id: 1, username: 'owner', display: 'Owner', role: 'owner' };
   });
 
-  it('shows dirty state, rejects duration > 30, saves valid value, and uses animated switch controls', async () => {
+  it('shows dirty state, rejects invalid quota per IP, preserves max key lifespan, and uses animated switch controls', async () => {
     const user = userEvent.setup();
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -40,24 +40,25 @@ describe('AdminSettingsPage', () => {
     );
 
     render(AdminSettingsPage);
-    const durasiInput = await screen.findByLabelText('Max key lifespan');
+    const kuotaIpInput = await screen.findByLabelText('Daily quota per IP');
+    expect(screen.queryByLabelText('Max key lifespan')).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Allow public account registration' })).toBeChecked();
 
-    await user.clear(durasiInput);
-    await user.type(durasiInput, '31');
+    await user.clear(kuotaIpInput);
+    await user.type(kuotaIpInput, '10001');
     expect(screen.getByText(/You have unsaved changes/i)).toBeInTheDocument();
 
     const saveBtns = screen.getAllByRole('button', { name: /Save Changes/i });
     await user.click(saveBtns[0]);
-    expect(await screen.findByText(/between 1 and 30 days/i)).toBeInTheDocument();
+    expect(await screen.findByText(/between 1 and 10000/i)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           settings: {
-            durasi_maksimal_key: 14,
-            kuota_per_ip: 120,
+            durasi_maksimal_key: 30,
+            kuota_per_ip: 150,
             kuota_maks_per_key: 60,
             budget_harian: 20,
             stream_bersamaan: 3,
@@ -71,10 +72,13 @@ describe('AdminSettingsPage', () => {
       ),
     );
 
-    await user.clear(durasiInput);
-    await user.type(durasiInput, '14');
+    await user.clear(kuotaIpInput);
+    await user.type(kuotaIpInput, '150');
     await user.click(saveBtns[0]);
     expect(await screen.findByText(/Settings saved/i)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const putBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(putBody.durasi_maksimal_key).toBe(30);
+    expect(putBody.kuota_per_ip).toBe(150);
   });
 });

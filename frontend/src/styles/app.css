@@ -1823,22 +1823,17 @@ html:not(.has-js) .js-only {
   gap: 10px;
 }
 .set-side-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 .set-side-stats > div {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.set-side-stats > div:first-child {
-  grid-column: span 2;
-  flex-direction: row;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 .set-preset-grid {
   display: grid;
@@ -2194,40 +2189,6 @@ html:not(.has-js) .js-only {
   .set-tier-tpl-grid {
     grid-template-columns: 1fr;
   }
-}
-.set-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px 4px 4px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--soft);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-.set-switch__thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--soft);
-  transition: transform 0.15s ease, background 0.15s ease;
-}
-.set-switch.is-on {
-  color: var(--ink);
-  border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 16%, var(--surface));
-}
-.set-switch.is-on .set-switch__thumb {
-  background: var(--primary);
-}
-.set-switch__txt {
-  min-width: 42px;
-  text-align: left;
 }
 .set-reg-card {
   display: flex;
@@ -3512,6 +3473,7 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
   cursor: pointer;
   user-select: none;
   font-size: 13px;
@@ -3636,14 +3598,41 @@ dialog::backdrop {
   color: var(--on-primary);
 }
 
-/* Vault Search Bar */
+/* Vault Manage Toolbar & Search Bar */
+.vault-head {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.vault-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.vault-select-all {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .vault-search-wrap {
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 220px;
-  max-width: 340px;
+  flex: 0 1 260px;
+  max-width: 320px;
   min-width: 180px;
+}
+@media (max-width: 639px) {
+  .vault-toolbar {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+  .vault-search-wrap {
+    flex: 1 1 100%;
+    max-width: none;
+  }
 }
 .vault-search-wrap .vault-search-icon {
   position: absolute;

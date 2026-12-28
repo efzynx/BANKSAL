@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ModalDialog from './ModalDialog.svelte';
+  import ToggleSwitch from './ToggleSwitch.svelte';
   import {
     api,
     ApiError,
@@ -271,18 +272,12 @@
                 <h3 class="t-title-md">{tr('Direct QRIS', 'QRIS Mandiri')}</h3>
                 <p class="t-label-sm muted">{tr('Dynamic QRIS from static payload · manual admin verification', 'QRIS dinamis dari QRIS statis · verifikasi manual admin')}</p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={qrisEnabled}
-                aria-label={tr('Enable Direct QRIS', 'Aktifkan QRIS Mandiri')}
-                class="set-switch"
-                class:is-on={qrisEnabled}
-                onclick={() => (qrisEnabled = !qrisEnabled)}
-              >
-                <span class="set-switch__thumb"></span>
-                <span class="set-switch__txt">{qrisEnabled ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
-              </button>
+              <ToggleSwitch
+                id="bp-qris-enabled"
+                bind:checked={qrisEnabled}
+                ariaLabel={tr('Enable Direct QRIS', 'Aktifkan QRIS Mandiri')}
+                stateText={qrisEnabled ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+              />
             </div>
             {#if cfg?.qris_info?.valid}
               <p class="t-body-sm bp-ok">
@@ -304,18 +299,12 @@
                 <h3 class="t-title-md">Mayar V2</h3>
                 <p class="t-label-sm muted">{tr('Automated via API & webhook', 'Otomatis via API & webhook')} ({cfg?.mayar_env || 'sandbox'})</p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={mayarEnabled}
-                aria-label={tr('Enable Mayar V2', 'Aktifkan Mayar V2')}
-                class="set-switch"
-                class:is-on={mayarEnabled}
-                onclick={() => (mayarEnabled = !mayarEnabled)}
-              >
-                <span class="set-switch__thumb"></span>
-                <span class="set-switch__txt">{mayarEnabled ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
-              </button>
+              <ToggleSwitch
+                id="bp-mayar-enabled"
+                bind:checked={mayarEnabled}
+                ariaLabel={tr('Enable Mayar V2', 'Aktifkan Mayar V2')}
+                stateText={mayarEnabled ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+              />
             </div>
             {#if cfg?.mayar_configured}
               <p class="t-body-sm bp-ok"><code>MAYAR_API_KEY</code> {tr('is configured on the server.', 'terkonfigurasi di server.')}</p>
@@ -384,17 +373,12 @@
                 {/if}
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={qrisUniqueCode}
-              class="set-switch"
-              class:is-on={qrisUniqueCode}
-              onclick={() => (qrisUniqueCode = !qrisUniqueCode)}
-            >
-              <span class="set-switch__thumb"></span>
-              <span class="set-switch__txt">{qrisUniqueCode ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
-            </button>
+            <ToggleSwitch
+              id="bp-qris-unique"
+              bind:checked={qrisUniqueCode}
+              ariaLabel={tr('Automatic unique code (+1..+499)', 'Kode unik otomatis (+1..+499)')}
+              stateText={qrisUniqueCode ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+            />
           </div>
 
           <div class="set-row">
@@ -416,17 +400,12 @@
                 <strong>{tr('Optional:', 'Opsional:')}</strong> {tr('not all merchant apps show this in notifications and buyers can still edit tag 62 text — server records remain the source of truth.', 'tidak semua aplikasi merchant menampilkannya di notifikasi dan teks tag 62 tetap dapat diedit pembeli — sumber kebenaran selalu data server.')}
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={qrisInjectMeta}
-              class="set-switch"
-              class:is-on={qrisInjectMeta}
-              onclick={() => (qrisInjectMeta = !qrisInjectMeta)}
-            >
-              <span class="set-switch__thumb"></span>
-              <span class="set-switch__txt">{qrisInjectMeta ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
-            </button>
+            <ToggleSwitch
+              id="bp-qris-meta"
+              bind:checked={qrisInjectMeta}
+              ariaLabel={tr('Embed order metadata (EMVCo tag 62)', 'Sisipkan metadata order (EMVCo tag 62)')}
+              stateText={qrisInjectMeta ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+            />
           </div>
         </div>
 
