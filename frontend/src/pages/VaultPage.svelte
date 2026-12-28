@@ -12,16 +12,15 @@
     ApiError,
     type ApiBYOStorage,
     type ApiIndexJob,
-    type ApiPersonalToken,
+    type ApiMeOverview,
     type ApiPlayerTrack,
     type ApiSubsonicTokenStatus,
     type ApiVaultQuota,
   } from '../lib/api';
   import { formatAudioBadge, formatBytes, formatDuration, pct } from '../lib/format';
   import { playTrack, updatePlayerTrackMetadata } from '../lib/player.svelte';
-  import { themeState, setThemePreference, setDepthAura, type ThemePreference } from '../lib/theme.svelte';
   import { loadSession } from '../lib/session.svelte';
-  import { navigate } from '../lib/router.svelte';
+  import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { tr } from '../lib/i18n.svelte';
 
@@ -408,10 +407,7 @@
   let subsonic = $state<ApiSubsonicTokenStatus | null>(null);
   let revealedSubPass = $state('');
   let subBusy = $state(false);
-  let apiTokens = $state<ApiPersonalToken[]>([]);
-  let newTokenName = $state('');
-  let revealedApiToken = $state('');
-  let tokenBusy = $state(false);
+  let meOverview = $state<ApiMeOverview | null>(null);
 
   let usedPct = $derived(
     quota ? (quota.quota_unlimited ? 0 : pct(quota.used_bytes, Math.max(1, quota.quota_bytes))) : 0,
@@ -427,12 +423,12 @@
     loading = true;
     errorMsg = '';
     try {
-      const [qRes, tRes, bRes, sRes, tokRes] = await Promise.all([
+      const [qRes, tRes, bRes, sRes, ovRes] = await Promise.all([
         api.getVaultQuota(),
         api.listVaultTracks({ limit: 200 }),
         api.listBYOStorages(),
         api.getSubsonicToken(),
-        api.listApiTokens(),
+        api.getMeOverview().catch(() => null),
       ]);
       if (seq !== vaultLoadSeq) return;
       quota = qRes;
@@ -440,7 +436,7 @@
       byoActive = bRes.byo_active;
       byoStorages = bRes.storages ?? [];
       subsonic = sRes;
-      apiTokens = tokRes.tokens ?? [];
+      meOverview = ovRes;
 
       const validByoIds = new Set(byoStorages.map((s) => s.id));
       if (!activeByoId || !validByoIds.has(activeByoId)) {
@@ -1114,34 +1110,6 @@
     }
   }
 
-  async function handleCreateApiToken(ev: SubmitEvent) {
-    ev.preventDefault();
-    const name = newTokenName.trim();
-    if (!name || tokenBusy) return;
-    tokenBusy = true;
-    try {
-      const res = await api.createApiToken(name);
-      revealedApiToken = res.plain;
-      newTokenName = '';
-      showToast(tr('Native API token created. Save it now — it will not be shown again.', 'Token API Native dibuat. Simpan sekarang — tidak tampil dua kali.'), 'success');
-      await loadAll();
-    } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to create token.', 'Gagal membuat token.'), 'error');
-    } finally {
-      tokenBusy = false;
-    }
-  }
-
-  async function handleRevokeApiToken(id: string) {
-    try {
-      await api.revokeApiToken(id);
-      showToast(tr('Token revoked.', 'Token dicabut.'), 'info');
-      await loadAll();
-    } catch {
-      showToast(tr('Failed to revoke token.', 'Gagal mencabut token.'), 'error');
-    }
-  }
-
   async function copyText(val: string, label: string) {
     try {
       await navigator.clipboard.writeText(val);
@@ -1151,8 +1119,25 @@
     }
   }
 
-  function selectTheme(pref: ThemePreference) {
-    setThemePreference(pref);
+  function formatVaultDeviceSource(src: string): string {
+    switch (src) {
+      case 'desktop':
+        return 'Desktop Player';
+      case 'android':
+        return 'Android Player';
+      case 'pwa':
+        return 'Web / PWA';
+      case 'web':
+        return 'Web Console';
+      case 'opensubsonic':
+        return 'OpenSubsonic';
+      case 'addon':
+        return 'BitChord Addon';
+      case 'native':
+        return 'Legacy Player';
+      default:
+        return src || tr('Unknown', 'Tidak diketahui');
+    }
   }
 </script>
 
@@ -2021,115 +2006,73 @@
       </section>
 
       <div class="stack gap-24">
-        <section class="card">
+        <section class="card" aria-labelledby="vault-active-devices-title">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">{tr('Appearance Theme', 'Tema Tampilan')}</h2>
+              <h2 class="t-title-lg" id="vault-active-devices-title">{tr('Active Devices & Sessions', 'Perangkat & Sesi Aktif')}</h2>
               <p class="t-body-md muted">
-                {tr('Choose Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, or follow your system preference.', 'Pilih Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, atau ikuti sistem.')}
+                {tr('Monitor players currently connected to your account so you can spot unauthorized usage right away.', 'Pantau perangkat yang sedang aktif memakai akun Anda agar penyalahgunaan token cepat terdeteksi.')}
               </p>
             </div>
-          </div>
-          <div class="tactile-segment" role="group" aria-label={tr('Appearance theme preference', 'Preferensi tema tampilan')}>
-            <button
-              type="button"
-              class="tactile-segment__btn"
-              aria-pressed={themeState.preference === 'system'}
-              onclick={() => selectTheme('system')}
-            >
-              <span>{tr('System', 'Sistem')} ({themeState.resolved === 'dark' ? tr('Dark', 'Gelap') : tr('Light', 'Terang')})</span>
-            </button>
-            <button
-              type="button"
-              class="tactile-segment__btn"
-              aria-pressed={themeState.preference === 'dark'}
-              onclick={() => selectTheme('dark')}
-            >
-              <Icon name="dark_mode" size={14} />
-              <span>{tr('Dark Hi-Fi', 'Gelap Hi-Fi')}</span>
-            </button>
-            <button
-              type="button"
-              class="tactile-segment__btn"
-              aria-pressed={themeState.preference === 'light'}
-              onclick={() => selectTheme('light')}
-            >
-              <Icon name="light_mode" size={14} />
-              <span>Retro Sage</span>
-            </button>
+            <a class="btn btn--secondary btn--sm" href="/app/saya" onclick={(e) => linkClick(e, '/app/saya')}>
+              {tr('Open Dashboard', 'Buka Dashboard')}
+            </a>
           </div>
 
-          <div class="vault-pref-row">
-            <div>
-              <p class="t-title-md">{tr('Player depth aura', 'Latar kedalaman pemutar')}</p>
-              <p class="t-label-sm muted">{tr('Ambient artwork glow behind the Main Player.', 'Pendaran warna sampul lembut di belakang Main Player.')}</p>
+          <div class="kpi-row kpi-row--2" style="margin-bottom:14px;">
+            <div class="kpi">
+              <div class="kpi__head">
+                <span class="kpi__label">{tr('Active Now', 'Aktif Sekarang')}</span>
+                <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="monitoring" size={16} /></span>
+              </div>
+              <span class="kpi__value">{meOverview?.active_devices.length ?? 0}</span>
             </div>
-            <div class="tactile-segment" role="group" aria-label={tr('Player depth aura', 'Latar kedalaman pemutar')}>
-              <button
-                type="button"
-                class="tactile-segment__btn"
-                aria-pressed={themeState.depthAura}
-                onclick={() => setDepthAura(true)}
-              >
-                <span>{tr('On', 'Aktif')}</span>
-              </button>
-              <button
-                type="button"
-                class="tactile-segment__btn"
-                aria-pressed={!themeState.depthAura}
-                onclick={() => setDepthAura(false)}
-              >
-                <span>{tr('Off', 'Nonaktif')}</span>
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card__head">
-            <div class="card__text">
-              <h2 class="t-title-lg">{tr('Native API Tokens', 'Token API Native')} (<code>bks_pat_*</code>)</h2>
-              <p class="t-body-md muted">
-                {tr('Used by the native', 'Dipakai oleh aplikasi native')} <code>banksal-player</code> {tr('app and OpenSubsonic', 'dan autentikasi')} <code>apiKey</code> {tr('authentication.', 'OpenSubsonic.')}
-              </p>
+            <div class="kpi">
+              <div class="kpi__head">
+                <span class="kpi__label">{tr('Active Tokens', 'Token Aktif')}</span>
+                <span class="icon-tile icon-tile--sm"><Icon name="vpn_key" size={16} /></span>
+              </div>
+              <span class="kpi__value">{meOverview?.active_tokens_count ?? 0}</span>
             </div>
           </div>
 
-          {#if revealedApiToken}
-            <div class="credential-box" style="margin-bottom:12px;">
-              <span>{revealedApiToken}</span>
-              <button type="button" class="tactile-icon-btn" aria-label={tr('Copy token', 'Salin token')} onclick={() => void copyText(revealedApiToken, tr('API Token', 'Token API'))}>
-                <Icon name="content_copy" size={15} />
-              </button>
-            </div>
-          {/if}
-
-          <form onsubmit={handleCreateApiToken} style="display:flex;gap:8px;margin-bottom:12px;">
-            <input type="text" class="input" placeholder={tr('Device name (e.g., Linux Laptop)', 'Nama perangkat (mis. Laptop Linux)')} bind:value={newTokenName} required />
-            <button type="submit" class="btn btn--primary" disabled={tokenBusy || !newTokenName.trim()}>
-              {tr('Create', 'Buat')}
-            </button>
-          </form>
-
-          {#if apiTokens.length > 0}
+          {#if meOverview && meOverview.active_devices.length > 0}
             <div class="track-list">
-              {#each apiTokens as tok (tok.id)}
+              {#each meOverview.active_devices as dev (`${dev.source_client}:${dev.credential_kind}:${dev.credential_id || dev.device_label}`)}
                 <div class="track-row" style="grid-template-columns:minmax(0,1fr) auto;">
                   <div class="track-row__meta">
-                    <div class="track-row__title">{tok.name}</div>
+                    <div class="track-row__title">
+                      {formatVaultDeviceSource(dev.source_client)}
+                      {#if dev.credential_kind === 'addon_key' && dev.credential_hint}
+                        <code class="cell-key" style="margin-left:6px;">bks_live_{dev.credential_hint}…</code>
+                      {:else if dev.credential_kind === 'token' && dev.device_label}
+                        <span class="t-label-sm muted" style="margin-left:6px;">· {dev.device_label}</span>
+                      {/if}
+                    </div>
                     <div class="track-row__sub">
-                      {tok.revoked_at ? tr('Revoked', 'Dicabut') : tr('Active', 'Aktif')} · scope: {tok.scopes}
+                      {dev.track_title ? `${dev.track_title}${dev.track_artist ? ` · ${dev.track_artist}` : ''}` : tr('Connected', 'Terhubung')}
                     </div>
                   </div>
-                  {#if !tok.revoked_at}
-                    <button type="button" class="btn btn--secondary" style="padding:5px 10px;font-size:12px;" onclick={() => void handleRevokeApiToken(tok.id)}>
-                      {tr('Revoke', 'Cabut')}
-                    </button>
-                  {/if}
+                  <Badge
+                    label={dev.active_stream ? tr('Playing', 'Memutar') : tr('Active', 'Aktif')}
+                    tone={dev.active_stream ? 'success' : 'neutral'}
+                    small
+                  />
                 </div>
               {/each}
             </div>
+          {:else}
+            <p class="t-body-md muted" style="margin:0;">
+              {tr('No devices actively streaming right now. Manage your player tokens and addon keys from the Dashboard.', 'Belum ada perangkat yang memutar saat ini. Kelola token player dan key addon dari halaman Dashboard.')}
+            </p>
           {/if}
+
+          <p class="t-label-sm muted" style="margin:14px 0 0;">
+            {tr('Looking for Appearance Theme or Player depth aura?', 'Mencari Tema Tampilan atau Player depth aura?')}
+            <a class="accent-ink" href="/app/saya/pengaturan" onclick={(e) => linkClick(e, '/app/saya/pengaturan')}>
+              {tr('Open Settings →', 'Buka Pengaturan →')}
+            </a>
+          </p>
         </section>
       </div>
     </div>

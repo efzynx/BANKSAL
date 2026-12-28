@@ -472,21 +472,28 @@
   }
   .pr-active-actions, .pr-row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .pr-toggle {
-    display: inline-flex;
-    gap: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    inline-size: fit-content;
+    margin-inline: auto;
+    gap: 4px;
     padding: 4px;
     border-radius: 12px;
     border: 1px solid var(--border, rgba(255,255,255,0.12));
-    margin-bottom: 18px;
+    background: var(--inset-90, rgba(255,255,255,0.03));
+    margin-bottom: 20px;
   }
   .pr-toggle button {
-    padding: 8px 16px;
+    padding: 8px 18px;
     border-radius: 8px;
     border: 0;
     background: transparent;
-    color: var(--ink, inherit);
+    color: var(--soft, inherit);
     cursor: pointer;
-    font-weight: 500;
+    font-weight: 600;
+    white-space: nowrap;
   }
   .pr-toggle button.is-active {
     background: var(--accent, #e4b467);
@@ -496,11 +503,18 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 16px;
+    align-items: stretch;
   }
-  .pr-card { display: flex; flex-direction: column; gap: 14px; }
+  .pr-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    height: 100%;
+  }
   .pr-card__head { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .pr-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; }
   .pr-list li { display: flex; align-items: center; gap: 8px; }
+  .pr-card > .btn { margin-top: auto; }
   .pr-presets { display: flex; flex-wrap: wrap; gap: 8px; }
   .pr-presets .is-picked { border-color: var(--accent, #e4b467); }
 </style>

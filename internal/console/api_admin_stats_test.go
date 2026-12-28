@@ -3,6 +3,7 @@ package console_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -445,5 +446,240 @@ func TestAPIStatsFailedStreamSetupDoesNotInflateLiveHistory(t *testing.T) {
 		if pt.ActiveStreams != 0 {
 			t.Fatalf("failed 503 stream setup must not inflate live history: %+v", out.Playback.Live.History)
 		}
+	}
+}
+
+func TestAPIMeOverviewAndNeverExpireKeys(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+	alice := h.newMember("aliceov", "strong-pass-123")
+	bob := h.newMember("bobov", "strong-pass-123")
+
+	aliceClient := newAPIClient(t, h)
+	aliceClient.login("aliceov", "strong-pass-123")
+	bobClient := newAPIClient(t, h)
+	bobClient.login("bobov", "strong-pass-123")
+
+	now := time.Now()
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "ov-gl-1",
+		Path:        "global/ov1.flac",
+		Title:       "Overview Track One",
+		Artist:      "Artist One",
+		Album:       "Album One",
+		DurationMS:  180_000,
+		Codec:       "flac",
+		SampleRate:  96_000,
+		BitDepth:    24,
+		SizeBytes:   5_000_000,
+		ContentHash: "h-ov-gl-1",
+		Scope:       store.TrackScopeGlobal,
+		AddedAt:     now.Unix(),
+		UpdatedAt:   now.Unix(),
+	}); err != nil {
+		t.Fatalf("upsert track: %v", err)
+	}
+
+	// Member creates a Never-Expire BitChord addon key with English labels.
+	resp, body := aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Living Room BitChord",
+		"never_expire": true,
+	}, map[string]string{
+		"X-CSRF-Token":    aliceClient.csrf,
+		"Accept-Language": "en",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("alice create never-expire key = %d %s", resp.StatusCode, body)
+	}
+	var createdKey struct {
+		Key struct {
+			ID           int64  `json:"id"`
+			Status       string `json:"status"`
+			StatusLabel  string `json:"status_label"`
+			ExpiresAt    int64  `json:"expires_at"`
+			ExpiresLabel string `json:"expires_label"`
+			NeverExpire  bool   `json:"never_expire"`
+		} `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(body), &createdKey); err != nil {
+		t.Fatalf("decode key: %v", err)
+	}
+	if !createdKey.Key.NeverExpire || createdKey.Key.ExpiresAt != 0 || createdKey.Key.ExpiresLabel != "Never" || createdKey.Key.Status != "aktif" || createdKey.Key.StatusLabel != "Active" {
+		t.Fatalf("unexpected never-expire English key: %+v", createdKey.Key)
+	}
+
+	// Alice plays simultaneously on Desktop and BitChord addon; Bob must never see them.
+	if err := store.RecordPlay(h.db, alice.ID, "ov-gl-1", 120_000, "desktop"); err != nil {
+		t.Fatalf("record desktop play: %v", err)
+	}
+	if _, err := store.RecordAddonStreamEvent(h.db, createdKey.Key.ID, &alice.ID, "ip-ov-1", "ov-gl-1", 180_000, now); err != nil {
+		t.Fatalf("record addon event: %v", err)
+	}
+
+	resp, body = aliceClient.do(http.MethodGet, "/api/v1/me/overview?period=week", nil, map[string]string{"Accept-Language": "en"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice GET /api/v1/me/overview = %d %s", resp.StatusCode, body)
+	}
+	var ov struct {
+		ActiveDevices []struct {
+			SourceClient   string `json:"source_client"`
+			CredentialKind string `json:"credential_kind"`
+		} `json:"active_devices"`
+		Usage struct {
+			ActiveKeys int `json:"active_keys"`
+		} `json:"usage"`
+		Stats struct {
+			TotalPlays int64 `json:"total_plays"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal([]byte(body), &ov); err != nil {
+		t.Fatalf("decode alice overview: %v", err)
+	}
+	if len(ov.ActiveDevices) != 2 {
+		t.Fatalf("expected 2 simultaneous devices (desktop + addon), got %+v", ov.ActiveDevices)
+	}
+	if ov.Usage.ActiveKeys != 1 || ov.Stats.TotalPlays < 1 {
+		t.Fatalf("unexpected alice overview usage/stats: %+v", ov)
+	}
+
+	resp, body = bobClient.do(http.MethodGet, "/api/v1/me/overview?period=week", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob GET /api/v1/me/overview = %d %s", resp.StatusCode, body)
+	}
+	var bobOv struct {
+		ActiveDevices []any `json:"active_devices"`
+		Keys          []any `json:"keys"`
+	}
+	if err := json.Unmarshal([]byte(body), &bobOv); err != nil {
+		t.Fatalf("decode bob overview: %v", err)
+	}
+	if len(bobOv.ActiveDevices) != 0 || len(bobOv.Keys) != 0 || bob.ID == alice.ID {
+		t.Fatalf("bob overview must be isolated from alice: %+v", bobOv)
+	}
+
+	// Never-expiring key must still sync down when owner updates user tier quota.
+	zeroTracks := 7
+	if err := store.UpdateUserQuota(h.db, alice.ID, store.UserQuotaPatch{
+		SyncActiveKeys: &store.UserKeySyncLimits{
+			DailyTracks: &zeroTracks,
+			NowUnix:     now.Unix(),
+		},
+	}); err != nil {
+		t.Fatalf("UpdateUserQuota sync: %v", err)
+	}
+	synced, err := store.FindByID(h.db, createdKey.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID synced key: %v", err)
+	}
+	if synced.DailyTracks == nil || *synced.DailyTracks != 7 {
+		t.Fatalf("expected never-expire key to sync daily_tracks=7, got %+v", synced.DailyTracks)
+	}
+
+	// Editing a never-expiring key with only Days must keep expires_at = 0.
+	finiteDays := 10
+	if err := store.UpdateKey(h.db, createdKey.Key.ID, store.KeyPatch{Days: &finiteDays}); err != nil {
+		t.Fatalf("UpdateKey days-only on never-expire: %v", err)
+	}
+	stillNever, err := store.FindByID(h.db, createdKey.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID stillNever: %v", err)
+	}
+	if stillNever.ExpiresAt != 0 {
+		t.Fatalf("expected expires_at=0 when only Days passed on never-expire key, got %d", stillNever.ExpiresAt)
+	}
+
+	// UpdateTier must also sync never-expiring member keys.
+	tierDef, err := store.TierBySlug(h.db, string(alice.Tier))
+	if err != nil {
+		t.Fatalf("TierBySlug: %v", err)
+	}
+	if _, err := store.UpdateTier(h.db, tierDef.Slug, store.TierInput{
+		Slug:                 tierDef.Slug,
+		Name:                 tierDef.Name,
+		BadgeColor:           tierDef.BadgeColor,
+		SortOrder:            tierDef.SortOrder,
+		IsDefault:            tierDef.IsDefault,
+		CanStream:            tierDef.CanStream,
+		CanDownload:          tierDef.CanDownload,
+		ExemptStreamQuota:    tierDef.ExemptStreamQuota,
+		BYOEnabled:           tierDef.BYOEnabled,
+		VaultQuotaGB:         tierDef.VaultQuotaGB,
+		VaultUnlimited:       tierDef.VaultUnlimited,
+		KeyDays:              7,
+		DailyTracks:          9,
+		DailyTracksUnlimited: false,
+		DailyMB:              tierDef.DailyMB,
+		DailyMBUnlimited:     tierDef.DailyMBUnlimited,
+		Slots:                tierDef.Slots,
+		SlotsUnlimited:       tierDef.SlotsUnlimited,
+		KeyUnlimited:         tierDef.KeyUnlimited,
+		PriceMonthlyIDR:      tierDef.PriceMonthlyIDR,
+		PriceYearlyIDR:       tierDef.PriceYearlyIDR,
+		IsPurchasable:        tierDef.IsPurchasable,
+		Description:          tierDef.Description,
+	}); err != nil {
+		t.Fatalf("UpdateTier: %v", err)
+	}
+	afterTier, err := store.FindByID(h.db, createdKey.Key.ID)
+	if err != nil {
+		t.Fatalf("FindByID afterTier: %v", err)
+	}
+	if afterTier.DailyTracks == nil || *afterTier.DailyTracks != 9 {
+		t.Fatalf("expected UpdateTier to sync never-expire key daily_tracks=9, got %+v", afterTier.DailyTracks)
+	}
+
+	// Member cannot request days above their tier's KeyDays.
+	resp, body = aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Too Long",
+		"never_expire": false,
+		"days":         30,
+	}, map[string]string{"X-CSRF-Token": aliceClient.csrf})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when member requests days > tier KeyDays, got %d %s", resp.StatusCode, body)
+	}
+
+	// Disabling allow_never_expire_keys blocks member never_expire creation and hides it in limits.
+	if err := store.SetSettings(h.db, map[string]string{store.SettingAllowNeverExpireKeys: "0"}); err != nil {
+		t.Fatalf("SetSettings allow_never_expire_keys=0: %v", err)
+	}
+	resp, body = aliceClient.do(http.MethodGet, "/api/v1/keys?scope=mine", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET keys?scope=mine = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, `"allow_never_expire":false`) || !strings.Contains(body, `"user_max_days":7`) {
+		t.Fatalf("expected limits to reflect policy, got %s", body)
+	}
+	resp, body = aliceClient.do(http.MethodPost, "/api/v1/keys", map[string]any{
+		"name":         "Blocked Never",
+		"never_expire": true,
+	}, map[string]string{"X-CSRF-Token": aliceClient.csrf})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when never_expire disabled by server policy, got %d %s", resp.StatusCode, body)
+	}
+
+	// Admin overview active key count includes never-expiring keys.
+	var activeSum int
+	if err := h.db.QueryRow(
+		`SELECT COALESCE(SUM(CASE WHEN `+store.ActiveKeyWhere+` THEN 1 ELSE 0 END), 0) FROM keys`,
+		now.Unix(),
+	).Scan(&activeSum); err != nil {
+		t.Fatalf("count active keys: %v", err)
+	}
+	if activeSum < 1 {
+		t.Fatalf("expected ActiveKeyWhere to include never-expire key, got %d", activeSum)
+	}
+
+	// Player-scoped Bearer token must not access GET /api/v1/me/overview.
+	_, plainTok, err := store.CreateAPIToken(h.db, alice.ID, "Alice Player", "player")
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	tokClient := newAPIClient(t, h)
+	resp, body = tokClient.do(http.MethodGet, "/api/v1/me/overview", nil, map[string]string{
+		"Authorization": "Bearer " + plainTok,
+	})
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected player bearer token rejected on /api/v1/me/overview, got %d %s", resp.StatusCode, body)
 	}
 }

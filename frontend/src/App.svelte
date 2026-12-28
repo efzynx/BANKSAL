@@ -15,8 +15,10 @@
   import VaultPage from './pages/VaultPage.svelte';
   import OfflinePage from './pages/OfflinePage.svelte';
   import PricingPage from './pages/PricingPage.svelte';
+  import UserDashboardPage from './pages/UserDashboardPage.svelte';
   import SayaPage from './pages/SayaPage.svelte';
   import SayaKeysPage from './pages/SayaKeysPage.svelte';
+  import UserSettingsPage from './pages/UserSettingsPage.svelte';
   import AdminDashboardPage from './pages/AdminDashboardPage.svelte';
   import AdminKeysPage from './pages/AdminKeysPage.svelte';
   import AdminUsersPage from './pages/AdminUsersPage.svelte';
@@ -46,8 +48,10 @@
     '/app/vault': ['Personal Vault & BYO R2 · BANKSAL', 'Vault Pribadi & BYO R2 · BANKSAL'],
     '/app/offline': ['Offline PWA Library · BANKSAL', 'Pustaka Offline PWA · BANKSAL'],
     '/app/paket': ['Plans & Support · BANKSAL', 'Paket & Donasi · BANKSAL'],
-    '/app/saya': ['My Overview · BANKSAL', 'Ringkasan Saya · BANKSAL'],
-    '/app/saya/key': ['My API Keys · BANKSAL', 'API Key Saya · BANKSAL'],
+    '/app/saya': ['Dashboard · BANKSAL', 'Dashboard · BANKSAL'],
+    '/app/saya/profil': ['Profile & Security · BANKSAL', 'Profil & Keamanan · BANKSAL'],
+    '/app/saya/key': ['BitChord Addon Keys · BANKSAL', 'API Key Addon BitChord · BANKSAL'],
+    '/app/saya/pengaturan': ['Settings · BANKSAL', 'Pengaturan · BANKSAL'],
     '/app/admin': ['Admin Overview · BANKSAL', 'Ringkasan Admin · BANKSAL'],
     '/app/admin/key': ['API Keys · BANKSAL', 'API Key · BANKSAL'],
     '/app/admin/pengguna': ['Users · BANKSAL', 'Pengguna · BANKSAL'],
@@ -154,9 +158,13 @@
     {:else if path === '/app/offline'}
       <OfflinePage />
     {:else if path === '/app/saya'}
+      <UserDashboardPage />
+    {:else if path === '/app/saya/profil'}
       <SayaPage />
     {:else if path === '/app/saya/key'}
       <SayaKeysPage />
+    {:else if path === '/app/saya/pengaturan'}
+      <UserSettingsPage />
     {:else if path === '/app/admin'}
       <AdminDashboardPage />
     {:else if path === '/app/admin/key'}

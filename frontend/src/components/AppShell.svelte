@@ -26,7 +26,9 @@
     | 'offline'
     | 'paket'
     | 'saya'
+    | 'saya_profil'
     | 'saya_key'
+    | 'saya_pengaturan'
     | 'ringkasan'
     | 'keys'
     | 'pengguna'
@@ -215,7 +217,7 @@
         <button
           type="button"
           class="rail-btn rail-acct-trigger"
-          class:rail-btn--active={active === 'saya' || accountMenuOpen}
+          class:rail-btn--active={active.startsWith('saya') || accountMenuOpen}
           title={tr(
             `Account ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} accounts)` : ''}`,
             `Akun ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} akun)` : ''}`,

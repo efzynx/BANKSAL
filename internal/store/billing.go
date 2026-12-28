@@ -1492,7 +1492,7 @@ func applyUserTierTemplateTx(tx *sql.Tx, userID int64, tierSlug, tierSource stri
 		    slots = ?
 		WHERE user_id = ?
 		  AND revoked_at IS NULL
-		  AND expires_at > ?`,
+		  AND (expires_at = 0 OR expires_at > ?)`,
 		tracks, mb, slots, userID, nowUnix,
 	)
 	if err != nil {

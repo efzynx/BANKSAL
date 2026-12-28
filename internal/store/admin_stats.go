@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -720,4 +721,116 @@ func GetGlobalPlaybackStats(
 	}
 
 	return stats, nil
+}
+
+// ActiveDeviceStat describes one active client/device belonging to a single user.
+type ActiveDeviceStat struct {
+	SourceClient   string `json:"source_client"`
+	DeviceLabel    string `json:"device_label"`
+	CredentialKind string `json:"credential_kind"`
+	CredentialID   string `json:"credential_id,omitempty"`
+	CredentialHint string `json:"credential_hint,omitempty"`
+	TrackTitle     string `json:"track_title,omitempty"`
+	TrackArtist    string `json:"track_artist,omitempty"`
+	ActiveStream   bool   `json:"active_stream"`
+	LastActiveAt   int64  `json:"last_active_at"`
+}
+
+// GetUserRecentDevices returns recent per-device activity strictly for userID
+// across play_history (grouped by source_client) and addon_stream_events (grouped
+// by key_id so the user sees which BitChord API key played).
+func GetUserRecentDevices(db *sql.DB, userID, sinceUnix int64) ([]ActiveDeviceStat, error) {
+	if db == nil || userID <= 0 {
+		return nil, nil
+	}
+	var out []ActiveDeviceStat
+
+	histRows, err := db.Query(`
+		SELECT h.source_client, t.title, t.artist, h.played_at
+		FROM play_history h
+		JOIN tracks t ON t.id = h.track_id
+		WHERE h.user_id = ? AND h.played_at >= ?
+		ORDER BY h.played_at DESC, h.id DESC
+		LIMIT 60`, userID, sinceUnix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	seenHist := make(map[string]bool)
+	for histRows.Next() {
+		var src, title, artist string
+		var playedAt int64
+		if scanErr := histRows.Scan(&src, &title, &artist, &playedAt); scanErr != nil {
+			histRows.Close()
+			return nil, scanErr
+		}
+		norm := NormalizeClientSource(src)
+		if seenHist[norm] {
+			continue
+		}
+		seenHist[norm] = true
+		out = append(out, ActiveDeviceStat{
+			SourceClient:   norm,
+			DeviceLabel:    norm,
+			CredentialKind: "session",
+			TrackTitle:     title,
+			TrackArtist:    artist,
+			LastActiveAt:   playedAt,
+		})
+	}
+	if err := histRows.Err(); err != nil {
+		histRows.Close()
+		return nil, err
+	}
+	histRows.Close()
+
+	addonRows, err := db.Query(`
+		SELECT COALESCE(e.key_id, 0), COALESCE(k.note, ''), COALESCE(k.hint, ''), t.title, t.artist, e.played_at
+		FROM addon_stream_events e
+		LEFT JOIN keys k ON k.id = e.key_id
+		JOIN tracks t ON t.id = e.track_id
+		WHERE e.user_id = ? AND e.played_at >= ?
+		ORDER BY e.played_at DESC, e.id DESC
+		LIMIT 60`, userID, sinceUnix,
+	)
+	if err != nil {
+		return nil, err
+	}
+	seenKey := make(map[int64]bool)
+	for addonRows.Next() {
+		var keyID, playedAt int64
+		var keyName, keyHint, title, artist string
+		if scanErr := addonRows.Scan(&keyID, &keyName, &keyHint, &title, &artist, &playedAt); scanErr != nil {
+			addonRows.Close()
+			return nil, scanErr
+		}
+		if seenKey[keyID] {
+			continue
+		}
+		seenKey[keyID] = true
+		credID := ""
+		if keyID > 0 {
+			credID = strconv.FormatInt(keyID, 10)
+		}
+		label := strings.TrimSpace(keyName)
+		if label == "" {
+			label = "BitChord Addon"
+		}
+		out = append(out, ActiveDeviceStat{
+			SourceClient:   "addon",
+			DeviceLabel:    label,
+			CredentialKind: "addon_key",
+			CredentialID:   credID,
+			CredentialHint: keyHint,
+			TrackTitle:     title,
+			TrackArtist:    artist,
+			LastActiveAt:   playedAt,
+		})
+	}
+	if err := addonRows.Err(); err != nil {
+		addonRows.Close()
+		return nil, err
+	}
+	addonRows.Close()
+	return out, nil
 }

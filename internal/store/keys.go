@@ -99,7 +99,7 @@ func StatusOf(k *Key, now int64) Status {
 		return Kedaluwarsa
 	case k.RevokedAt != nil:
 		return Dicabut
-	case k.ExpiresAt <= now:
+	case k.ExpiresAt > 0 && k.ExpiresAt <= now:
 		return Kedaluwarsa
 	default:
 		return Aktif
@@ -166,6 +166,8 @@ type CreateOpts struct {
 	Slots       *int
 	// UserID menautkan key baru ke akun pemiliknya (nil = key tanpa pemilik).
 	UserID *int64
+	// NeverExpire sets expires_at = 0 so the addon key remains valid until revoked.
+	NeverExpire bool
 }
 
 // ListOpts adalah filter daftar key untuk tabel admin.
@@ -183,6 +185,7 @@ type KeyPatch struct {
 	Note        *string
 	Status      *Status
 	Days        *int
+	NeverExpire *bool
 	Unlimited   *bool
 	DailyMB     *int
 	DailyTracks *int
@@ -220,14 +223,19 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 		return nil, err
 	}
 
-	days := opts.Days
-	switch {
-	case days == 0:
-		days = settings.DurasiMaksimalKey
-	case days < 1:
-		return nil, fmt.Errorf("%w: days harus >= 1 (didapat %d)", ErrInvalid, days)
-	case days > settings.DurasiMaksimalKey:
-		return nil, fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, settings.DurasiMaksimalKey)
+	now := time.Now().Unix()
+	var expires int64
+	if !opts.NeverExpire {
+		days := opts.Days
+		switch {
+		case days == 0:
+			days = settings.DurasiMaksimalKey
+		case days < 1:
+			return nil, fmt.Errorf("%w: days harus >= 1 (didapat %d)", ErrInvalid, days)
+		case days > settings.DurasiMaksimalKey:
+			return nil, fmt.Errorf("%w: %d > %d", ErrOverMaxDays, days, settings.DurasiMaksimalKey)
+		}
+		expires = now + int64(days)*DaySeconds
 	}
 
 	if opts.DailyMB != nil && *opts.DailyMB != KeyLimitUnlimited && *opts.DailyMB < 1 {
@@ -261,8 +269,6 @@ func CreateKey(db *sql.DB, opts CreateOpts) (*Credential, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
-	expires := now + int64(days)*DaySeconds
 	note := truncateNote(opts.Note)
 
 	res, err := db.Exec(
@@ -333,6 +339,9 @@ func FindByID(db *sql.DB, id int64) (*Key, error) {
 	return k, nil
 }
 
+// ActiveKeyWhere matches keys that have not been revoked and have not expired (expires_at = 0 means never expire).
+const ActiveKeyWhere = "revoked_at IS NULL AND (expires_at = 0 OR expires_at > ?)"
+
 // ListKeys mengembalikan satu halaman key plus total baris yang cocok filter
 // (untuk pager).
 func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
@@ -346,12 +355,12 @@ func ListKeys(db *sql.DB, opts ListOpts) ([]*Key, int, error) {
 	switch opts.Status {
 	case "":
 	case Aktif:
-		where = append(where, "revoked_at IS NULL AND expires_at > ?")
+		where = append(where, ActiveKeyWhere)
 		args = append(args, now)
 	case Dicabut:
 		where = append(where, "revoked_at IS NOT NULL")
 	case Kedaluwarsa:
-		where = append(where, "revoked_at IS NULL AND expires_at <= ?")
+		where = append(where, "revoked_at IS NULL AND expires_at > 0 AND expires_at <= ?")
 		args = append(args, now)
 	default:
 		return nil, 0, fmt.Errorf("%w: status %q", ErrInvalid, opts.Status)
@@ -584,7 +593,10 @@ func UpdateKey(db *sql.DB, id int64, patch KeyPatch) error {
 			return fmt.Errorf("%w: status kedaluwarsa adalah turunan, bukan setelan", ErrInvalid)
 		}
 	}
-	if patch.Days != nil {
+	if patch.NeverExpire != nil && *patch.NeverExpire {
+		sets = append(sets, "expires_at = 0")
+		cols = append(cols, "expires_at")
+	} else if patch.Days != nil && (k.ExpiresAt != 0 || (patch.NeverExpire != nil && !*patch.NeverExpire)) {
 		days := *patch.Days
 		switch {
 		case days < 1:

@@ -688,8 +688,7 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 			     daily_mb = ?,
 			     slots = ?
 			 WHERE user_id IN (SELECT id FROM users WHERE LOWER(tier) = LOWER(?) AND role != 'owner')
-			   AND revoked_at IS NULL
-			   AND expires_at > ?`,
+			   AND `+ActiveKeyWhere+``,
 			tracks, mb, slots, norm, now,
 		)
 		if err != nil {

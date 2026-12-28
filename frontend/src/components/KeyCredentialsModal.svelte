@@ -58,7 +58,9 @@
 
   <div class="spread">
     <span class="t-label-sm">{name}</span>
-    <span class="t-label-sm muted">{tr(`Valid for ${days} days`, `Berlaku ${days} hari`)}</span>
+    <span class="t-label-sm muted">
+      {days > 0 ? tr(`Valid for ${days} days`, `Berlaku ${days} hari`) : tr('Never expires', 'Tanpa kedaluwarsa')}
+    </span>
   </div>
 
   <p class="t-label-sm muted">

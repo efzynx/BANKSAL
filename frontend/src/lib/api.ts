@@ -62,6 +62,8 @@ export interface ApiSessionResponse {
 
 export interface ApiLimits {
   days: number;
+  user_max_days?: number;
+  allow_never_expire?: boolean;
   tracks_per_ip: number;
   max_per_key: number;
   budget_gb: number;
@@ -85,6 +87,7 @@ export interface ApiKey {
   expires_label: string;
   days_left: number;
   days_total: number;
+  never_expire?: boolean;
   unlimited: boolean;
   revoked: boolean;
   quota_text: string;
@@ -116,6 +119,7 @@ export interface ApiCreateKeyInput {
   name: string;
   tier?: UserTier;
   days?: number;
+  never_expire?: boolean;
   unlimited?: boolean;
   daily_tracks?: number;
   daily_gb?: number;
@@ -126,10 +130,82 @@ export interface ApiPatchKeyInput {
   note?: string;
   status?: 'aktif' | 'dicabut';
   days?: number;
+  never_expire?: boolean;
   unlimited?: boolean;
   daily_tracks?: number;
   daily_gb?: number;
   slots?: number;
+}
+
+export interface ApiActiveDevice {
+  source_client: string;
+  device_label: string;
+  credential_kind: 'token' | 'addon_key' | 'session';
+  credential_id?: string;
+  credential_hint?: string;
+  track_title?: string;
+  track_artist?: string;
+  active_stream: boolean;
+  last_active_at: number;
+}
+
+export interface ApiActiveTokenSummary {
+  id: string;
+  name: string;
+  scopes: string;
+  created_at: number;
+  expires_at?: number;
+  last_used_at?: number;
+}
+
+export interface ApiMeOverview {
+  tier: {
+    slug: string;
+    name: string;
+    badge_color: TierBadgeColor;
+    source: string;
+    byo_active: boolean;
+  };
+  subscription: {
+    tier_slug: string;
+    status: string;
+    billing_period: string;
+    current_period_end: number;
+    grace_until: number;
+    days_left: number;
+    is_current_tier?: boolean;
+  } | null;
+  vault: {
+    used_bytes: number;
+    quota_bytes: number;
+    unlimited: boolean;
+    byo_active: boolean;
+  };
+  usage: {
+    tracks_today: number;
+    bytes_today: number;
+    key_count: number;
+    active_keys: number;
+  };
+  stats: {
+    period: string;
+    total_plays: number;
+    unique_tracks: number;
+    unique_artists: number;
+    total_listen_ms: number;
+    hires_pct: number;
+    top_album: string;
+    top_album_artist: string;
+    top_album_plays: number;
+    top_artists: Array<{ artist: string; plays: number; ratio: number }>;
+    top_songs: Array<{ id: string; title: string; artist: string; album: string; plays: number }>;
+  };
+  active_devices: ApiActiveDevice[];
+  active_tokens: ApiActiveTokenSummary[];
+  active_tokens_count: number;
+  revoked_tokens_count: number;
+  keys: ApiKey[];
+  updated_at: number;
 }
 
 export interface ApiTrack {
@@ -1381,6 +1457,15 @@ export const api = {
 
   revokeApiToken: (id: string) =>
     request<{ revoked: boolean }>('DELETE', `/api/v1/me/tokens/${encodeURIComponent(id)}`),
+
+  getMeOverview: (params?: { period?: string; tz?: string; tz_offset?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.period) sp.set('period', params.period);
+    if (params?.tz) sp.set('tz', params.tz);
+    if (params?.tz_offset !== undefined) sp.set('tz_offset', String(params.tz_offset));
+    const qs = sp.toString();
+    return request<ApiMeOverview>('GET', `/api/v1/me/overview${qs ? `?${qs}` : ''}`);
+  },
 
   // ---- Vault Pribadi & BYO R2 ---------------------------------------------
 

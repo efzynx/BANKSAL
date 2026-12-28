@@ -57,7 +57,7 @@
       case 'desktop':
         return 'Desktop Player';
       case 'native':
-        return 'Native Player';
+        return 'Legacy Player';
       case 'android':
         return 'Android Player';
       case 'pwa':
