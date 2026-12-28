@@ -185,16 +185,14 @@
   <Subnav kind="member" active="saya_key" />
 
   <div class="keys-notice" role="note">
-    <span class="icon-tile icon-tile--sm"><Icon name="info" size={16} /></span>
-    <div>
-      <strong>{tr('For BitChord Addon Only', 'Khusus Addon BitChord')}</strong>
-      <p class="t-body-md muted" style="margin:2px 0 0;">
-        {tr(
-          'These API keys (bks_live_*) are used ONLY to install the BitChord addon manifest URL. banksal-player desktop/Android uses automatic sign-in tokens, and Symfonium/Feishin/Amperfy use your OpenSubsonic App Password in Vault.',
-          'API key ini (bks_live_*) HANYA dipakai untuk URL manifest addon BitChord. banksal-player desktop/Android memakai token login otomatis, sedangkan Symfonium/Feishin/Amperfy memakai App Password OpenSubsonic di menu Vault.',
-        )}
-      </p>
-    </div>
+    <Icon name="vpn_key" size={16} />
+    <p class="t-body-sm muted">
+      <strong>{tr('BitChord addon only:', 'Khusus addon BitChord:')}</strong>
+      {tr(
+        'bks_live_* keys are only for the BitChord manifest URL. banksal-player signs in automatically, and OpenSubsonic clients use the App Password in Vault.',
+        'key bks_live_* hanya untuk URL manifest BitChord. banksal-player login otomatis, sedangkan klien OpenSubsonic memakai App Password di Vault.',
+      )}
+    </p>
   </div>
 
   {#if errorMsg}
@@ -426,13 +424,22 @@
 <style>
   .keys-notice {
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 14px 16px;
-    border-radius: 16px;
-    border: 1px solid var(--accent-45);
-    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-    margin-bottom: 20px;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    background: var(--inset-90);
+    color: var(--accent);
+    margin-bottom: 18px;
+  }
+  .keys-notice p {
+    margin: 0;
+    line-height: 1.45;
+  }
+  .keys-notice strong {
+    color: var(--ink);
   }
   .keys-stat-grid {
     display: grid;
@@ -492,7 +499,7 @@
   }
   .keys-redesign-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
     gap: 14px;
   }
   .kcard {
@@ -550,6 +557,12 @@
     justify-content: flex-end;
   }
   @media (max-width: 520px) {
+    .keys-stat-grid {
+      grid-template-columns: 1fr;
+    }
+    .keys-notice {
+      align-items: flex-start;
+    }
     .kcard__meta {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

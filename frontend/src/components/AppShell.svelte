@@ -156,6 +156,32 @@
         </span>
         <span class="rail-btn__label" aria-hidden="true">{tr('Plans', 'Paket')}</span>
       </a>
+      <a
+        class="rail-btn"
+        href="/app/saya"
+        title={tr('Dashboard', 'Dashboard')}
+        aria-label={tr('Dashboard', 'Dashboard')}
+        aria-current={active === 'saya' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/app/saya')}
+      >
+        <span class="rail-btn__icon">
+          <Icon name="monitoring" filled={active === 'saya'} size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">{tr('Dashboard', 'Dashboard')}</span>
+      </a>
+      <a
+        class="rail-btn"
+        href="/app/saya/pengaturan"
+        title={tr('Settings', 'Pengaturan')}
+        aria-label={tr('Settings', 'Pengaturan')}
+        aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
+        onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
+      >
+        <span class="rail-btn__icon">
+          <Icon name="tune" filled={active === 'saya_pengaturan'} size={20} />
+        </span>
+        <span class="rail-btn__label" aria-hidden="true">{tr('Settings', 'Pengaturan')}</span>
+      </a>
 
       {#if owner}
         <span class="rail-sep" aria-hidden="true"></span>
@@ -217,7 +243,7 @@
         <button
           type="button"
           class="rail-btn rail-acct-trigger"
-          class:rail-btn--active={active.startsWith('saya') || accountMenuOpen}
+          class:rail-btn--active={active === 'saya_profil' || active === 'saya_key' || accountMenuOpen}
           title={tr(
             `Account ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} accounts)` : ''}`,
             `Akun ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} akun)` : ''}`,

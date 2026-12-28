@@ -7,7 +7,7 @@
   import Alert from '../components/Alert.svelte';
   import { api, apiAssetUrl, ApiError } from '../lib/api';
   import { session, signOut, updateSessionUser, setSessionCsrf } from '../lib/session.svelte';
-  import { linkClick, navigate } from '../lib/router.svelte';
+  import { navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { tr } from '../lib/i18n.svelte';
 
@@ -435,10 +435,6 @@
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--secondary" href="/app/saya/pengaturan" onclick={(e) => linkClick(e, '/app/saya/pengaturan')}>
-        <Icon name="tune" size={15} />
-        <span>{tr('Settings', 'Pengaturan')}</span>
-      </a>
       <button type="button" class="btn btn--ghost" onclick={handleLogout}>
         <Icon name="logout" size={15} />
         <span>{tr('Sign Out', 'Keluar')}</span>

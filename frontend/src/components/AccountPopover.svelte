@@ -52,6 +52,11 @@
 
   function goProfile() {
     onClose();
+    navigate('/app/saya/profil');
+  }
+
+  function goDashboard() {
+    onClose();
     navigate('/app/saya');
   }
 
@@ -187,7 +192,12 @@
 
     {#if activeAccount || session.user}
       {@const cur = activeAccount}
-      <button type="button" class="acct-card acct-card--active" onclick={goProfile}>
+      <button
+        type="button"
+        class="acct-card acct-card--active"
+        title={tr('Open Profile & API Keys', 'Buka Profil & API Key')}
+        onclick={goProfile}
+      >
         <span class="acct-avatar acct-avatar--active">
           {#if session.user.avatar_url}
             <img src={apiAssetUrl(session.user.avatar_url)} alt={`Avatar ${session.user.display || session.user.username}`} />
@@ -270,10 +280,10 @@
         type="button"
         class="btn btn--secondary btn--block acct-cta"
         disabled={busyId !== null}
-        onclick={goProfile}
+        onclick={goDashboard}
       >
-        <Icon name="person" size={15} />
-        <span>{tr('Dashboard & Account', 'Dashboard & Akun')}</span>
+        <Icon name="monitoring" size={15} />
+        <span>{tr('Dashboard', 'Dashboard')}</span>
       </button>
       <button
         type="button"

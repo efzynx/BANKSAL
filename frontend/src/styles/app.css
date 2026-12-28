@@ -617,6 +617,8 @@ table {
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .pill__dot {
   width: 8px;
@@ -3941,6 +3943,15 @@ dialog::backdrop {
 .pill--job {
   border-color: var(--warning-40);
   color: var(--on-warning);
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: min(100%, 240px);
+  overflow: hidden;
+}
+.pill--job > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pill--job .pill__dot {
   background: var(--warning);
