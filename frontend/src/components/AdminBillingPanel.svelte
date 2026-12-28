@@ -11,6 +11,7 @@
   } from '../lib/api';
   import { decodeQRISImageFile } from '../lib/qrisDecode';
   import { showToast } from '../lib/toast.svelte';
+  import { dateLocale, tr } from '../lib/i18n.svelte';
 
   interface Props {
     onPendingCountChange?: (count: number) => void;
@@ -46,15 +47,26 @@
 
   let fileInput = $state<HTMLInputElement | null>(null);
 
-  const STATUS_LABELS: Record<string, string> = {
-    creating: 'Membuat',
-    pending: 'Menunggu Bayar',
-    awaiting_verification: 'Perlu Verifikasi',
-    paid: 'Lunas',
-    expired: 'Kedaluwarsa',
-    failed: 'Gagal',
-    cancelled: 'Ditolak/Batal',
-  };
+  function statusLabel(status: string): string {
+    switch (status) {
+      case 'creating':
+        return tr('Creating', 'Membuat');
+      case 'pending':
+        return tr('Awaiting Payment', 'Menunggu Bayar');
+      case 'awaiting_verification':
+        return tr('Needs Review', 'Perlu Verifikasi');
+      case 'paid':
+        return tr('Paid', 'Lunas');
+      case 'expired':
+        return tr('Expired', 'Kedaluwarsa');
+      case 'failed':
+        return tr('Failed', 'Gagal');
+      case 'cancelled':
+        return tr('Rejected/Cancelled', 'Ditolak/Batal');
+      default:
+        return status;
+    }
+  }
 
   let filteredTx = $derived.by(() => {
     if (txFilter === 'all') return transactions;
@@ -75,7 +87,7 @@
 
   function fmtDateTime(epochSec?: number): string {
     if (!epochSec) return '-';
-    return new Date(epochSec * 1000).toLocaleString('id-ID', {
+    return new Date(epochSec * 1000).toLocaleString(dateLocale(), {
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
@@ -109,7 +121,7 @@
       onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
       errorMsg =
-        err instanceof ApiError ? err.detail || err.message : 'Gagal memuat konfigurasi pembayaran.';
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to load payment configuration.', 'Gagal memuat konfigurasi pembayaran.');
     } finally {
       loading = false;
     }
@@ -129,9 +141,9 @@
     try {
       const decoded = await decodeQRISImageFile(file);
       qrisPayload = decoded;
-      showToast('Foto QRIS berhasil dibaca. Klik Simpan Konfigurasi untuk menerapkan.', 'success');
+      showToast(tr('QRIS image decoded. Click Save Payment Settings to apply.', 'Foto QRIS berhasil dibaca. Klik Simpan Konfigurasi untuk menerapkan.'), 'success');
     } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Gagal membaca foto QRIS.';
+      errorMsg = err instanceof Error ? err.message : tr('Failed to read QRIS image.', 'Gagal membaca foto QRIS.');
     } finally {
       decoding = false;
       input.value = '';
@@ -154,11 +166,11 @@
         qris_inject_meta: qrisInjectMeta,
       });
       applyConfig(res);
-      savedMsg = 'Konfigurasi pembayaran disimpan dan langsung aktif.';
+      savedMsg = tr('Payment settings saved and active immediately.', 'Konfigurasi pembayaran disimpan dan langsung aktif.');
       showToast(savedMsg, 'success');
     } catch (err) {
       errorMsg =
-        err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan konfigurasi pembayaran.';
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to save payment configuration.', 'Gagal menyimpan konfigurasi pembayaran.');
     } finally {
       saving = false;
     }
@@ -168,9 +180,9 @@
     if (!cfg?.webhook_url_mayar) return;
     try {
       await navigator.clipboard.writeText(cfg.webhook_url_mayar);
-      showToast('URL webhook Mayar disalin.', 'success');
+      showToast(tr('Mayar webhook URL copied.', 'URL webhook Mayar disalin.'), 'success');
     } catch {
-      showToast('Gagal menyalin URL webhook.', 'error');
+      showToast(tr('Failed to copy webhook URL.', 'Gagal menyalin URL webhook.'), 'error');
     }
   }
 
@@ -182,7 +194,7 @@
       onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
       showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Gagal memuat ulang transaksi.',
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to reload transactions.', 'Gagal memuat ulang transaksi.'),
         'error',
       );
     }
@@ -193,7 +205,7 @@
     approveBusy = true;
     try {
       const res = await api.approveAdminBillingOrder(approveTarget.id, approveAllowExpired);
-      showToast('Transaksi disetujui dan pesanan telah diaktifkan.', 'success');
+      showToast(tr('Transaction approved and order activated.', 'Transaksi disetujui dan pesanan telah diaktifkan.'), 'success');
       approveTarget = null;
       approveAllowExpired = false;
       pendingReviewCount = res.pending_review_count ?? 0;
@@ -201,7 +213,7 @@
       await refreshTransactions();
     } catch (err) {
       showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Gagal menyetujui transaksi.',
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to approve transaction.', 'Gagal menyetujui transaksi.'),
         'error',
       );
     } finally {
@@ -215,7 +227,7 @@
     rejectBusy = true;
     try {
       const res = await api.rejectAdminBillingOrder(rejectTarget.id, rejectReason.trim());
-      showToast('Transaksi ditolak/dibatalkan.', 'info');
+      showToast(tr('Transaction rejected/cancelled.', 'Transaksi ditolak/dibatalkan.'), 'info');
       rejectTarget = null;
       rejectReason = '';
       pendingReviewCount = res.pending_review_count ?? 0;
@@ -223,7 +235,7 @@
       await refreshTransactions();
     } catch (err) {
       showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Gagal menolak transaksi.',
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to reject transaction.', 'Gagal menolak transaksi.'),
         'error',
       );
     } finally {
@@ -240,14 +252,14 @@
   {/if}
 
   {#if loading}
-    <div class="loading-shell">Memuat pengaturan pembayaran...</div>
+    <div class="loading-shell">{tr('Loading payment settings...', 'Memuat pengaturan pembayaran...')}</div>
   {:else}
     <form class="bp-form" onsubmit={saveConfig}>
       <section class="setting-card" aria-labelledby="bp-providers-title">
         <div class="setting-card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="bp-providers-title">Provider Pembayaran Aktif</h2>
-            <p class="t-label-sm muted">Aktifkan salah satu, keduanya sekaligus, atau matikan sementara tanpa restart server.</p>
+            <h2 class="t-title-lg" id="bp-providers-title">{tr('Active Payment Providers', 'Provider Pembayaran Aktif')}</h2>
+            <p class="t-label-sm muted">{tr('Enable either provider, both at once, or disable temporarily without restarting the server.', 'Aktifkan salah satu, keduanya sekaligus, atau matikan sementara tanpa restart server.')}</p>
           </div>
           <span class="icon-tile icon-tile--sm"><Icon name="verified_user" size={17} /></span>
         </div>
@@ -256,33 +268,33 @@
           <div class="bp-provider-card">
             <div class="bp-provider-head">
               <div>
-                <h3 class="t-title-md">QRIS Mandiri</h3>
-                <p class="t-label-sm muted">QRIS dinamis dari QRIS statis · verifikasi manual admin</p>
+                <h3 class="t-title-md">{tr('Direct QRIS', 'QRIS Mandiri')}</h3>
+                <p class="t-label-sm muted">{tr('Dynamic QRIS from static payload · manual admin verification', 'QRIS dinamis dari QRIS statis · verifikasi manual admin')}</p>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={qrisEnabled}
-                aria-label="Aktifkan QRIS Mandiri"
+                aria-label={tr('Enable Direct QRIS', 'Aktifkan QRIS Mandiri')}
                 class="set-switch"
                 class:is-on={qrisEnabled}
                 onclick={() => (qrisEnabled = !qrisEnabled)}
               >
                 <span class="set-switch__thumb"></span>
-                <span class="set-switch__txt">{qrisEnabled ? 'Aktif' : 'Mati'}</span>
+                <span class="set-switch__txt">{qrisEnabled ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
               </button>
             </div>
             {#if cfg?.qris_info?.valid}
               <p class="t-body-sm bp-ok">
-                Siap: <strong>{cfg.qris_info.merchant_name || 'Merchant QRIS'}</strong>{cfg.qris_info.merchant_city ? ` · ${cfg.qris_info.merchant_city}` : ''}
+                {tr('Ready:', 'Siap:')} <strong>{cfg.qris_info.merchant_name || tr('QRIS Merchant', 'Merchant QRIS')}</strong>{cfg.qris_info.merchant_city ? ` · ${cfg.qris_info.merchant_city}` : ''}
                 {#if cfg.qris_source === 'env'}
-                  <span class="muted"> (dari env)</span>
+                  <span class="muted"> {tr('(from env)', '(dari env)')}</span>
                 {/if}
               </p>
             {:else if cfg?.qris_error}
-              <p class="t-body-sm bp-warn">Payload tidak valid: {cfg.qris_error}</p>
+              <p class="t-body-sm bp-warn">{tr('Invalid payload:', 'Payload tidak valid:')} {cfg.qris_error}</p>
             {:else}
-              <p class="t-body-sm muted">Upload foto QRIS atau tempel string QRIS statis di bawah.</p>
+              <p class="t-body-sm muted">{tr('Upload a QRIS image or paste a static QRIS string below.', 'Upload foto QRIS atau tempel string QRIS statis di bawah.')}</p>
             {/if}
           </div>
 
@@ -290,31 +302,31 @@
             <div class="bp-provider-head">
               <div>
                 <h3 class="t-title-md">Mayar V2</h3>
-                <p class="t-label-sm muted">Otomatis via API &amp; webhook ({cfg?.mayar_env || 'sandbox'})</p>
+                <p class="t-label-sm muted">{tr('Automated via API & webhook', 'Otomatis via API & webhook')} ({cfg?.mayar_env || 'sandbox'})</p>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={mayarEnabled}
-                aria-label="Aktifkan Mayar V2"
+                aria-label={tr('Enable Mayar V2', 'Aktifkan Mayar V2')}
                 class="set-switch"
                 class:is-on={mayarEnabled}
                 onclick={() => (mayarEnabled = !mayarEnabled)}
               >
                 <span class="set-switch__thumb"></span>
-                <span class="set-switch__txt">{mayarEnabled ? 'Aktif' : 'Mati'}</span>
+                <span class="set-switch__txt">{mayarEnabled ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
               </button>
             </div>
             {#if cfg?.mayar_configured}
-              <p class="t-body-sm bp-ok"><code>MAYAR_API_KEY</code> terkonfigurasi di server.</p>
+              <p class="t-body-sm bp-ok"><code>MAYAR_API_KEY</code> {tr('is configured on the server.', 'terkonfigurasi di server.')}</p>
             {:else}
-              <p class="t-body-sm muted"><code>MAYAR_API_KEY</code> belum diisi di <code>.env</code> server.</p>
+              <p class="t-body-sm muted"><code>MAYAR_API_KEY</code> {tr('is not set in server', 'belum diisi di')} <code>.env</code>.</p>
             {/if}
             {#if cfg?.webhook_url_mayar}
               <div class="bp-webhook-row">
                 <code class="bp-webhook-url">{cfg.webhook_url_mayar}</code>
                 <button type="button" class="btn btn--secondary btn--sm" onclick={copyWebhookURL}>
-                  Salin Webhook
+                  {tr('Copy Webhook', 'Salin Webhook')}
                 </button>
               </div>
             {/if}
@@ -325,8 +337,8 @@
       <section class="setting-card" aria-labelledby="bp-qris-title">
         <div class="setting-card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="bp-qris-title">Konfigurasi QRIS Mandiri</h2>
-            <p class="t-label-sm muted">Upload foto/screenshot QRIS statis atau tempel string EMVCo secara langsung. QR dinamis akan dibuat ulang dengan checksum CRC-16.</p>
+            <h2 class="t-title-lg" id="bp-qris-title">{tr('Direct QRIS Configuration', 'Konfigurasi QRIS Mandiri')}</h2>
+            <p class="t-label-sm muted">{tr('Upload a static QRIS image/screenshot or paste the EMVCo string directly. Dynamic QR codes are regenerated with a CRC-16 checksum.', 'Upload foto/screenshot QRIS statis atau tempel string EMVCo secara langsung. QR dinamis akan dibuat ulang dengan checksum CRC-16.')}</p>
           </div>
           <div class="bp-upload-actions">
             <input
@@ -343,13 +355,13 @@
               onclick={() => fileInput?.click()}
             >
               <Icon name="upload" size={14} />
-              <span>{decoding ? 'Membaca QR...' : 'Upload Foto QRIS'}</span>
+              <span>{decoding ? tr('Reading QR...', 'Membaca QR...') : tr('Upload QRIS Image', 'Upload Foto QRIS')}</span>
             </button>
           </div>
         </div>
 
         <label class="field">
-          <span class="field__label field__label--sm">String QRIS Statis (EMVCo)</span>
+          <span class="field__label field__label--sm">{tr('Static QRIS String (EMVCo)', 'String QRIS Statis (EMVCo)')}</span>
           <textarea
             class="input bp-textarea mono"
             rows="3"
@@ -357,18 +369,18 @@
             placeholder="00020101021126..."
           ></textarea>
           <span class="t-label-sm muted">
-            Setelah di-upload atau ditempel, klik <strong>Simpan Konfigurasi</strong> untuk memvalidasi CRC-16 dan membaca nama merchant.
+            {tr('After uploading or pasting, click', 'Setelah di-upload atau ditempel, klik')} <strong>{tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</strong> {tr('to validate CRC-16 and read the merchant name.', 'untuk memvalidasi CRC-16 dan membaca nama merchant.')}
           </span>
         </label>
 
         <div class="bp-qris-opts">
           <div class="set-row">
             <div class="set-row__text">
-              <span class="setting__label">Kode unik otomatis (+1..+499)</span>
+              <span class="setting__label">{tr('Automatic unique code (+1..+499)', 'Kode unik otomatis (+1..+499)')}</span>
               <p class="setting__hint">
-                Membedakan nominal setiap transaksi pending agar mudah dicocokkan dengan mutasi.
+                {tr('Distinguishes pending transaction amounts so bank transfers are easy to match.', 'Membedakan nominal setiap transaksi pending agar mudah dicocokkan dengan mutasi.')}
                 {#if !qrisUniqueCode}
-                  <strong class="bp-warn"> Nonaktif: hanya 1 pembeli aktif per nominal harga dalam satu waktu.</strong>
+                  <strong class="bp-warn"> {tr('Disabled: only 1 active buyer per price tier is allowed at a time.', 'Nonaktif: hanya 1 pembeli aktif per nominal harga dalam satu waktu.')}</strong>
                 {/if}
               </p>
             </div>
@@ -381,27 +393,27 @@
               onclick={() => (qrisUniqueCode = !qrisUniqueCode)}
             >
               <span class="set-switch__thumb"></span>
-              <span class="set-switch__txt">{qrisUniqueCode ? 'Aktif' : 'Mati'}</span>
+              <span class="set-switch__txt">{qrisUniqueCode ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
             </button>
           </div>
 
           <div class="set-row">
             <div class="set-row__text">
-              <label class="setting__label" for="bp-qris-ttl">Timer pembayaran (menit)</label>
-              <p class="setting__hint">Batas waktu scan sebelum order pending kedaluwarsa otomatis (5–120 menit).</p>
+              <label class="setting__label" for="bp-qris-ttl">{tr('Payment timer (minutes)', 'Timer pembayaran (menit)')}</label>
+              <p class="setting__hint">{tr('Time limit before a pending order expires automatically (5–120 minutes).', 'Batas waktu scan sebelum order pending kedaluwarsa otomatis (5–120 menit).')}</p>
             </div>
             <div class="number-box set-num">
               <input id="bp-qris-ttl" type="number" min={5} max={120} bind:value={qrisTTL} />
-              <span class="number-box__unit">mnt</span>
+              <span class="number-box__unit">{tr('min', 'mnt')}</span>
             </div>
           </div>
 
           <div class="set-row">
             <div class="set-row__text">
-              <span class="setting__label">Sisipkan metadata order (EMVCo tag 62)</span>
+              <span class="setting__label">{tr('Embed order metadata (EMVCo tag 62)', 'Sisipkan metadata order (EMVCo tag 62)')}</span>
               <p class="setting__hint">
-                Menambahkan referensi order (<code>62.05</code>) dan label <code>BKS &lt;userid&gt; &lt;tier&gt;</code> (<code>62.08</code>) tanpa menghapus tag 62 asli.
-                <strong>Opsional:</strong> tidak semua aplikasi merchant menampilkannya di notifikasi dan teks tag 62 tetap dapat diedit pembeli — sumber kebenaran selalu data server.
+                {tr('Adds an order reference', 'Menambahkan referensi order')} (<code>62.05</code>) {tr('and label', 'dan label')} <code>BKS &lt;userid&gt; &lt;tier&gt;</code> (<code>62.08</code>) {tr('without removing the original tag 62.', 'tanpa menghapus tag 62 asli.')}
+                <strong>{tr('Optional:', 'Opsional:')}</strong> {tr('not all merchant apps show this in notifications and buyers can still edit tag 62 text — server records remain the source of truth.', 'tidak semua aplikasi merchant menampilkannya di notifikasi dan teks tag 62 tetap dapat diedit pembeli — sumber kebenaran selalu data server.')}
               </p>
             </div>
             <button
@@ -413,7 +425,7 @@
               onclick={() => (qrisInjectMeta = !qrisInjectMeta)}
             >
               <span class="set-switch__thumb"></span>
-              <span class="set-switch__txt">{qrisInjectMeta ? 'Aktif' : 'Mati'}</span>
+              <span class="set-switch__txt">{qrisInjectMeta ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
             </button>
           </div>
         </div>
@@ -421,7 +433,7 @@
         <div class="bp-save-row">
           <button type="submit" class="btn btn--primary" disabled={saving}>
             <Icon name="check" size={15} />
-            <span>{saving ? 'Menyimpan...' : 'Simpan Konfigurasi Pembayaran'}</span>
+            <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</span>
           </button>
         </div>
       </section>
@@ -430,8 +442,8 @@
     <section class="setting-card" aria-labelledby="bp-tx-title">
       <div class="setting-card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="bp-tx-title">Verifikasi &amp; Riwayat Transaksi</h2>
-          <p class="t-label-sm muted">Periksa mutasi bank/merchant sebelum menekan Setujui. Tier atau donasi hanya diproses setelah disetujui.</p>
+          <h2 class="t-title-lg" id="bp-tx-title">{tr('Transaction Review & History', 'Verifikasi & Riwayat Transaksi')}</h2>
+          <p class="t-label-sm muted">{tr('Confirm incoming funds in your bank or merchant statement before approving. Tiers and donations are processed only after approval.', 'Periksa mutasi bank/merchant sebelum menekan Setujui. Tier atau donasi hanya diproses setelah disetujui.')}</p>
         </div>
         <div class="bp-tx-tools">
           <div class="set-tabs">
@@ -441,7 +453,7 @@
               class:is-active={txFilter === 'review'}
               onclick={() => (txFilter = 'review')}
             >
-              Perlu Cek{#if pendingReviewCount > 0} ({pendingReviewCount}){/if}
+              {tr('Needs Review', 'Perlu Cek')}{#if pendingReviewCount > 0} ({pendingReviewCount}){/if}
             </button>
             <button
               type="button"
@@ -449,34 +461,36 @@
               class:is-active={txFilter === 'all'}
               onclick={() => (txFilter = 'all')}
             >
-              Semua
+              {tr('All', 'Semua')}
             </button>
           </div>
           <button type="button" class="btn btn--secondary btn--sm" onclick={refreshTransactions}>
             <Icon name="refresh" size={14} />
-            <span>Segarkan</span>
+            <span>{tr('Refresh', 'Segarkan')}</span>
           </button>
         </div>
       </div>
 
       {#if filteredTx.length === 0}
         <p class="t-body-sm muted">
-          {txFilter === 'review' ? 'Tidak ada transaksi QRIS Mandiri yang menunggu verifikasi.' : 'Belum ada transaksi tercatat.'}
+          {txFilter === 'review'
+            ? tr('No Direct QRIS transactions are awaiting verification.', 'Tidak ada transaksi QRIS Mandiri yang menunggu verifikasi.')
+            : tr('No transactions recorded yet.', 'Belum ada transaksi tercatat.')}
         </p>
       {:else}
         <div class="table-wrap">
           <table class="table bp-table">
             <thead>
               <tr>
-                <th>Order</th>
-                <th>Akun</th>
-                <th>Jenis</th>
+                <th>{tr('Order', 'Order')}</th>
+                <th>{tr('Account', 'Akun')}</th>
+                <th>{tr('Type', 'Jenis')}</th>
                 <th>Provider</th>
-                <th>Nominal</th>
-                <th>Catatan</th>
+                <th>{tr('Amount', 'Nominal')}</th>
+                <th>{tr('Note', 'Catatan')}</th>
                 <th>Status</th>
-                <th>Waktu</th>
-                <th>Aksi</th>
+                <th>{tr('Time', 'Waktu')}</th>
+                <th>{tr('Action', 'Aksi')}</th>
               </tr>
             </thead>
             <tbody>
@@ -484,8 +498,8 @@
                 <tr>
                   <td class="mono">{tx.id}</td>
                   <td>{tx.username ? `@${tx.username}` : `#${tx.user_id}`}</td>
-                  <td>{tx.kind === 'donation' ? 'Donasi' : `${tx.tier_slug || '-'} (${tx.billing_period || '-'})`}</td>
-                  <td>{tx.provider === 'qris_manual' ? 'QRIS Mandiri' : 'Mayar V2'}</td>
+                  <td>{tx.kind === 'donation' ? tr('Donation', 'Donasi') : `${tx.tier_slug || '-'} (${tx.billing_period || '-'})`}</td>
+                  <td>{tx.provider === 'qris_manual' ? tr('Direct QRIS', 'QRIS Mandiri') : 'Mayar V2'}</td>
                   <td>
                     <strong>{fmtIDR(tx.amount_idr)}</strong>
                     {#if tx.unique_code && tx.unique_code > 0}
@@ -495,7 +509,7 @@
                   <td class="bp-note">{tx.payer_note || '-'}</td>
                   <td>
                     <span class={`bp-status bp-status--${tx.status}`}>
-                      {STATUS_LABELS[tx.status] || tx.status}
+                      {statusLabel(tx.status)}
                     </span>
                   </td>
                   <td>{fmtDateTime(tx.created_at)}</td>
@@ -510,7 +524,7 @@
                             approveTarget = tx;
                           }}
                         >
-                          Setujui
+                          {tr('Approve', 'Setujui')}
                         </button>
                         <button
                           type="button"
@@ -520,7 +534,7 @@
                             rejectReason = '';
                           }}
                         >
-                          Tolak
+                          {tr('Reject', 'Tolak')}
                         </button>
                       </div>
                     {:else if tx.provider === 'qris_manual' && (tx.status === 'expired' || tx.status === 'cancelled')}
@@ -532,7 +546,7 @@
                           approveTarget = tx;
                         }}
                       >
-                        Setujui Terlambat
+                        {tr('Late Approve', 'Setujui Terlambat')}
                       </button>
                     {:else}
                       <span class="muted">-</span>
@@ -549,19 +563,21 @@
 
   <ConfirmDialog
     open={Boolean(approveTarget)}
-    title={approveAllowExpired ? 'Setujui transaksi QRIS yang sudah kedaluwarsa?' : 'Setujui pembayaran QRIS Mandiri?'}
+    title={approveAllowExpired
+      ? tr('Approve expired QRIS transaction?', 'Setujui transaksi QRIS yang sudah kedaluwarsa?')
+      : tr('Approve Direct QRIS payment?', 'Setujui pembayaran QRIS Mandiri?')}
     message={approveAllowExpired
-      ? 'Order ini sudah melewati batas waktu. Lanjutkan hanya jika mutasi dana dengan nominal tepat benar-benar sudah masuk.'
-      : 'Pastikan dana dengan nominal tepat sudah masuk ke mutasi rekening/merchant Anda sebelum menyetujui.'}
+      ? tr('This order has passed its payment window. Proceed only if the exact transfer has actually settled in your account.', 'Order ini sudah melewati batas waktu. Lanjutkan hanya jika mutasi dana dengan nominal tepat benar-benar sudah masuk.')
+      : tr('Verify that the exact amount has arrived in your bank or merchant statement before approving.', 'Pastikan dana dengan nominal tepat sudah masuk ke mutasi rekening/merchant Anda sebelum menyetujui.')}
     details={approveTarget
       ? [
-          { label: 'Order', value: approveTarget.id },
-          { label: 'Akun', value: approveTarget.username ? `@${approveTarget.username}` : `#${approveTarget.user_id}` },
-          { label: 'Nominal', value: fmtIDR(approveTarget.amount_idr) },
-          { label: 'Catatan', value: approveTarget.payer_note || '-' },
+          { label: tr('Order', 'Order'), value: approveTarget.id },
+          { label: tr('Account', 'Akun'), value: approveTarget.username ? `@${approveTarget.username}` : `#${approveTarget.user_id}` },
+          { label: tr('Amount', 'Nominal'), value: fmtIDR(approveTarget.amount_idr) },
+          { label: tr('Note', 'Catatan'), value: approveTarget.payer_note || '-' },
         ]
       : []}
-    confirmLabel={approveAllowExpired ? 'Ya, Setujui Terlambat' : 'Ya, Setujui & Aktifkan'}
+    confirmLabel={approveAllowExpired ? tr('Yes, Late Approve', 'Ya, Setujui Terlambat') : tr('Yes, Approve & Activate', 'Ya, Setujui & Aktifkan')}
     busy={approveBusy}
     onConfirm={confirmApprove}
     onCancel={() => {
@@ -574,7 +590,7 @@
 
   <ModalDialog
     open={Boolean(rejectTarget)}
-    title="Tolak transaksi QRIS?"
+    title={tr('Reject QRIS transaction?', 'Tolak transaksi QRIS?')}
     subtitle={rejectTarget ? `${rejectTarget.id} · ${fmtIDR(rejectTarget.amount_idr)}` : ''}
     onClose={() => {
       if (!rejectBusy) rejectTarget = null;
@@ -583,15 +599,15 @@
   >
     <form class="modal__body bp-reject-form" onsubmit={confirmReject}>
       <label class="field">
-        <span class="field__label field__label--sm">Alasan (opsional)</span>
-        <input class="input" type="text" maxlength={300} bind:value={rejectReason} placeholder="mis. mutasi tidak ditemukan" />
+        <span class="field__label field__label--sm">{tr('Reason (optional)', 'Alasan (opsional)')}</span>
+        <input class="input" type="text" maxlength={300} bind:value={rejectReason} placeholder={tr('e.g., transfer not found', 'mis. mutasi tidak ditemukan')} />
       </label>
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" disabled={rejectBusy} onclick={() => (rejectTarget = null)}>
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button type="submit" class="btn btn--primary" disabled={rejectBusy}>
-          {rejectBusy ? 'Memproses...' : 'Tolak Transaksi'}
+          {rejectBusy ? tr('Processing...', 'Memproses...') : tr('Reject Transaction', 'Tolak Transaksi')}
         </button>
       </div>
     </form>

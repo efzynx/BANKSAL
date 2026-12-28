@@ -101,22 +101,22 @@ describe('AdminStoragePage', () => {
     const first = render(AdminStoragePage);
     expect(await screen.findAllByText('a.flac')).toHaveLength(2);
 
-    // Tombol aksi di tabel harus berupa ikon (tanpa label teks "Indeks" / "Unduh").
-    const indexBtns = screen.getAllByRole('button', { name: 'Indeks a.flac' });
+    // Tombol aksi di tabel harus berupa ikon (tanpa label teks "Index" / "Download").
+    const indexBtns = screen.getAllByRole('button', { name: 'Index a.flac' });
     expect(indexBtns[0].textContent?.trim()).toBe('');
-    const downloadLinks = screen.getAllByRole('link', { name: 'Unduh a.flac' });
+    const downloadLinks = screen.getAllByRole('link', { name: 'Download a.flac' });
     expect(downloadLinks[0].textContent?.trim()).toBe('');
 
-    await user.click(screen.getByRole('button', { name: /Indeks semua yang belum/i }));
+    await user.click(screen.getByRole('button', { name: /Index all unindexed/i }));
 
-    expect(await screen.findByText('Sebagian gagal')).toBeInTheDocument();
+    expect(await screen.findByText('Partially failed')).toBeInTheDocument();
     expect(screen.getByText('bukan berkas FLAC')).toBeInTheDocument();
 
     // Unmount lalu mount ulang (simulasi pindah halaman lalu kembali): status job tetap ada!
     first.unmount();
     render(AdminStoragePage);
-    expect(await screen.findByText('Sebagian gagal')).toBeInTheDocument();
-    expect(screen.getByText(/2 dari 2 berkas diproses/i)).toBeInTheDocument();
+    expect(await screen.findByText('Partially failed')).toBeInTheDocument();
+    expect(screen.getByText(/2 of 2 files processed/i)).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
   });
 
@@ -243,16 +243,16 @@ describe('AdminStoragePage', () => {
     render(AdminStoragePage);
     expect(await screen.findAllByText('01.flac')).toHaveLength(2);
 
-    await user.click(screen.getByRole('button', { name: /Indeks semua yang belum/i }));
+    await user.click(screen.getByRole('button', { name: /Index all unindexed/i }));
 
     expect(await screen.findByText('72%')).toBeInTheDocument();
-    expect(screen.getByText('Memproses · 45%')).toBeInTheDocument();
+    expect(screen.getByText('Processing · 45%')).toBeInTheDocument();
 
-    const cancelBtn = screen.getByRole('button', { name: /Batalkan/i });
+    const cancelBtn = screen.getByRole('button', { name: /Cancel/i });
     await user.click(cancelBtn);
 
     expect(canceled).toBe(true);
-    expect((await screen.findAllByText('Dibatalkan')).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText('Cancelled')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('50%')).toBeInTheDocument();
   });
 
@@ -307,13 +307,13 @@ describe('AdminStoragePage', () => {
     expect(await screen.findAllByText('sudah.flac')).toHaveLength(2);
     expect(listCalls).toBe(1);
 
-    // Terapkan filter "Sudah terindeks" lalu centang berkas.
-    await user.click(screen.getByRole('button', { name: /Sudah terindeks/i }));
+    // Terapkan filter "Indexed" lalu centang berkas.
+    await user.click(screen.getByRole('button', { name: /^Indexed \(/i }));
     expect(listCalls).toBe(2);
 
-    const checkboxes = screen.getAllByRole('checkbox', { name: 'Pilih sudah.flac' });
+    const checkboxes = screen.getAllByRole('checkbox', { name: 'Select sudah.flac' });
     await user.click(checkboxes[0]);
-    expect(screen.getByRole('button', { name: /Indeks terpilih \(1\)/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Index selected \(1\)/i })).toBeEnabled();
 
     // Simulasikan beberapa kali pembaruan polling progres job:
     // daftar storage TIDAK boleh di-fetch ulang dan centang+filter harus tetap utuh.
@@ -337,8 +337,8 @@ describe('AdminStoragePage', () => {
     await Promise.resolve();
 
     expect(listCalls).toBe(2);
-    expect(screen.getByRole('button', { name: /Indeks terpilih \(1\)/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Sudah terindeks/i })).toHaveClass('btn--primary');
+    expect(screen.getByRole('button', { name: /Index selected \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Indexed \(/i })).toHaveClass('btn--primary');
   });
 
   it('mengunggah audio lewat web (chunked + auto-organize) dan menampilkan deteksi Artis & Album', async () => {
@@ -459,17 +459,17 @@ describe('AdminStoragePage', () => {
     expect(await screen.findAllByText('Monokrom')).toHaveLength(2);
     expect(screen.getByText('Tulus')).toBeInTheDocument();
 
-    const fileInput = screen.getByLabelText('Pilih berkas audio untuk diunggah') as HTMLInputElement;
+    const fileInput = screen.getByLabelText('Select audio files to upload') as HTMLInputElement;
     const flac = new File([new Uint8Array(12)], 'bye.flac', { type: 'audio/flac' });
     await user.upload(fileInput, flac);
 
-    expect(await screen.findByText('Antrean unggah & indeks otomatis')).toBeInTheDocument();
+    expect(await screen.findByText('Upload & auto-index queue')).toBeInTheDocument();
     expect((await screen.findAllByText('Ariana Grande')).length).toBeGreaterThanOrEqual(1);
     expect(uploaded).toBe(true);
     expect(screen.getByText('eternal sunshine')).toBeInTheDocument();
 
     // Filter cepat berdasarkan artis.
-    const search = screen.getByLabelText('Filter judul, artis, atau album');
+    const search = screen.getByLabelText('Filter title, artist, or album');
     await user.type(search, 'ariana');
     expect(screen.queryByText('Monokrom')).not.toBeInTheDocument();
     expect(screen.getAllByText('bye').length).toBeGreaterThanOrEqual(1);
@@ -554,22 +554,22 @@ describe('AdminStoragePage', () => {
     expect(await screen.findAllByText('bye')).toHaveLength(2);
 
     // Hapus satuan lewat tombol ikon delete pada baris pertama.
-    const delBtns = screen.getAllByRole('button', { name: 'Hapus bye.flac' });
+    const delBtns = screen.getAllByRole('button', { name: 'Delete bye.flac' });
     await user.click(delBtns[0]);
-    expect(await screen.findByText('Hapus berkas permanen?')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Hapus permanen/i }));
+    expect(await screen.findByText('Permanently delete file?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Delete permanently/i }));
 
     expect(deletedBatches).toEqual([['Ariana Grande/bye.flac']]);
     expect(screen.queryByText('bye')).not.toBeInTheDocument();
 
-    // Hapus berkas tersisa lewat tombol massal "Hapus terpilih (1)".
-    const warmCheck = screen.getAllByRole('checkbox', { name: 'Pilih warm.flac' });
+    // Hapus berkas tersisa lewat tombol massal "Delete selected (1)".
+    const warmCheck = screen.getAllByRole('checkbox', { name: 'Select warm.flac' });
     await user.click(warmCheck[0]);
-    await user.click(screen.getByRole('button', { name: /Hapus terpilih \(1\)/i }));
-    await user.click(screen.getByRole('button', { name: /Hapus permanen/i }));
+    await user.click(screen.getByRole('button', { name: /Delete selected \(1\)/i }));
+    await user.click(screen.getByRole('button', { name: /Delete permanently/i }));
 
     expect(deletedBatches).toEqual([['Ariana Grande/bye.flac'], ['Ariana Grande/warm.flac']]);
-    expect(await screen.findByText('Tidak ada objek')).toBeInTheDocument();
+    expect(await screen.findByText('No objects')).toBeInTheDocument();
   });
 
   it('menampilkan pratinjau Auto-sync folder lalu menjalankan job pemindahan R2', async () => {
@@ -693,15 +693,15 @@ describe('AdminStoragePage', () => {
     render(AdminStoragePage);
     expect(await screen.findAllByText('bye')).toHaveLength(2);
 
-    await user.click(screen.getByRole('button', { name: /Auto-sync folder/i }));
-    expect(await screen.findByText('Auto-sync folder Artis / Album')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Auto-sync folders/i }));
+    expect(await screen.findByText('Auto-sync Artist / Album folders')).toBeInTheDocument();
     expect(
       screen.getByText(/Ariana Grande\/eternal sunshine\/Ariana Grande - bye\.flac/i),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Mulai auto-sync \(2\)/i }));
+    await user.click(screen.getByRole('button', { name: /Start auto-sync \(2\)/i }));
     expect(organizeStarted).toBe(true);
-    expect(await screen.findByText('Progres auto-sync folder')).toBeInTheDocument();
+    expect(await screen.findByText('Folder auto-sync progress')).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
   });
 
@@ -750,18 +750,18 @@ describe('AdminStoragePage', () => {
     });
 
     render(AdminStoragePage);
-    expect(await screen.findByText('Pemakaian R2 Server')).toBeInTheDocument();
+    expect(await screen.findByText('Server R2 Storage')).toBeInTheDocument();
     expect(screen.getByText('150 MB')).toBeInTheDocument();
-    expect(screen.getByText('3 track terindeks')).toBeInTheDocument();
+    expect(screen.getByText('3 indexed tracks')).toBeInTheDocument();
     expect(screen.getByText('Global')).toBeInTheDocument();
     expect(screen.getByText('100 MB')).toBeInTheDocument();
     expect(screen.getByText('67%')).toBeInTheDocument();
-    expect(screen.getByText('Vault Pribadi')).toBeInTheDocument();
+    expect(screen.getByText('Personal Vault')).toBeInTheDocument();
     expect(screen.getByText('50,0 MB')).toBeInTheDocument();
     expect(screen.getByText('33%')).toBeInTheDocument();
     expect(screen.getByText('BYO R2')).toBeInTheDocument();
     expect(screen.getByText('200 MB')).toBeInTheDocument();
-    expect(screen.getByText('4 track · bucket pengguna')).toBeInTheDocument();
+    expect(screen.getByText('4 tracks · user buckets')).toBeInTheDocument();
   });
 
   it('tetap menampilkan kartu pemakaian dan BYO R2 saat R2 server belum aktif (mode disk)', async () => {
@@ -809,11 +809,11 @@ describe('AdminStoragePage', () => {
     });
 
     render(AdminStoragePage);
-    expect(await screen.findByText('Pemakaian Penyimpanan Server')).toBeInTheDocument();
-    expect(screen.getByText('Mode disk · R2 utama belum terkonfigurasi')).toBeInTheDocument();
-    expect(screen.queryByText('Pemakaian R2 Server')).not.toBeInTheDocument();
+    expect(await screen.findByText('Server Storage Usage')).toBeInTheDocument();
+    expect(screen.getByText('Local disk mode · Primary R2 not configured')).toBeInTheDocument();
+    expect(screen.queryByText('Server R2 Storage')).not.toBeInTheDocument();
     expect(screen.getByText('BYO R2')).toBeInTheDocument();
     expect(screen.getByText('80,0 MB')).toBeInTheDocument();
-    expect(screen.getByText('2 track · bucket pengguna')).toBeInTheDocument();
+    expect(screen.getByText('2 tracks · user buckets')).toBeInTheDocument();
   });
 });

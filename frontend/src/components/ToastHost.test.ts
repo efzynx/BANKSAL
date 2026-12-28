@@ -32,11 +32,11 @@ describe('ToastHost', () => {
     const liveRegion = container.querySelector('[aria-live="polite"]');
     expect(liveRegion).toHaveTextContent('Key baru dibuat.');
 
-    const closeBtns = screen.getAllByRole('button', { name: 'Tutup notifikasi' });
+    const closeBtns = screen.getAllByRole('button', { name: 'Dismiss notification' });
     await user.click(closeBtns[0]);
     expect(screen.getAllByRole('group')).toHaveLength(1);
 
-    await user.click(screen.getByRole('button', { name: 'Tutup notifikasi' }));
+    await user.click(screen.getByRole('button', { name: 'Dismiss notification' }));
     expect(container.querySelector('[popover="manual"]')).not.toBeInTheDocument();
   });
 });

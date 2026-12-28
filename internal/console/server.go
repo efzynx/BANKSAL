@@ -76,6 +76,7 @@ type server struct {
 	billingChan       *auth.WindowLimiter
 	webhookLim        *auth.WindowLimiter
 	dummyPHC          string
+	live              *liveTracker
 	now               func() time.Time
 	startAt           time.Time
 }
@@ -169,6 +170,7 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		billingChan:     auth.NewWindowLimiter(),
 		webhookLim:      auth.NewWindowLimiter(),
 		dummyPHC:        dummyPHC,
+		live:            newLiveTracker(opts.Now),
 		now:             time.Now,
 		startAt:         time.Now(),
 	}

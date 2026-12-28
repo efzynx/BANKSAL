@@ -392,14 +392,18 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		note = strings.TrimSpace(body.Note)
 	}
 	if note == "" {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "name is required", Field: "name", Detail: "Nama addon wajib diisi."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "name is required", Field: "name", Detail: trReq(r, "Addon name is required.", "Nama addon wajib diisi.")})
 		return
 	}
 	if utf8.RuneCountInString(note) > store.MaxNoteLen {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "name too long",
-			Field:  "name",
-			Detail: fmt.Sprintf("Nama addon maksimal %d karakter.", store.MaxNoteLen),
+			Error: "name too long",
+			Field: "name",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("Addon name must be at most %d characters.", store.MaxNoteLen),
+				fmt.Sprintf("Nama addon maksimal %d karakter.", store.MaxNoteLen),
+			),
 		})
 		return
 	}
@@ -452,7 +456,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 
 	if !hasAdminAccess(r, u) {
 		if body.Tier != "" || body.Unlimited != nil || body.Days != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
-			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden", Detail: "Override kuota hanya untuk owner."})
+			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden", Detail: trReq(r, "Quota overrides are restricted to owners.", "Override kuota hanya untuk owner.")})
 			return
 		}
 		if ok, wait := s.keys.Allow("buat:user:"+itoa64(u.ID), settings.BuatKeyPerJam, auth.KeyCreateWindow); !ok {
@@ -463,8 +467,11 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 			writeJSON(w, http.StatusTooManyRequests, apiError{
 				Error: "rate limited",
-				Detail: fmt.Sprintf("Batas %d key per jam tercapai. Coba lagi dalam %d menit.",
-					settings.BuatKeyPerJam, retryMinutesFromDur(wait)),
+				Detail: trReq(
+					r,
+					fmt.Sprintf("Limit of %d keys per hour reached. Try again in %d minutes.", settings.BuatKeyPerJam, retryMinutesFromDur(wait)),
+					fmt.Sprintf("Batas %d key per jam tercapai. Coba lagi dalam %d menit.", settings.BuatKeyPerJam, retryMinutesFromDur(wait)),
+				),
 			})
 			return
 		}
@@ -475,7 +482,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		if rawTier := store.NormalizeTierSlug(body.Tier); rawTier != "" {
 			td, terr := store.TierBySlug(s.db, rawTier)
 			if terr != nil {
-				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: trReq(r, "Tier not found.", "Tier tidak ditemukan.")})
 				return
 			}
 			applyTemplate(&opts, store.Tier(td.Slug), true)
@@ -621,9 +628,13 @@ func (s *server) handleAPIKeysPatch(w http.ResponseWriter, r *http.Request, _ au
 		note := strings.TrimSpace(*notePtr)
 		if utf8.RuneCountInString(note) > store.MaxNoteLen {
 			writeJSON(w, http.StatusBadRequest, apiError{
-				Error:  "name too long",
-				Field:  "note",
-				Detail: fmt.Sprintf("Nama addon maksimal %d karakter.", store.MaxNoteLen),
+				Error: "name too long",
+				Field: "note",
+				Detail: trReq(
+					r,
+					fmt.Sprintf("Addon name must be at most %d characters.", store.MaxNoteLen),
+					fmt.Sprintf("Nama addon maksimal %d karakter.", store.MaxNoteLen),
+				),
 			})
 			return
 		}

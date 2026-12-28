@@ -11,6 +11,7 @@
   import { session } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { rp } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -43,7 +44,7 @@
       keys = data.keys;
       limits = data.limits;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar key.';
+      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load API keys.', 'Gagal memuat daftar key.');
     } finally {
       loading = false;
     }
@@ -59,11 +60,11 @@
 
     const trimmed = nameInput.trim();
     if (!trimmed) {
-      nameError = 'Nama addon wajib diisi.';
+      nameError = tr('Addon name is required.', 'Nama addon wajib diisi.');
       return;
     }
     if ([...trimmed].length > 40) {
-      nameError = 'Nama addon maksimal 40 karakter.';
+      nameError = tr('Addon name must be 40 characters or fewer.', 'Nama addon maksimal 40 karakter.');
       return;
     }
 
@@ -78,7 +79,7 @@
       if (err instanceof ApiError) {
         nameError = err.detail || err.message;
       } else {
-        nameError = 'Gagal menerbitkan key.';
+        nameError = tr('Failed to issue API key.', 'Gagal menerbitkan key.');
       }
     } finally {
       creating = false;
@@ -93,9 +94,9 @@
       const res = await api.revokeKey(target.id);
       keys = keys.map((k) => (k.id === target.id ? res.key : k));
       revokeTarget = null;
-      showToast('API key dicabut.', 'success');
+      showToast(tr('API key revoked.', 'API key dicabut.'), 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'Key tidak bisa dicabut.', 'error');
+      showToast(err instanceof ApiError ? err.message : tr('Unable to revoke API key.', 'Key tidak bisa dicabut.'), 'error');
     } finally {
       revoking = false;
     }
@@ -105,8 +106,10 @@
 <AppShell nav="saya" active="saya_key">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">API Key Saya</h1>
-      <p class="t-body-lg muted">Key di halaman ini hanya milik akun {session.user?.username}.</p>
+      <h1 class="t-display-lg">{tr('My API Keys', 'API Key Saya')}</h1>
+      <p class="t-body-lg muted">
+        {tr(`Keys listed here belong to account @${session.user?.username}.`, `Key di halaman ini hanya milik akun @${session.user?.username}.`)}
+      </p>
     </div>
   </div>
 
@@ -121,9 +124,9 @@
       <div class="card__title-group">
         <span class="icon-tile"><Icon name="add" size={18} /></span>
         <div class="card__text">
-          <h2 class="t-title-lg" id="buat-key-title">Buat API Key</h2>
+          <h2 class="t-title-lg" id="buat-key-title">{tr('Create API Key', 'Buat API Key')}</h2>
           <p class="t-body-md muted">
-            Key langsung terikat ke akun ini dan kodenya tampil sekali setelah terbit.
+            {tr('Keys are bound to this account and displayed only once upon creation.', 'Key langsung terikat ke akun ini dan kodenya tampil sekali setelah terbit.')}
           </p>
         </div>
       </div>
@@ -131,14 +134,14 @@
 
     <form class="stack gap-16" onsubmit={handleCreate} novalidate>
       <div class="field">
-        <label class="field__label" for="key-nama">Nama Addon</label>
+        <label class="field__label" for="key-nama">{tr('Addon Name', 'Nama Addon')}</label>
         <input
           class="input"
           id="key-nama"
           name="nama"
           type="text"
           bind:value={nameInput}
-          placeholder="Contoh: Player di laptop"
+          placeholder={tr('e.g. Laptop player', 'Contoh: Player di laptop')}
           autocomplete="off"
           maxlength={40}
           required
@@ -149,17 +152,19 @@
           <span class="field__error" id="key-nama-err" role="alert">{nameError}</span>
         {/if}
         <span class="field__hint" id="key-nama-hint">
-          Nama ini yang muncul di tabel key, jadi pakai penanda yang kamu kenali.
+          {tr('Use a recognizable label to identify this client in your key list.', 'Nama ini yang muncul di tabel key, jadi pakai penanda yang Anda kenali.')}
         </span>
       </div>
       <p class="t-label-sm muted">
-        Masa berlaku {limits.days} hari, mengikuti setelan admin. Batas pembuatan
-        {rp(limits.keys_per_hour)} key per jam.
+        {tr(
+          `Valid for ${limits.days} days according to server policy. Creation limit: ${rp(limits.keys_per_hour)} keys/hour.`,
+          `Masa berlaku ${limits.days} hari mengikuti setelan admin. Batas pembuatan ${rp(limits.keys_per_hour)} key per jam.`,
+        )}
       </p>
       <div class="form-actions">
         <button type="submit" class="btn btn--primary" disabled={creating}>
           <Icon name="check" size={15} />
-          <span>{creating ? 'Menerbitkan...' : 'Terbitkan Key'}</span>
+          <span>{creating ? tr('Issuing...', 'Menerbitkan...') : tr('Issue Key', 'Terbitkan Key')}</span>
         </button>
       </div>
     </form>
@@ -168,27 +173,30 @@
   <section class="card" class:card--flush={keys.length > 0} aria-labelledby="daftar-key-title">
     <div class="card__head">
       <div class="card__text">
-        <h2 class="t-title-lg" id="daftar-key-title">Daftar key</h2>
+        <h2 class="t-title-lg" id="daftar-key-title">{tr('Key List', 'Daftar key')}</h2>
         <p class="t-body-md muted">
-          {rp(activeCount)} aktif dari {rp(keys.length)} key. Kode lengkap hanya tampil sekali saat terbit; yang tersimpan di server hanya sidik jari dan 6 karakter terakhir.
+          {tr(
+            `${rp(activeCount)} active of ${rp(keys.length)} total. Full keys are shown once; only the hash and last 6 characters are stored.`,
+            `${rp(activeCount)} aktif dari ${rp(keys.length)} key. Kode lengkap hanya tampil sekali saat terbit; hanya sidik jari dan 6 karakter terakhir yang disimpan.`,
+          )}
         </p>
       </div>
     </div>
 
     {#if loading}
-      <div class="loading-shell">Memuat daftar key...</div>
+      <div class="loading-shell">{tr('Loading API keys...', 'Memuat daftar key...')}</div>
     {:else if keys.length > 0}
       <table class="keys-table">
-        <caption>Key milik {session.user?.display}</caption>
+        <caption>{tr(`Keys belonging to ${session.user?.display}`, `Key milik ${session.user?.display}`)}</caption>
         <thead>
           <tr>
-            <th scope="col">Nama Addon</th>
+            <th scope="col">{tr('Addon Name', 'Nama Addon')}</th>
             <th scope="col">Key</th>
-            <th scope="col">Dibuat</th>
-            <th scope="col">Kedaluwarsa</th>
+            <th scope="col">{tr('Created', 'Dibuat')}</th>
+            <th scope="col">{tr('Expires', 'Kedaluwarsa')}</th>
             <th scope="col">Status</th>
-            <th scope="col">Kuota</th>
-            <th scope="col">Aksi</th>
+            <th scope="col">{tr('Quota', 'Kuota')}</th>
+            <th scope="col">{tr('Action', 'Aksi')}</th>
           </tr>
         </thead>
         <tbody>
@@ -202,7 +210,7 @@
               <td><span class="t-label-sm muted">{k.quota_text}</span></td>
               <td>
                 {#if k.revoked}
-                  <span class="t-label-sm muted">Sudah dicabut</span>
+                  <span class="t-label-sm muted">{tr('Revoked', 'Sudah dicabut')}</span>
                 {:else}
                   <button
                     type="button"
@@ -210,7 +218,7 @@
                     onclick={() => (revokeTarget = k)}
                   >
                     <Icon name="key_off" size={15} />
-                    <span>Cabut</span>
+                    <span>{tr('Revoke', 'Cabut')}</span>
                   </button>
                 {/if}
               </td>
@@ -228,18 +236,18 @@
             </div>
             <span class="key-card__key">{k.masked}</span>
             <div class="key-card__meta">
-              <span class="t-label-sm muted">Dibuat {k.created}</span>
-              <span class="t-label-sm muted">Berlaku s/d {k.expires_label}</span>
+              <span class="t-label-sm muted">{tr('Created', 'Dibuat')} {k.created}</span>
+              <span class="t-label-sm muted">{tr('Valid until', 'Berlaku s/d')} {k.expires_label}</span>
               <span class="t-label-sm muted">{k.quota_text}</span>
             </div>
             <div class="key-card__foot">
               <span class="t-label-sm muted">
                 {#if k.revoked}
-                  Tidak bisa dipakai lagi
+                  {tr('No longer usable', 'Tidak bisa dipakai lagi')}
                 {:else if k.days_left > 0}
-                  Sisa {k.days_left} hari
+                  {tr(`${k.days_left} days left`, `Sisa ${k.days_left} hari`)}
                 {:else}
-                  Kedaluwarsa
+                  {tr('Expired', 'Kedaluwarsa')}
                 {/if}
               </span>
               <span class="key-card__actions">
@@ -250,7 +258,7 @@
                     onclick={() => (revokeTarget = k)}
                   >
                     <Icon name="key_off" size={15} />
-                    <span>Cabut</span>
+                    <span>{tr('Revoke', 'Cabut')}</span>
                   </button>
                 {/if}
               </span>
@@ -261,8 +269,8 @@
     {:else}
       <EmptyState
         icon="inbox"
-        title="Belum ada key"
-        text="Buat key di form atas untuk memasang addon di pemutar eksternal."
+        title={tr('No API keys yet', 'Belum ada key')}
+        text={tr('Create a key above to connect an external addon client.', 'Buat key di form atas untuk memasang addon di pemutar eksternal.')}
       />
     {/if}
   </section>
@@ -277,15 +285,15 @@
 
   <ConfirmDialog
     open={revokeTarget !== null}
-    title="Cabut API key ini?"
-    message="Addon yang memakai key ini langsung berhenti. Tindakan ini tidak bisa dibatalkan oleh member."
+    title={tr('Revoke this API key?', 'Cabut API key ini?')}
+    message={tr('Clients using this key will immediately stop working. Members cannot undo this action.', 'Addon yang memakai key ini langsung berhenti. Tindakan ini tidak bisa dibatalkan oleh member.')}
     details={revokeTarget
       ? [
-          { label: 'Nama Addon', value: revokeTarget.name },
+          { label: tr('Addon Name', 'Nama Addon'), value: revokeTarget.name },
           { label: 'Key', value: revokeTarget.masked },
         ]
       : []}
-    confirmLabel="Ya, cabut key"
+    confirmLabel={tr('Revoke key', 'Ya, cabut key')}
     busy={revoking}
     onConfirm={confirmRevoke}
     onCancel={() => (revokeTarget = null)}

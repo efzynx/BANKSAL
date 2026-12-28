@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import { apiAssetUrl } from '../lib/api';
   import { formatDuration } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
   import {
     player,
     togglePlay,
@@ -22,17 +23,17 @@
 </script>
 
 {#if cur}
-  <aside class="capsule-bar" aria-label="Pemutar aktif">
+  <aside class="capsule-bar" aria-label={tr('Active player', 'Pemutar aktif')}>
     <button
       type="button"
       class="capsule-track"
-      title="Buka pemutar penuh"
-      aria-label={`Buka pemutar utama: ${cur.title}`}
+      title={tr('Open full player', 'Buka pemutar penuh')}
+      aria-label={tr(`Open full player: ${cur.title}`, `Buka pemutar utama: ${cur.title}`)}
       onclick={openNowPlaying}
     >
       <span class="capsule-track__disc" class:capsule-track__disc--playing={player.playing}>
         {#if coverSrc}
-          <img src={coverSrc} alt={`Sampul ${cur.album || cur.title}`} />
+          <img src={coverSrc} alt={tr(`Cover ${cur.album || cur.title}`, `Sampul ${cur.album || cur.title}`)} />
         {:else}
           <Icon name="album" size={20} />
         {/if}
@@ -49,7 +50,7 @@
       <button
         type="button"
         class="tactile-round tactile-round--sm capsule-transport__skip"
-        aria-label="Lagu sebelumnya"
+        aria-label={tr('Previous track', 'Lagu sebelumnya')}
         onclick={() => void prevTrack()}
       >
         <Icon name="skip_previous" size={18} />
@@ -58,7 +59,7 @@
         type="button"
         class="tactile-round tactile-round--play"
         style="width:44px;height:44px;"
-        aria-label={player.playing ? 'Jeda' : 'Putar'}
+        aria-label={player.playing ? tr('Pause', 'Jeda') : tr('Play', 'Putar')}
         onclick={() => void togglePlay()}
       >
         <Icon name={player.playing ? 'pause' : 'play'} size={20} />
@@ -66,7 +67,7 @@
       <button
         type="button"
         class="tactile-round tactile-round--sm capsule-transport__skip"
-        aria-label="Lagu berikutnya"
+        aria-label={tr('Next track', 'Lagu berikutnya')}
         onclick={() => void nextTrack()}
       >
         <Icon name="skip_next" size={18} />
@@ -79,8 +80,8 @@
         <input
           type="range"
           class="dap-groove"
-          aria-label="Posisi putar"
-          aria-valuetext={`${formatDuration(player.currentTime)} dari ${formatDuration(player.duration || cur.duration)}`}
+          aria-label={tr('Playback position', 'Posisi putar')}
+          aria-valuetext={`${formatDuration(player.currentTime)} / ${formatDuration(player.duration || cur.duration)}`}
           min={0}
           max={Math.max(1, player.duration || cur.duration || 1)}
           step={0.5}
@@ -95,7 +96,7 @@
         type="button"
         class="tactile-icon-btn"
         class:tactile-icon-btn--active={cur.favorite}
-        aria-label={cur.favorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
+        aria-label={cur.favorite ? tr('Remove from favorites', 'Hapus dari favorit') : tr('Add to favorites', 'Tambah ke favorit')}
         onclick={() => void toggleTrackFavorite(cur)}
       >
         <Icon name={cur.favorite ? 'favorite' : 'favorite_border'} size={18} />
@@ -104,7 +105,7 @@
         type="button"
         class="tactile-icon-btn capsule-right__extra"
         class:tactile-icon-btn--active={player.lyricsOpen}
-        aria-label="Buka lirik sinkron"
+        aria-label={tr('Toggle synchronized lyrics', 'Buka lirik sinkron')}
         onclick={() => (player.lyricsOpen = !player.lyricsOpen)}
       >
         <Icon name="lyrics" size={18} />
@@ -113,7 +114,7 @@
         type="button"
         class="tactile-icon-btn capsule-right__extra"
         class:tactile-icon-btn--active={player.queueOpen}
-        aria-label="Buka antrean putar"
+        aria-label={tr('Toggle playback queue', 'Buka antrean putar')}
         onclick={() => (player.queueOpen = !player.queueOpen)}
       >
         <Icon name="queue_music" size={18} />

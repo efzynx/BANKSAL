@@ -13,6 +13,7 @@
   import { session, loadSession } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { downloadQRISPaymentCard, printBillingReceipt } from '../lib/billingReceipt';
+  import { dateLocale, tr } from '../lib/i18n.svelte';
 
   export interface CheckoutTarget {
     kind: 'subscription' | 'donation';
@@ -82,7 +83,7 @@
 
   function fmtDate(epochSec?: number): string {
     if (!epochSec) return '-';
-    return new Date(epochSec * 1000).toLocaleDateString('id-ID', {
+    return new Date(epochSec * 1000).toLocaleDateString(dateLocale(), {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -194,7 +195,7 @@
           onUpdated?.(res.order);
           if (res.order.status === 'paid') {
             await loadSession();
-            showToast('Pembayaran berhasil diverifikasi!', 'success');
+            showToast(tr('Payment verified successfully.', 'Pembayaran berhasil diverifikasi.'), 'success');
             onSettled?.(res.order);
             return;
           }
@@ -224,15 +225,15 @@
     e.preventDefault();
     if (!target || submitting) return;
     if (!selectedChannel) {
-      errorMsg = 'Pilih salah satu metode pembayaran terlebih dahulu.';
+      errorMsg = tr('Select a payment method first.', 'Pilih salah satu metode pembayaran terlebih dahulu.');
       return;
     }
     if (!isManualChannel && !mobile.trim()) {
-      errorMsg = 'Nomor telepon wajib diisi untuk membuat transaksi.';
+      errorMsg = tr('Phone number is required to create a transaction.', 'Nomor telepon wajib diisi untuk membuat transaksi.');
       return;
     }
     if (selectedChannel === 'ewallet/jenius' && !cashtag.trim()) {
-      errorMsg = 'Cashtag wajib diisi untuk Jenius Pay.';
+      errorMsg = tr('Cashtag is required for Jenius Pay.', 'Cashtag wajib diisi untuk Jenius Pay.');
       return;
     }
     submitting = true;
@@ -256,7 +257,7 @@
       errorMsg =
         err instanceof ApiError
           ? err.detail || err.message
-          : 'Gagal memulai checkout pembayaran.';
+          : tr('Failed to start payment checkout.', 'Gagal memulai checkout pembayaran.');
       if (err instanceof ApiError && err.activeOrder) {
         order = err.activeOrder;
         payerNote = err.activeOrder.payer_note ?? '';
@@ -275,12 +276,12 @@
       const res = await api.confirmBillingOrder(order.id, payerNote.trim());
       order = res.order;
       onUpdated?.(res.order);
-      showToast('Konfirmasi dikirim. Menunggu verifikasi admin.', 'success');
+      showToast(tr('Confirmation submitted. Waiting for admin verification.', 'Konfirmasi dikirim. Menunggu verifikasi admin.'), 'success');
     } catch (err) {
       errorMsg =
         err instanceof ApiError
           ? err.detail || err.message
-          : 'Gagal mengirim konfirmasi pembayaran.';
+          : tr('Failed to submit payment confirmation.', 'Gagal mengirim konfirmasi pembayaran.');
     } finally {
       confirmingManual = false;
     }
@@ -295,12 +296,12 @@
       order = res.order;
       confirmCancelOpen = false;
       onUpdated?.(res.order);
-      showToast('Transaksi dibatalkan. Anda dapat membuat pesanan baru.', 'info');
+      showToast(tr('Transaction cancelled. You can create a new order.', 'Transaksi dibatalkan. Anda dapat membuat pesanan baru.'), 'info');
     } catch (err) {
       errorMsg =
         err instanceof ApiError
           ? err.detail || err.message
-          : 'Gagal membatalkan transaksi.';
+          : tr('Failed to cancel transaction.', 'Gagal membatalkan transaksi.');
     } finally {
       cancellingOrder = false;
     }
@@ -311,9 +312,9 @@
     downloadingQr = true;
     try {
       await downloadQRISPaymentCard(order, safeUrl(order.instrument?.qr_image_url) || undefined);
-      showToast('Gambar QRIS berhasil diunduh.', 'success');
+      showToast(tr('QRIS image downloaded.', 'Gambar QRIS berhasil diunduh.'), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengunduh gambar QRIS.', 'error');
+      showToast(err instanceof Error ? err.message : tr('Failed to download QRIS image.', 'Gagal mengunduh gambar QRIS.'), 'error');
     } finally {
       downloadingQr = false;
     }
@@ -327,9 +328,9 @@
   async function copyText(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(`${label} disalin.`, 'success');
+      showToast(tr(`${label} copied.`, `${label} disalin.`), 'success');
     } catch {
-      showToast(`Gagal menyalin ${label}.`, 'error');
+      showToast(tr(`Failed to copy ${label}.`, `Gagal menyalin ${label}.`), 'error');
     }
   }
 
@@ -341,13 +342,13 @@
       onUpdated?.(res.order);
       if (res.order.status === 'paid') {
         await loadSession();
-        showToast('Pembayaran berhasil diverifikasi!', 'success');
+        showToast(tr('Payment verified successfully.', 'Pembayaran berhasil diverifikasi.'), 'success');
         onSettled?.(res.order);
       } else {
-        showToast(`Status saat ini: ${res.order.status}`, 'info');
+        showToast(tr(`Current status: ${res.order.status}`, `Status saat ini: ${res.order.status}`), 'info');
       }
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal cek status.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to check status.', 'Gagal cek status.'), 'error');
     }
   }
 </script>
@@ -355,11 +356,11 @@
 <ModalDialog
   {open}
   title={order?.status === 'paid'
-    ? 'Bukti Pembayaran'
+    ? tr('Payment Receipt', 'Bukti Pembayaran')
     : order?.status === 'awaiting_verification'
-      ? 'Menunggu Verifikasi'
-      : target?.title || 'Checkout Pembayaran'}
-  subtitle={order ? `Order ${order.id}` : 'Pilih metode pembayaran yang tersedia.'}
+      ? tr('Awaiting Verification', 'Menunggu Verifikasi')
+      : target?.title || tr('Payment Checkout', 'Checkout Pembayaran')}
+  subtitle={order ? tr(`Order ${order.id}`, `Pesanan ${order.id}`) : tr('Choose an available payment method.', 'Pilih metode pembayaran yang tersedia.')}
   icon={order?.status === 'paid' ? 'check_circle' : 'verified_user'}
   size="md"
   lightDismiss={!submitting && !confirmingManual}
@@ -367,34 +368,34 @@
 >
   <div class="modal__body">
     {#if !target && !order}
-      <p class="muted">Tidak ada paket yang dipilih.</p>
+      <p class="muted">{tr('No plan selected.', 'Tidak ada paket yang dipilih.')}</p>
     {:else if order?.status === 'paid'}
       <div class="co-success">
         <div class="co-success__icon"><Icon name="check_circle" size={40} /></div>
-        <h3 class="t-title-lg">Terima kasih! Pembayaran terverifikasi.</h3>
+        <h3 class="t-title-lg">{tr('Thank you. Your payment is verified.', 'Terima kasih! Pembayaran terverifikasi.')}</h3>
         <div class="co-summary co-receipt">
-          <div><span class="muted">Nominal</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
-          <div><span class="muted">ID Transaksi</span><code class="mono co-id-val">{order.mayar_transaction_id || order.id}</code></div>
-          <div><span class="muted">Metode</span><strong>{isManualOrder ? 'QRIS Mandiri' : order.channel_code.toUpperCase()}</strong></div>
-          <div><span class="muted">Tanggal</span><strong>{fmtDate(order.updated_at || order.created_at)}</strong></div>
+          <div><span class="muted">{tr('Amount', 'Nominal')}</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
+          <div><span class="muted">{tr('Transaction ID', 'ID Transaksi')}</span><code class="mono co-id-val">{order.mayar_transaction_id || order.id}</code></div>
+          <div><span class="muted">{tr('Method', 'Metode')}</span><strong>{isManualOrder ? tr('Direct QRIS', 'QRIS Mandiri') : order.channel_code.toUpperCase()}</strong></div>
+          <div><span class="muted">{tr('Date', 'Tanggal')}</span><strong>{fmtDate(order.updated_at || order.created_at)}</strong></div>
           {#if order.kind === 'subscription'}
-            <div><span class="muted">Aktif Mulai</span><strong>{fmtDate(order.period_start)}</strong></div>
-            <div><span class="muted">Berakhir</span><strong>{fmtDate(order.period_end)}</strong></div>
+            <div><span class="muted">{tr('Active From', 'Aktif Mulai')}</span><strong>{fmtDate(order.period_start)}</strong></div>
+            <div><span class="muted">{tr('Expires', 'Berakhir')}</span><strong>{fmtDate(order.period_end)}</strong></div>
           {:else}
-            <div><span class="muted">Jenis</span><strong>Donatur Sukarela</strong></div>
+            <div><span class="muted">{tr('Type', 'Jenis')}</span><strong>{tr('Voluntary Supporter', 'Donatur Sukarela')}</strong></div>
           {/if}
         </div>
         <p class="t-body-sm muted">
           {order.kind === 'subscription'
-            ? 'Tier akun, kuota Vault, dan akses fitur Anda sudah diperbarui secara otomatis.'
-            : 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL!'}
+            ? tr('Your account tier, Vault quota, and feature access have been updated automatically.', 'Tier akun, kuota Vault, dan akses fitur Anda sudah diperbarui secara otomatis.')
+            : tr('Your voluntary donation has been recorded. Thank you for supporting BANKSAL.', 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL.')}
         </p>
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" onclick={printReceipt}>
-            Cetak Struk
+            {tr('Print Receipt', 'Cetak Struk')}
           </button>
           <button type="button" class="btn btn--primary" onclick={onClose}>
-            Selesai
+            {tr('Done', 'Selesai')}
           </button>
         </div>
       </div>
@@ -402,24 +403,24 @@
       <div class="co-pending">
         <Alert
           kind="info"
-          text="Konfirmasi pembayaran Anda sudah kami terima. Admin akan memeriksa mutasi dan mengaktifkan pesanan Anda segera."
+          text={tr('We received your payment confirmation. An admin will review the transfer and activate your order shortly.', 'Konfirmasi pembayaran Anda sudah kami terima. Admin akan memeriksa mutasi dan mengaktifkan pesanan Anda segera.')}
         />
         <div class="co-summary">
-          <div><span class="muted">Nominal Dibayar</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
-          <div><span class="muted">Metode</span><strong>QRIS Mandiri</strong></div>
+          <div><span class="muted">{tr('Amount Paid', 'Nominal Dibayar')}</span><strong>{fmtIDR(order.amount_idr)}</strong></div>
+          <div><span class="muted">{tr('Method', 'Metode')}</span><strong>{tr('Direct QRIS', 'QRIS Mandiri')}</strong></div>
           {#if order.unique_code && order.unique_code > 0}
-            <div><span class="muted">Harga Dasar</span><span>{fmtIDR(order.base_amount_idr || order.amount_idr - order.unique_code)}</span></div>
-            <div><span class="muted">Kode Unik</span><strong class="mono">+{order.unique_code}</strong></div>
+            <div><span class="muted">{tr('Base Price', 'Harga Dasar')}</span><span>{fmtIDR(order.base_amount_idr || order.amount_idr - order.unique_code)}</span></div>
+            <div><span class="muted">{tr('Unique Code', 'Kode Unik')}</span><strong class="mono">+{order.unique_code}</strong></div>
           {/if}
           {#if order.payer_note}
-            <div style="grid-column: 1 / -1;"><span class="muted">Catatan Pengirim</span><span>{order.payer_note}</span></div>
+            <div style="grid-column: 1 / -1;"><span class="muted">{tr('Sender Note', 'Catatan Pengirim')}</span><span>{order.payer_note}</span></div>
           {/if}
         </div>
         <div class="modal__footer">
-          <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
+          <button type="button" class="btn btn--secondary" onclick={onClose}>{tr('Close', 'Tutup')}</button>
           <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
             <Icon name="refresh" size={14} />
-            <span>Cek Status</span>
+            <span>{tr('Check Status', 'Cek Status')}</span>
           </button>
         </div>
       </div>
@@ -431,29 +432,29 @@
 
         <div class="co-summary">
           <div>
-            <span class="muted">Total Bayar Tepat</span>
+            <span class="muted">{tr('Exact Total Due', 'Total Bayar Tepat')}</span>
             <strong class="co-total-highlight">{fmtIDR(order.amount_idr)}</strong>
           </div>
           <div>
-            <span class="muted">Metode</span>
-            <strong>{isManualOrder ? 'QRIS Mandiri' : order.channel_code.toUpperCase()}</strong>
+            <span class="muted">{tr('Method', 'Metode')}</span>
+            <strong>{isManualOrder ? tr('Direct QRIS', 'QRIS Mandiri') : order.channel_code.toUpperCase()}</strong>
           </div>
           {#if isManualOrder && order.unique_code && order.unique_code > 0}
             <div>
-              <span class="muted">Nominal Dasar</span>
+              <span class="muted">{tr('Base Amount', 'Nominal Dasar')}</span>
               <span>{fmtIDR(order.base_amount_idr || order.amount_idr - order.unique_code)}</span>
             </div>
             <div>
-              <span class="muted">Kode Unik</span>
+              <span class="muted">{tr('Unique Code', 'Kode Unik')}</span>
               <strong class="mono">+{order.unique_code}</strong>
             </div>
           {/if}
           {#if countdownText}
-            <div><span class="muted">Batas Waktu</span><strong class="mono">{countdownText}</strong></div>
+            <div><span class="muted">{tr('Time Limit', 'Batas Waktu')}</span><strong class="mono">{countdownText}</strong></div>
           {/if}
           {#if isManualOrder && order.instrument?.merchant_name}
             <div>
-              <span class="muted">Merchant</span>
+              <span class="muted">{tr('Merchant', 'Merchant')}</span>
               <strong>{order.instrument.merchant_name}{order.instrument.merchant_city ? ` · ${order.instrument.merchant_city}` : ''}</strong>
             </div>
           {/if}
@@ -462,25 +463,28 @@
         {#if order.status === 'creating'}
           <Alert
             kind="info"
-            text="Transaksi Anda sedang dibuat di provider pembayaran. Mohon tunggu sebentar lalu tekan Cek Status."
+            text={tr('Your transaction is being created with the payment provider. Please wait a moment and click Check Status.', 'Transaksi Anda sedang dibuat di provider pembayaran. Mohon tunggu sebentar lalu tekan Cek Status.')}
           />
         {:else if order.status === 'expired' || order.status === 'failed' || order.status === 'cancelled'}
           <Alert
             kind="error"
-            text={`Transaksi ${order.status === 'cancelled' ? 'dibatalkan' : order.status}${order.last_error ? `: ${order.last_error}` : ''}. Silakan tutup dan buat transaksi baru.`}
+            text={tr(
+              `Transaction ${order.status}${order.last_error ? `: ${order.last_error}` : ''}. Please close this dialog and create a new transaction.`,
+              `Transaksi ${order.status === 'cancelled' ? 'dibatalkan' : order.status}${order.last_error ? `: ${order.last_error}` : ''}. Silakan tutup dan buat transaksi baru.`,
+            )}
           />
         {:else if order.instrument}
           {#if order.instrument.kind === 'qris'}
             <div class="co-instrument">
               {#if isManualOrder && order.unique_code && order.unique_code > 0}
                 <div class="co-code-row">
-                  <span class="t-body-sm muted">Transfer tepat <strong>{fmtIDR(order.amount_idr)}</strong> agar mudah diverifikasi.</span>
+                  <span class="t-body-sm muted">{tr('Transfer the exact amount of', 'Transfer tepat')} <strong>{fmtIDR(order.amount_idr)}</strong> {tr('for faster verification.', 'agar mudah diverifikasi.')}</span>
                 </div>
               {/if}
               {#if safeUrl(order.instrument.qr_image_url)}
-                <img class="co-qr" src={safeUrl(order.instrument.qr_image_url)} alt="Kode QRIS pembayaran" />
+                <img class="co-qr" src={safeUrl(order.instrument.qr_image_url)} alt={tr('Payment QRIS code', 'Kode QRIS pembayaran')} />
               {:else if generatedQrDataUrl}
-                <img class="co-qr" src={generatedQrDataUrl} alt="Kode QRIS pembayaran" />
+                <img class="co-qr" src={generatedQrDataUrl} alt={tr('Payment QRIS code', 'Kode QRIS pembayaran')} />
               {/if}
               <div class="co-qr-actions">
                 <button
@@ -490,40 +494,40 @@
                   onclick={handleDownloadQR}
                 >
                   <Icon name="download" size={14} />
-                  <span>{downloadingQr ? 'Menyiapkan...' : 'Unduh QRIS'}</span>
+                  <span>{downloadingQr ? tr('Preparing...', 'Menyiapkan...') : tr('Download QRIS', 'Unduh QRIS')}</span>
                 </button>
                 <button
                   type="button"
                   class="btn btn--secondary btn--sm"
-                  onclick={() => copyText(String(order!.amount_idr), 'Nominal')}
+                  onclick={() => copyText(String(order!.amount_idr), tr('Amount', 'Nominal'))}
                 >
-                  Salin Nominal
+                  {tr('Copy Amount', 'Salin Nominal')}
                 </button>
               </div>
             </div>
             {#if isManualOrder}
               <label class="field">
-                <span class="field__label field__label--sm">Catatan / Nama Pengirim (opsional)</span>
-                <input class="input" type="text" maxlength={200} bind:value={payerNote} placeholder="mis. a/n Budi dari BCA" />
+                <span class="field__label field__label--sm">{tr('Note / Sender Name (optional)', 'Catatan / Nama Pengirim (opsional)')}</span>
+                <input class="input" type="text" maxlength={200} bind:value={payerNote} placeholder={tr('e.g., Sender name or bank', 'mis. a/n Budi dari BCA')} />
               </label>
             {/if}
           {:else if order.instrument.kind === 'va' && order.instrument.va_number}
             <div class="co-instrument">
-              <span class="t-label-sm muted">Virtual Account {order.instrument.bank_code}</span>
+              <span class="t-label-sm muted">{tr('Virtual Account', 'Virtual Account')} {order.instrument.bank_code}</span>
               <div class="co-code-row">
                 <strong class="mono co-va">{order.instrument.va_number}</strong>
-                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.va_number!, 'Nomor VA')}>
-                  Salin
+                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.va_number!, tr('VA number', 'Nomor VA'))}>
+                  {tr('Copy', 'Salin')}
                 </button>
               </div>
             </div>
           {:else if order.instrument.kind === 'retail' && order.instrument.payment_code}
             <div class="co-instrument">
-              <span class="t-label-sm muted">Kode Pembayaran Gerai</span>
+              <span class="t-label-sm muted">{tr('Retail Payment Code', 'Kode Pembayaran Gerai')}</span>
               <div class="co-code-row">
                 <strong class="mono co-va">{order.instrument.payment_code}</strong>
-                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.payment_code!, 'Kode Pembayaran')}>
-                  Salin
+                <button type="button" class="btn btn--secondary btn--sm" onclick={() => copyText(order!.instrument!.payment_code!, tr('Payment code', 'Kode Pembayaran'))}>
+                  {tr('Copy', 'Salin')}
                 </button>
               </div>
             </div>
@@ -531,12 +535,12 @@
             <div class="co-instrument">
               {#if safeUrl(order.instrument.action_url)}
                 <a class="btn btn--primary btn--block" href={safeUrl(order.instrument.action_url)} target="_blank" rel="noopener noreferrer">
-                  Buka Aplikasi E-Wallet
+                  {tr('Open E-Wallet App', 'Buka Aplikasi E-Wallet')}
                 </a>
               {/if}
               {#if order.instrument.qr_string}
                 {#if generatedQrDataUrl}
-                  <img class="co-qr" src={generatedQrDataUrl} alt="Kode QR pembayaran e-wallet" />
+                  <img class="co-qr" src={generatedQrDataUrl} alt={tr('E-wallet payment QR code', 'Kode QR pembayaran e-wallet')} />
                 {/if}
                 <button
                   type="button"
@@ -545,7 +549,7 @@
                   onclick={handleDownloadQR}
                 >
                   <Icon name="download" size={14} />
-                  <span>{downloadingQr ? 'Menyiapkan...' : 'Unduh QR'}</span>
+                  <span>{downloadingQr ? tr('Preparing...', 'Menyiapkan...') : tr('Download QR', 'Unduh QR')}</span>
                 </button>
               {/if}
             </div>
@@ -553,25 +557,25 @@
         {:else}
           <Alert
             kind="info"
-            text="Instrumen pembayaran langsung tidak tersedia dari provider untuk kanal ini. Gunakan tautan pembayaran resmi di bawah."
+            text={tr('Direct payment details are unavailable for this channel. Use the official payment link below.', 'Instrumen pembayaran langsung tidak tersedia dari provider untuk kanal ini. Gunakan tautan pembayaran resmi di bawah.')}
           />
         {/if}
 
         {#if safeUrl(order.payment_link)}
           <a class="btn btn--secondary btn--block" href={safeUrl(order.payment_link)} target="_blank" rel="noopener noreferrer">
-            Buka Halaman Pembayaran
+            {tr('Open Payment Page', 'Buka Halaman Pembayaran')}
           </a>
         {/if}
 
         {#if isManualOrder && order.status === 'pending' && confirmCancelOpen}
           <div class="co-cancel-box">
-            <span class="t-body-sm">Batalkan transaksi ini agar Anda bisa membuat pesanan lain? Jangan melakukan transfer setelah membatalkan transaksi ini.</span>
+            <span class="t-body-sm">{tr('Cancel this transaction so you can place a new order? Do not transfer funds after cancelling it.', 'Batalkan transaksi ini agar Anda bisa membuat pesanan lain? Jangan melakukan transfer setelah membatalkan transaksi ini.')}</span>
             <div class="co-qr-actions">
               <button type="button" class="btn btn--secondary btn--sm" disabled={cancellingOrder} onclick={() => (confirmCancelOpen = false)}>
-                Kembali
+                {tr('Back', 'Kembali')}
               </button>
               <button type="button" class="btn btn--danger btn--sm" disabled={cancellingOrder} onclick={confirmCancelOrder}>
-                {cancellingOrder ? 'Membatalkan...' : 'Ya, Batalkan'}
+                {cancellingOrder ? tr('Cancelling...', 'Membatalkan...') : tr('Yes, Cancel', 'Ya, Batalkan')}
               </button>
             </div>
           </div>
@@ -580,19 +584,19 @@
         <div class="modal__footer co-footer-wrap">
           {#if isManualOrder && order.status === 'pending' && !confirmCancelOpen}
             <button type="button" class="btn btn--secondary" onclick={() => (confirmCancelOpen = true)}>
-              Batalkan Transaksi
+              {tr('Cancel Transaction', 'Batalkan Transaksi')}
             </button>
           {/if}
-          <button type="button" class="btn btn--secondary" onclick={onClose}>Tutup</button>
+          <button type="button" class="btn btn--secondary" onclick={onClose}>{tr('Close', 'Tutup')}</button>
           {#if isManualOrder && order.status === 'pending'}
             <button type="button" class="btn btn--primary" disabled={confirmingManual || cancellingOrder} onclick={confirmManualPaid}>
               <Icon name="check" size={14} />
-              <span>{confirmingManual ? 'Mengirim...' : 'Saya Sudah Bayar'}</span>
+              <span>{confirmingManual ? tr('Submitting...', 'Mengirim...') : tr('I Have Paid', 'Saya Sudah Bayar')}</span>
             </button>
           {:else}
             <button type="button" class="btn btn--primary" onclick={refreshStatusNow}>
               <Icon name="refresh" size={14} />
-              <span>Cek Status</span>
+              <span>{tr('Check Status', 'Cek Status')}</span>
             </button>
           {/if}
         </div>
@@ -604,14 +608,14 @@
         {/if}
 
         <div class="co-summary">
-          <div><span class="muted">Pembelian</span><strong>{target.title}</strong></div>
-          <div><span class="muted">Total</span><strong>{fmtIDR(target.amount_idr)}</strong></div>
+          <div><span class="muted">{tr('Purchase', 'Pembelian')}</span><strong>{target.title}</strong></div>
+          <div><span class="muted">{tr('Total', 'Total')}</span><strong>{fmtIDR(target.amount_idr)}</strong></div>
         </div>
 
         <div class="field">
-          <span class="field__label field__label--sm">Metode Pembayaran</span>
+          <span class="field__label field__label--sm">{tr('Payment Method', 'Metode Pembayaran')}</span>
           {#if channels.length === 0}
-            <Alert kind="warning" text="Belum ada metode pembayaran aktif saat ini." />
+            <Alert kind="warning" text={tr('No payment methods are currently active.', 'Belum ada metode pembayaran aktif saat ini.')} />
           {:else}
             <div class="co-channels">
               {#each channels as ch (ch.code)}
@@ -630,33 +634,33 @@
 
         {#if isManualChannel}
           <p class="t-body-sm muted">
-            QRIS dinamis akan dibuat otomatis dengan nominal tepat (plus kode unik bila aktif) dan diverifikasi manual oleh admin setelah Anda mengonfirmasi pembayaran.
+            {tr('A dynamic QRIS code will be generated with the exact amount (plus a unique code if enabled) and verified manually by an admin after you confirm payment.', 'QRIS dinamis akan dibuat otomatis dengan nominal tepat (plus kode unik bila aktif) dan diverifikasi manual oleh admin setelah Anda mengonfirmasi pembayaran.')}
           </p>
         {:else}
           <label class="field">
-            <span class="field__label field__label--sm">Nomor WhatsApp / HP (wajib)</span>
+            <span class="field__label field__label--sm">{tr('WhatsApp / Phone Number (required)', 'Nomor WhatsApp / HP (wajib)')}</span>
             <input class="input" type="tel" bind:value={mobile} placeholder="081234567890" required />
           </label>
         {/if}
 
         <label class="field">
-          <span class="field__label field__label--sm">Email Struk {isManualChannel ? '(opsional)' : ''}</span>
-          <input class="input" type="email" bind:value={email} placeholder="nama@email.com" required={!isManualChannel} />
+          <span class="field__label field__label--sm">{tr('Receipt Email', 'Email Struk')} {isManualChannel ? tr('(optional)', '(opsional)') : ''}</span>
+          <input class="input" type="email" bind:value={email} placeholder={tr('name@email.com', 'nama@email.com')} required={!isManualChannel} />
         </label>
 
         {#if selectedChannel === 'ewallet/jenius'}
           <label class="field">
-            <span class="field__label field__label--sm">Cashtag Jenius</span>
+            <span class="field__label field__label--sm">{tr('Jenius Cashtag', 'Cashtag Jenius')}</span>
             <input class="input" type="text" bind:value={cashtag} placeholder="$username" required />
           </label>
         {/if}
 
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" disabled={submitting} onclick={onClose}>
-            Batal
+            {tr('Cancel', 'Batal')}
           </button>
           <button type="submit" class="btn btn--primary" disabled={submitting || channels.length === 0}>
-            {submitting ? 'Membuat transaksi...' : 'Lanjut Bayar'}
+            {submitting ? tr('Creating transaction...', 'Membuat transaksi...') : tr('Proceed to Payment', 'Lanjut Bayar')}
           </button>
         </div>
       </form>

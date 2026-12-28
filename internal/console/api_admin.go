@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -141,7 +142,7 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 		role = store.RoleMember
 	}
 	if !role.Valid() {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid role", Field: "role", Detail: "Peran harus owner atau member."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid role", Field: "role", Detail: trReq(r, "Role must be owner or member.", "Peran harus owner atau member.")})
 		return
 	}
 
@@ -166,7 +167,7 @@ func (s *server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request, se
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "username already exists",
 				Field:  "username",
-				Detail: "Username itu sudah dipakai. Pilih yang lain.",
+				Detail: trReq(r, "That username is already taken. Choose another one.", "Username itu sudah dipakai. Pilih yang lain."),
 			})
 			return
 		}
@@ -225,7 +226,7 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		td, terr := store.TierBySlug(s.db, rawTier)
 		if terr != nil {
 			if errors.Is(terr, store.ErrTierNotFound) {
-				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: trReq(r, "Tier not found.", "Tier tidak ditemukan.")})
 				return
 			}
 			slogError(r, terr)
@@ -280,7 +281,7 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if errors.Is(err, store.ErrTierNotFound) {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: "Tier tidak ditemukan."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Field: "tier", Detail: trReq(r, "Tier not found.", "Tier tidak ditemukan.")})
 			return
 		}
 		if errors.Is(err, store.ErrInvalid) {
@@ -336,7 +337,7 @@ func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, ses
 		if id == sess.Identity.UserID {
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "cannot disable self",
-				Detail: "Akun sendiri tidak bisa dinonaktifkan dari halaman ini.",
+				Detail: trReq(r, "You cannot disable your own account from this page.", "Akun sendiri tidak bisa dinonaktifkan dari halaman ini."),
 			})
 			return
 		}
@@ -351,7 +352,7 @@ func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, ses
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "password required",
 				Field:  "password",
-				Detail: "Kata sandi baru wajib diisi.",
+				Detail: trReq(r, "New password is required.", "Kata sandi baru wajib diisi."),
 			})
 			return
 		}
@@ -362,7 +363,7 @@ func (s *server) handleAPIUsersPatch(w http.ResponseWriter, r *http.Request, ses
 		s.sess.DestroyUser(id)
 
 	default:
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid action", Detail: "Aksi harus disable atau reset_password."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid action", Detail: trReq(r, "Action must be disable or reset_password.", "Aksi harus disable atau reset_password.")})
 		return
 	}
 
@@ -387,7 +388,7 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 	if id == sess.Identity.UserID {
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "cannot delete self",
-			Detail: "Akun sendiri tidak bisa dihapus permanen dari halaman ini.",
+			Detail: trReq(r, "You cannot permanently delete your own account from this page.", "Akun sendiri tidak bisa dihapus permanen dari halaman ini."),
 		})
 		return
 	}
@@ -401,7 +402,7 @@ func (s *server) handleAPIUsersDelete(w http.ResponseWriter, r *http.Request, se
 		case errors.Is(err, store.ErrLastOwner):
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "last owner",
-				Detail: "Tidak dapat menghapus owner aktif terakhir.",
+				Detail: trReq(r, "Cannot delete the last active owner account.", "Tidak dapat menghapus owner aktif terakhir."),
 			})
 		default:
 			slogError(r, fmt.Errorf("console: api hapus user permanen: %w", err))
@@ -501,7 +502,7 @@ func (s *server) writeAPIUserUpdateErr(w http.ResponseWriter, r *http.Request, e
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "invalid password",
 			Field:  "password",
-			Detail: "Kata sandi terlalu pendek. Minimal 8 karakter.",
+			Detail: trReq(r, "Password is too short. Minimum 8 characters.", "Kata sandi terlalu pendek. Minimal 8 karakter."),
 		})
 	default:
 		slogError(r, fmt.Errorf("console: api ubah user: %w", err))
@@ -662,20 +663,20 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 				// Klien lama boleh tidak mengirim policy baru; nilai tersimpan dipertahankan.
 				continue
 			}
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: "Nilai wajib diisi."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: trReq(r, "Value is required.", "Nilai wajib diisi.")})
 			return
 		}
 		if store.IsBooleanSetting(in.key) {
 			v := *in.val
 			if v != 0 && v != 1 {
-				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: "Nilai harus 0 atau 1."})
+				writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid setting", Field: in.key, Detail: trReq(r, "Value must be 0 or 1.", "Nilai harus 0 atau 1.")})
 				return
 			}
 			values[in.key] = strconv.Itoa(v)
 			continue
 		}
 		if *in.val < 1 {
-			detail := "Nilai tidak valid."
+			detail := trReq(r, "Invalid value.", "Nilai tidak valid.")
 			if f, ok := flashFieldText[in.key]; ok {
 				detail = f.Text
 			}
@@ -708,9 +709,13 @@ func (s *server) handleAPISettingsPut(w http.ResponseWriter, r *http.Request, _ 
 				}
 				if *v < minV || *v > maxV {
 					writeJSON(w, http.StatusBadRequest, apiError{
-						Error:  "invalid setting",
-						Field:  "tier_templates." + prefix + "." + suffix,
-						Detail: fmt.Sprintf("Nilai harus antara %d dan %d.", minV, maxV),
+						Error: "invalid setting",
+						Field: "tier_templates." + prefix + "." + suffix,
+						Detail: trReq(
+							r,
+							fmt.Sprintf("Value must be between %d and %d.", minV, maxV),
+							fmt.Sprintf("Nilai harus antara %d dan %d.", minV, maxV),
+						),
 					})
 					return false
 				}
@@ -815,9 +820,9 @@ func (s *server) r2StorageUsage() (apiR2StorageUsage, error) {
 	}, nil
 }
 
-// handleAPIStats mengembalikan KPI ringkasan, seri 7 hari, dan IP paling aktif
-// dari view model yang sama dengan halaman /admin.
-func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+// handleAPIStats mengembalikan KPI ringkasan, seri 7 hari, IP paling aktif,
+// serta statistik pemutaran global lintas klien (native player, web, OpenSubsonic, addon).
+func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	v := s.views()
 	p, err := v.ringkasan(r)
 	if err != nil {
@@ -860,6 +865,22 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		})
 	}
 
+	periodRaw := r.URL.Query().Get("period")
+	if strings.TrimSpace(periodRaw) == "" {
+		periodRaw = "week"
+	}
+	period := store.NormalizeStatsPeriod(periodRaw)
+	tzOffset := clampInt(atoiDefault(r.URL.Query().Get("tz_offset"), 420), -720, 840)
+	loc := store.ResolveStatsLocation(r.URL.Query().Get("tz"), tzOffset)
+	viewerID := int64(0)
+	if u != nil {
+		viewerID = u.ID
+	}
+	pb, pbErr := store.GetGlobalPlaybackStats(s.db, viewerID, 10, period, loc, s.now())
+	if pbErr != nil {
+		slogError(r, pbErr)
+	}
+
 	payload := map[string]any{
 		"keys": map[string]int64{
 			"total":   vm.Total,
@@ -884,6 +905,207 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 	}
 	if r2Err == nil {
 		payload["r2_storage"] = r2Usage
+	}
+	if pbErr == nil && pb != nil {
+		activeStreams, liveMem := s.live.snapshot(viewerID)
+		mergedMap := make(map[int64]store.ActiveListenerStat, len(pb.ActiveListeners)+len(liveMem))
+		for _, a := range pb.ActiveListeners {
+			mergedMap[a.UserID] = a
+		}
+		for _, a := range liveMem {
+			if cur, ok := mergedMap[a.UserID]; ok {
+				if a.ActiveStream || a.LastActiveAt >= cur.LastActiveAt {
+					if a.TrackTitle == "" && cur.TrackTitle != "" && a.LastActiveAt <= cur.LastActiveAt {
+						a.TrackTitle = cur.TrackTitle
+						a.TrackArtist = cur.TrackArtist
+					}
+					a.ActiveStream = a.ActiveStream || cur.ActiveStream
+					mergedMap[a.UserID] = a
+				}
+			} else {
+				mergedMap[a.UserID] = a
+			}
+		}
+		type apiActiveListener struct {
+			UserID       int64  `json:"user_id"`
+			Username     string `json:"username"`
+			DisplayName  string `json:"display_name"`
+			SourceClient string `json:"source_client"`
+			LastActiveAt int64  `json:"last_active_at"`
+			TrackTitle   string `json:"track_title,omitempty"`
+			TrackArtist  string `json:"track_artist,omitempty"`
+			ActiveStream bool   `json:"active_stream"`
+		}
+		activeList := make([]apiActiveListener, 0, len(mergedMap))
+		for _, a := range mergedMap {
+			activeList = append(activeList, apiActiveListener{
+				UserID:       a.UserID,
+				Username:     a.Username,
+				DisplayName:  a.DisplayName,
+				SourceClient: a.SourceClient,
+				LastActiveAt: a.LastActiveAt,
+				TrackTitle:   a.TrackTitle,
+				TrackArtist:  a.TrackArtist,
+				ActiveStream: a.ActiveStream,
+			})
+		}
+		sort.Slice(activeList, func(i, j int) bool {
+			if activeList[i].ActiveStream != activeList[j].ActiveStream {
+				return activeList[i].ActiveStream
+			}
+			return activeList[i].LastActiveAt > activeList[j].LastActiveAt
+		})
+
+		type apiPBArtist struct {
+			Artist string  `json:"artist"`
+			Plays  int64   `json:"plays"`
+			Ratio  float64 `json:"ratio"`
+		}
+		type apiPBAlbum struct {
+			Album    string  `json:"album"`
+			Artist   string  `json:"artist"`
+			Plays    int64   `json:"plays"`
+			ListenMS int64   `json:"listen_ms"`
+			Ratio    float64 `json:"ratio"`
+		}
+		type apiPBSong struct {
+			ID        string `json:"id"`
+			Title     string `json:"title"`
+			Artist    string `json:"artist"`
+			Album     string `json:"album"`
+			CoverHash string `json:"cover_hash,omitempty"`
+			CoverURL  string `json:"cover_url,omitempty"`
+			Codec     string `json:"codec"`
+			BitDepth  int    `json:"bit_depth,omitempty"`
+			SampleHz  int    `json:"sample_rate,omitempty"`
+			Plays     int64  `json:"plays"`
+		}
+		type apiPBSource struct {
+			Source   string  `json:"source"`
+			Plays    int64   `json:"plays"`
+			ListenMS int64   `json:"listen_ms"`
+			Users    int64   `json:"users"`
+			Ratio    float64 `json:"ratio"`
+		}
+		type apiPBSeries struct {
+			Key           string `json:"key"`
+			Label         string `json:"label"`
+			Plays         int64  `json:"plays"`
+			ListenMS      int64  `json:"listen_ms"`
+			HiResPlays    int64  `json:"hires_plays"`
+			HiResListenMS int64  `json:"hires_listen_ms"`
+		}
+
+		artists := make([]apiPBArtist, 0, len(pb.TopArtists))
+		for _, a := range pb.TopArtists {
+			artists = append(artists, apiPBArtist{Artist: a.Artist, Plays: a.Plays, Ratio: a.Ratio})
+		}
+		albums := make([]apiPBAlbum, 0, len(pb.TopAlbums))
+		for _, a := range pb.TopAlbums {
+			albums = append(albums, apiPBAlbum{Album: a.Album, Artist: a.Artist, Plays: a.Plays, ListenMS: a.ListenMS, Ratio: a.Ratio})
+		}
+		songs := make([]apiPBSong, 0, len(pb.TopSongs))
+		for _, it := range pb.TopSongs {
+			coverURL := ""
+			if it.Track.CoverHash != "" {
+				coverURL = "/api/v1/covers/" + it.Track.CoverHash
+			}
+			songs = append(songs, apiPBSong{
+				ID:        it.Track.ID,
+				Title:     it.Track.Title,
+				Artist:    it.Track.Artist,
+				Album:     it.Track.Album,
+				CoverHash: it.Track.CoverHash,
+				CoverURL:  coverURL,
+				Codec:     it.Track.Codec,
+				BitDepth:  it.Track.BitDepth,
+				SampleHz:  it.Track.SampleRate,
+				Plays:     it.Plays,
+			})
+		}
+		sources := make([]apiPBSource, 0, len(pb.Sources)+1)
+		for _, src := range pb.Sources {
+			sources = append(sources, apiPBSource{
+				Source:   src.Source,
+				Plays:    src.Plays,
+				ListenMS: src.ListenMS,
+				Users:    src.Users,
+				Ratio:    src.Ratio,
+			})
+		}
+		if vm.TracksToday > 0 {
+			sources = append(sources, apiPBSource{
+				Source: "addon",
+				Plays:  vm.TracksToday,
+				Users:  vm.UniqueIPs,
+			})
+		}
+		var maxSrc int64
+		for _, src := range sources {
+			if src.Plays > maxSrc {
+				maxSrc = src.Plays
+			}
+		}
+		if maxSrc > 0 {
+			for i := range sources {
+				sources[i].Ratio = float64(sources[i].Plays) / float64(maxSrc)
+			}
+		}
+		sort.Slice(sources, func(i, j int) bool {
+			return sources[i].Plays > sources[j].Plays
+		})
+
+		pbSeries := make([]apiPBSeries, 0, len(pb.Series))
+		for _, pt := range pb.Series {
+			pbSeries = append(pbSeries, apiPBSeries{
+				Key:           pt.Key,
+				Label:         pt.Label,
+				Plays:         pt.Plays,
+				ListenMS:      pt.ListenMS,
+				HiResPlays:    pt.HiResPlays,
+				HiResListenMS: pt.HiResListenMS,
+			})
+		}
+
+		payload["playback"] = map[string]any{
+			"period":             string(pb.Period),
+			"total_plays":        pb.TotalPlays,
+			"today_plays":        pb.TodayPlays,
+			"addon_tracks_today": vm.TracksToday,
+			"combined_today":     pb.TodayPlays + vm.TracksToday,
+			"total_listen_ms":    pb.TotalListenMS,
+			"today_listen_ms":    pb.TodayListenMS,
+			"today_active_users": pb.TodayActiveUsers,
+			"unique_tracks":      pb.UniqueTracks,
+			"unique_artists":     pb.UniqueArtists,
+			"unique_albums":      pb.UniqueAlbums,
+			"unique_listeners":   pb.UniqueListeners,
+			"global_plays":       pb.GlobalPlays,
+			"global_listen_ms":   pb.GlobalListenMS,
+			"vault_plays":        pb.VaultPlays,
+			"vault_listen_ms":    pb.VaultListenMS,
+			"hires_plays":        pb.HiResPlays,
+			"lossless_plays":     pb.LosslessPlays,
+			"hires_pct":          pb.HiResPct,
+			"lossless_pct":       pb.LosslessPct,
+			"peak_hour":          pb.PeakHour,
+			"peak_hour_plays":    pb.PeakHourPlays,
+			"top_album":          pb.TopAlbum,
+			"top_album_artist":   pb.TopAlbumArtist,
+			"top_album_plays":    pb.TopAlbumPlays,
+			"top_artists":        artists,
+			"top_albums":         albums,
+			"top_songs":          songs,
+			"sources":            sources,
+			"series":             pbSeries,
+			"live": map[string]any{
+				"active_streams":   activeStreams,
+				"active_users":     len(activeList),
+				"active_listeners": activeList,
+				"window_seconds":   int64(liveListenerTTL / time.Second),
+				"updated_at":       s.now().Unix(),
+			},
+		}
 	}
 	writeJSON(w, http.StatusOK, payload)
 }

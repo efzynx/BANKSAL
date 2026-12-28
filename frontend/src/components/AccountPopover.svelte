@@ -1,6 +1,8 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import LangSwitcher from './LangSwitcher.svelte';
   import { apiAssetUrl, ApiError, type ApiSessionAccount } from '../lib/api';
+  import { tr } from '../lib/i18n.svelte';
   import {
     session,
     switchAccount,
@@ -66,7 +68,7 @@
       const res = await switchAccount(acct.id);
       resetAccountScopedStores();
       onClose();
-      showToast(`Beralih ke @${res.user?.username || acct.username}.`, 'success');
+      showToast(tr(`Switched to @${res.user?.username || acct.username}.`, `Beralih ke @${res.user?.username || acct.username}.`), 'success');
       if (res.user?.role === 'owner') {
         void resumeStorageJob();
       }
@@ -79,7 +81,7 @@
         applySessionPayload(err.session);
       }
       showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Gagal beralih akun.',
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to switch account.', 'Gagal beralih akun.'),
         'error',
       );
     } finally {
@@ -97,14 +99,20 @@
       if (!res.authenticated) {
         resetAccountScopedStores();
         onClose();
-        showToast('Sesi diakhiri.', 'info');
+        showToast(tr('Signed out.', 'Sesi diakhiri.'), 'info');
         navigate('/masuk', { replace: true });
         return;
       }
       if (wasActive) {
         resetAccountScopedStores();
         onClose();
-        showToast(`Keluar dari @${acct.username}. Beralih ke @${res.user?.username}.`, 'info');
+        showToast(
+          tr(
+            `Signed out of @${acct.username}. Switched to @${res.user?.username}.`,
+            `Keluar dari @${acct.username}. Beralih ke @${res.user?.username}.`,
+          ),
+          'info',
+        );
         if (res.user?.role === 'owner') {
           void resumeStorageJob();
         }
@@ -113,11 +121,11 @@
           navigate('/app/player', { replace: true });
         }
       } else {
-        showToast(`@${acct.username} dikeluarkan dari sesi.`, 'info');
+        showToast(tr(`@${acct.username} removed from session.`, `@${acct.username} dikeluarkan dari sesi.`), 'info');
       }
     } catch (err) {
       showToast(
-        err instanceof ApiError ? err.detail || err.message : 'Gagal mengeluarkan akun.',
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to remove account.', 'Gagal mengeluarkan akun.'),
         'error',
       );
     } finally {
@@ -132,7 +140,7 @@
       resetAccountScopedStores();
       await signOut();
       onClose();
-      showToast('Semua sesi diakhiri.', 'info');
+      showToast(tr('All sessions signed out.', 'Semua sesi diakhiri.'), 'info');
       navigate('/masuk', { replace: true });
     } finally {
       busyId = null;
@@ -160,13 +168,16 @@
     class="acct-pop"
     class:acct-pop--topbar={placement === 'topbar'}
     role="dialog"
-    aria-label="Menu akun dan perpindahan akun"
+    aria-label={tr('Account menu and account switching', 'Menu akun dan perpindahan akun')}
   >
     <div class="acct-pop__head">
-      <span class="acct-pop__title">Kelola Akun</span>
-      <button type="button" class="acct-pop__close" aria-label="Tutup menu akun" onclick={onClose}>
-        <Icon name="close" size={13} />
-      </button>
+      <span class="acct-pop__title">{tr('Accounts', 'Kelola Akun')}</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <LangSwitcher />
+        <button type="button" class="acct-pop__close" aria-label={tr('Close account menu', 'Tutup menu akun')} onclick={onClose}>
+          <Icon name="close" size={13} />
+        </button>
+      </div>
     </div>
 
     {#if activeAccount || session.user}
@@ -191,12 +202,12 @@
             </span>
           </span>
         </span>
-        <span class="acct-active-dot" title="Akun aktif" aria-hidden="true"></span>
+        <span class="acct-active-dot" title={tr('Active account', 'Akun aktif')} aria-hidden="true"></span>
       </button>
     {/if}
 
     {#if otherAccounts.length > 0}
-      <div class="acct-section-label">Beralih Akun ({otherAccounts.length})</div>
+      <div class="acct-section-label">{tr(`Switch Account (${otherAccounts.length})`, `Beralih Akun (${otherAccounts.length})`)}</div>
       <div class="acct-list">
         {#each otherAccounts as acct (acct.id)}
           <div class="acct-row">
@@ -227,8 +238,8 @@
             <button
               type="button"
               class="acct-remove-btn"
-              title={`Keluarkan @${acct.username}`}
-              aria-label={`Keluarkan akun @${acct.username} dari sesi`}
+              title={tr(`Sign out @${acct.username}`, `Keluarkan @${acct.username}`)}
+              aria-label={tr(`Remove @${acct.username} from session`, `Keluarkan akun @${acct.username} dari sesi`)}
               disabled={busyId !== null}
               onclick={(e) => void handleRemoveOne(acct, e)}
             >
@@ -245,10 +256,10 @@
         class="btn btn--primary btn--block acct-cta"
         disabled={busyId !== null || !canAddMore}
         onclick={goAddAccount}
-        title={canAddMore ? 'Masuk ke akun lain tanpa keluar' : 'Maksimal 5 akun per sesi'}
+        title={canAddMore ? tr('Sign in to another account without signing out', 'Masuk ke akun lain tanpa keluar') : tr('Maximum 5 accounts per session', 'Maksimal 5 akun per sesi')}
       >
         <Icon name="person_add" size={15} />
-        <span>{canAddMore ? 'Tambah Akun' : 'Batas 5 Akun Tercapai'}</span>
+        <span>{canAddMore ? tr('Add Account', 'Tambah Akun') : tr('5-Account Limit Reached', 'Batas 5 Akun Tercapai')}</span>
       </button>
       <button
         type="button"
@@ -257,7 +268,7 @@
         onclick={goProfile}
       >
         <Icon name="person" size={15} />
-        <span>Buka Profil &amp; Akun</span>
+        <span>{tr('Profile & Account', 'Buka Profil & Akun')}</span>
       </button>
     </div>
 
@@ -270,7 +281,7 @@
           onclick={() => void handleRemoveOne(activeAccount!)}
         >
           <Icon name="logout" size={14} />
-          <span>Keluar dari @{activeAccount.username}</span>
+          <span>{tr(`Sign out @${activeAccount.username}`, `Keluar dari @${activeAccount.username}`)}</span>
         </button>
         <button
           type="button"
@@ -278,7 +289,7 @@
           disabled={busyId !== null}
           onclick={() => void handleLogoutAll()}
         >
-          Keluar semua ({totalAccounts})
+          {tr(`Sign out all (${totalAccounts})`, `Keluar semua (${totalAccounts})`)}
         </button>
       {:else}
         <button
@@ -288,7 +299,7 @@
           onclick={() => void handleLogoutAll()}
         >
           <Icon name="logout" size={14} />
-          <span>{busyId === 'logout' ? 'Mengakhiri sesi...' : 'Keluar'}</span>
+          <span>{busyId === 'logout' ? tr('Signing out...', 'Mengakhiri sesi...') : tr('Sign Out', 'Keluar')}</span>
         </button>
       {/if}
     </div>

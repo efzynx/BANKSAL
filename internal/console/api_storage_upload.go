@@ -234,7 +234,7 @@ func (s *server) handleAPIStorageUploadInit(w http.ResponseWriter, r *http.Reque
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Unggah web hanya tersedia saat R2 terkonfigurasi.",
+			Detail: trReq(r, "Web upload is only available when R2 is configured.", "Unggah web hanya tersedia saat R2 terkonfigurasi."),
 		})
 		return
 	}
@@ -255,15 +255,19 @@ func (s *server) handleAPIStorageUploadInit(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "unsupported file",
 			Field:  "filename",
-			Detail: "Hanya berkas .flac, .m4a, atau .alac yang didukung.",
+			Detail: trReq(r, "Only .flac, .m4a, or .alac files are supported.", "Hanya berkas .flac, .m4a, atau .alac yang didukung."),
 		})
 		return
 	}
 	if body.SizeBytes <= 0 || body.SizeBytes > uploadMaxFileSize {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "invalid size",
-			Field:  "size_bytes",
-			Detail: fmt.Sprintf("Ukuran berkas harus antara 1 byte sampai %d MB.", uploadMaxFileSize>>20),
+			Error: "invalid size",
+			Field: "size_bytes",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("File size must be between 1 byte and %d MB.", uploadMaxFileSize>>20),
+				fmt.Sprintf("Ukuran berkas harus antara 1 byte sampai %d MB.", uploadMaxFileSize>>20),
+			),
 		})
 		return
 	}
@@ -272,7 +276,7 @@ func (s *server) handleAPIStorageUploadInit(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "invalid prefix",
 			Field:  "prefix",
-			Detail: "Prefix folder tidak boleh memuat '..'.",
+			Detail: trReq(r, "Folder prefix must not contain '..'.", "Prefix folder tidak boleh memuat '..'."),
 		})
 		return
 	}
@@ -305,14 +309,14 @@ func (s *server) handleAPIStorageUploadChunk(w http.ResponseWriter, r *http.Requ
 	offsetRaw := strings.TrimSpace(r.URL.Query().Get("offset"))
 	offset, err := strconv.ParseInt(offsetRaw, 10, 64)
 	if err != nil || offset < 0 {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid offset", Detail: "Parameter offset tidak valid."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid offset", Detail: trReq(r, "Invalid offset parameter.", "Parameter offset tidak valid.")})
 		return
 	}
 
 	u, err := s.uploads.acquire(id, sess.Token)
 	if err != nil {
 		if errors.Is(err, errUploadBusy) {
-			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy", Detail: "Potongan sebelumnya masih diproses."})
+			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy", Detail: trReq(r, "The previous chunk is still being processed.", "Potongan sebelumnya masih diproses.")})
 			return
 		}
 		writeJSON(w, http.StatusNotFound, apiError{Error: "upload not found"})
@@ -326,8 +330,12 @@ func (s *server) handleAPIStorageUploadChunk(w http.ResponseWriter, r *http.Requ
 
 	if offset != u.received {
 		writeJSON(w, http.StatusConflict, apiError{
-			Error:  "offset mismatch",
-			Detail: fmt.Sprintf("Offset diharapkan %d, diterima %d.", u.received, offset),
+			Error: "offset mismatch",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("Expected offset %d, received %d.", u.received, offset),
+				fmt.Sprintf("Offset diharapkan %d, diterima %d.", u.received, offset),
+			),
 		})
 		return
 	}
@@ -363,14 +371,14 @@ func (s *server) handleAPIStorageUploadChunk(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if n == 0 {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "empty chunk", Detail: "Potongan unggahan kosong."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "empty chunk", Detail: trReq(r, "Upload chunk is empty.", "Potongan unggahan kosong.")})
 		return
 	}
 	if n > maxRead {
 		_ = f.Truncate(offset)
 		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{
 			Error:  "chunk too large",
-			Detail: "Potongan melebihi batas ukuran chunk atau ukuran total berkas.",
+			Detail: trReq(r, "Chunk exceeds the maximum chunk size or total file size.", "Potongan melebihi batas ukuran chunk atau ukuran total berkas."),
 		})
 		return
 	}
@@ -399,7 +407,7 @@ func (s *server) handleAPIStorageUploadComplete(w http.ResponseWriter, r *http.R
 	u, err := s.uploads.detach(id, sess.Token)
 	if err != nil {
 		if errors.Is(err, errUploadBusy) {
-			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy", Detail: "Potongan masih ditulis; tunggu selesai lalu coba lagi."})
+			writeJSON(w, http.StatusConflict, apiError{Error: "upload busy", Detail: trReq(r, "A chunk is still being written; wait for it to finish and try again.", "Potongan masih ditulis; tunggu selesai lalu coba lagi.")})
 			return
 		}
 		writeJSON(w, http.StatusNotFound, apiError{Error: "upload not found"})
@@ -409,8 +417,12 @@ func (s *server) handleAPIStorageUploadComplete(w http.ResponseWriter, r *http.R
 
 	if u.received != u.totalSize {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "incomplete upload",
-			Detail: fmt.Sprintf("Unggahan belum lengkap (%d dari %d byte).", u.received, u.totalSize),
+			Error: "incomplete upload",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("Upload is incomplete (%d of %d bytes).", u.received, u.totalSize),
+				fmt.Sprintf("Unggahan belum lengkap (%d dari %d byte).", u.received, u.totalSize),
+			),
 		})
 		return
 	}

@@ -323,14 +323,18 @@ func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request
 	if filename == "" || !library.IsAudioFilename(filename) {
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "unsupported format",
-			Detail: "Hanya menerima berkas audio .flac, .m4a, atau .alac.",
+			Detail: trReq(r, "Only .flac, .m4a, or .alac audio files are accepted.", "Hanya menerima berkas audio .flac, .m4a, atau .alac."),
 		})
 		return
 	}
 	if body.SizeBytes <= 0 || body.SizeBytes > uploadMaxFileSize {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "invalid size",
-			Detail: fmt.Sprintf("Ukuran berkas harus 1 byte hingga %d MiB.", uploadMaxFileSize>>20),
+			Error: "invalid size",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("File size must be between 1 byte and %d MiB.", uploadMaxFileSize>>20),
+				fmt.Sprintf("Ukuran berkas harus 1 byte hingga %d MiB.", uploadMaxFileSize>>20),
+			),
 		})
 		return
 	}
@@ -341,7 +345,7 @@ func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request
 		if s.blob == nil || !s.cfg.R2Configured() {
 			writeJSON(w, http.StatusServiceUnavailable, apiError{
 				Error:  "storage unavailable",
-				Detail: "Unggah Vault Pribadi membutuhkan storage R2 utama yang aktif.",
+				Detail: trReq(r, "Personal Vault uploads require an active primary R2 storage backend.", "Unggah Vault Pribadi membutuhkan storage R2 utama yang aktif."),
 			})
 			return
 		}
@@ -353,7 +357,7 @@ func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request
 		if !u.IsOwner() && !tierDef.VaultUnlimited && used+body.SizeBytes > u.StorageQuotaBytes {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "quota exceeded",
-				Detail: "Kuota penyimpanan Vault Pribadi Anda tidak mencukupi. Upgrade tier atau gunakan BYO R2.",
+				Detail: trReq(r, "Your Personal Vault storage quota is insufficient. Upgrade your tier or use BYO R2.", "Kuota penyimpanan Vault Pribadi Anda tidak mencukupi. Upgrade tier atau gunakan BYO R2."),
 			})
 			return
 		}
@@ -361,7 +365,7 @@ func (s *server) handleAPIVaultUploadInit(w http.ResponseWriter, r *http.Request
 		if !u.BYOActive(s.now().Unix()) {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "byo not enabled",
-				Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+				Detail: trReq(r, "BYO R2 is not enabled on your account.", "Fitur BYO R2 belum aktif pada akun Anda."),
 			})
 			return
 		}
@@ -417,8 +421,12 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 	offset, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("offset")), 10, 64)
 	if err != nil || offset != up.received {
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":    "offset mismatch",
-			"detail":   fmt.Sprintf("Offset diharapkan %d.", up.received),
+			"error": "offset mismatch",
+			"detail": trReq(
+				r,
+				fmt.Sprintf("Expected offset %d.", up.received),
+				fmt.Sprintf("Offset diharapkan %d.", up.received),
+			),
 			"received": up.received,
 		})
 		return
@@ -458,14 +466,14 @@ func (s *server) handleAPIVaultUploadChunk(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if n == 0 {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "empty chunk", Detail: "Potongan unggahan kosong."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "empty chunk", Detail: trReq(r, "Upload chunk is empty.", "Potongan unggahan kosong.")})
 		return
 	}
 	if n > maxRead {
 		_ = f.Truncate(offset)
 		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{
 			Error:  "chunk too large",
-			Detail: "Potongan melebihi batas ukuran chunk atau ukuran total berkas.",
+			Detail: trReq(r, "Chunk exceeds the maximum chunk size or total file size.", "Potongan melebihi batas ukuran chunk atau ukuran total berkas."),
 		})
 		return
 	}
@@ -529,7 +537,7 @@ func (s *server) handleAPIVaultUploadComplete(w http.ResponseWriter, r *http.Req
 		if curUser, uerr := store.UserByID(s.db, u.ID); uerr != nil || !curUser.BYOActive(s.now().Unix()) {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "byo not enabled",
-				Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+				Detail: trReq(r, "BYO R2 is not enabled on your account.", "Fitur BYO R2 belum aktif pada akun Anda."),
 			})
 			return
 		}
@@ -711,7 +719,7 @@ func (s *server) handleAPIBYOPut(w http.ResponseWriter, r *http.Request, _ auth.
 	if !u.BYOActive(s.now().Unix()) {
 		writeJSON(w, http.StatusForbidden, apiError{
 			Error:  "byo not enabled",
-			Detail: "Fitur BYO R2 belum aktif pada akun Anda.",
+			Detail: trReq(r, "BYO R2 is not enabled on your account.", "Fitur BYO R2 belum aktif pada akun Anda."),
 		})
 		return
 	}
@@ -719,7 +727,7 @@ func (s *server) handleAPIBYOPut(w http.ResponseWriter, r *http.Request, _ auth.
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "encryption unavailable",
-			Detail: "Server belum mengatur BANKSAL_ENCRYPTION_KEY.",
+			Detail: trReq(r, "The server has not configured BANKSAL_ENCRYPTION_KEY.", "Server belum mengatur BANKSAL_ENCRYPTION_KEY."),
 		})
 		return
 	}
@@ -750,7 +758,7 @@ func (s *server) handleAPIBYOPut(w http.ResponseWriter, r *http.Request, _ auth.
 	if bucket == "" || ak == "" || sk == "" {
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "incomplete credentials",
-			Detail: "bucket, access_key, dan secret_key wajib diisi.",
+			Detail: trReq(r, "bucket, access_key, and secret_key are required.", "bucket, access_key, dan secret_key wajib diisi."),
 		})
 		return
 	}
@@ -991,7 +999,7 @@ func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !store.ValidTrackVisibility(body.Visibility) {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid visibility", Field: "visibility", Detail: "Visibilitas harus private, public_stream, atau public_download."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid visibility", Field: "visibility", Detail: trReq(r, "Visibility must be private, public_stream, or public_download.", "Visibilitas harus private, public_stream, atau public_download.")})
 		return
 	}
 	changed, err := store.SetTracksVisibility(s.db, u.ID, body.TrackIDs, body.Visibility)
@@ -1000,7 +1008,7 @@ func (s *server) handleAPIVaultVisibility(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "byo_stream_only_unsupported",
 				Field:  "visibility",
-				Detail: "Lagu di BYO R2 tidak mendukung Public stream-only. Gunakan Private atau Public download.",
+				Detail: trReq(r, "BYO R2 tracks do not support Public stream-only. Use Private or Public download.", "Lagu di BYO R2 tidak mendukung Public stream-only. Gunakan Private atau Public download."),
 			})
 			return
 		}

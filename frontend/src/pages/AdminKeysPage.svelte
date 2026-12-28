@@ -22,6 +22,7 @@
   import { router } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { rp } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
 
   const PAGE_SIZE = 10;
 
@@ -152,7 +153,7 @@
       pages = res.pages;
       limits = res.limits;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar API key.';
+      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load API keys.', 'Gagal memuat daftar API key.');
     } finally {
       loading = false;
     }
@@ -197,11 +198,11 @@
 
     const note = createName.trim();
     if (!note) {
-      createError = 'Nama addon wajib diisi.';
+      createError = tr('Addon name is required.', 'Nama addon wajib diisi.');
       return;
     }
     if ([...note].length > 40) {
-      createError = 'Nama addon maksimal 40 karakter.';
+      createError = tr('Addon name must be 40 characters or fewer.', 'Nama addon maksimal 40 karakter.');
       return;
     }
 
@@ -217,7 +218,7 @@
     if (createTracks.trim() !== '') {
       const n = Number(createTracks);
       if (!Number.isInteger(n) || n < 0 || n > limits.max_per_key) {
-        createError = `Kuota track harus 0..${limits.max_per_key}.`;
+        createError = tr(`Track quota must be 0..${limits.max_per_key}.`, `Kuota track harus 0..${limits.max_per_key}.`);
         return;
       }
       if (createTier || n > 0) payload.daily_tracks = n;
@@ -225,7 +226,7 @@
     if (createGB.trim() !== '') {
       const g = Number(createGB.replace(',', '.'));
       if (!Number.isFinite(g) || g < 0 || g > limits.budget_gb) {
-        createError = `Batas data harian maksimal ${limits.budget_gb} GB.`;
+        createError = tr(`Daily data limit cannot exceed ${limits.budget_gb} GB.`, `Batas data harian maksimal ${limits.budget_gb} GB.`);
         return;
       }
       if (createTier || g > 0) payload.daily_gb = g;
@@ -233,7 +234,7 @@
     if (createSlots.trim() !== '') {
       const s = Number(createSlots);
       if (!Number.isInteger(s) || s < 0 || s > 64) {
-        createError = 'Stream bersamaan harus 0..64.';
+        createError = tr('Concurrent streams must be 0..64.', 'Stream bersamaan harus 0..64.');
         return;
       }
       if (createTier || s > 0) payload.slots = s;
@@ -247,7 +248,7 @@
       issued = { plain: res.plain, name: res.key.name, days: res.key.days_total || limits.days };
       await load(1);
     } catch (err) {
-      createError = err instanceof ApiError ? err.detail || err.message : 'Gagal menerbitkan key.';
+      createError = err instanceof ApiError ? err.detail || err.message : tr('Failed to issue API key.', 'Gagal menerbitkan key.');
     } finally {
       createBusy = false;
     }
@@ -271,7 +272,7 @@
 
     const note = editName.trim();
     if ([...note].length > 40) {
-      editError = 'Nama addon maksimal 40 karakter.';
+      editError = tr('Addon name must be 40 characters or fewer.', 'Nama addon maksimal 40 karakter.');
       return;
     }
 
@@ -287,21 +288,21 @@
     if (editDays.trim() !== '') {
       const d = Number(editDays);
       if (!Number.isInteger(d) || d < 1 || d > limits.days) {
-        editError = `Masa berlaku harus 1..${limits.days} hari.`;
+        editError = tr(`Validity must be 1..${limits.days} days.`, `Masa berlaku harus 1..${limits.days} hari.`);
         return;
       }
       patch.days = d;
     }
     if (!Number.isInteger(patch.daily_tracks) || (patch.daily_tracks ?? 0) < 0 || (patch.daily_tracks ?? 0) > limits.max_per_key) {
-      editError = `Kuota track harus 0..${limits.max_per_key}.`;
+      editError = tr(`Track quota must be 0..${limits.max_per_key}.`, `Kuota track harus 0..${limits.max_per_key}.`);
       return;
     }
     if (!Number.isFinite(patch.daily_gb) || (patch.daily_gb ?? 0) < 0 || (patch.daily_gb ?? 0) > limits.budget_gb) {
-      editError = `Batas data harian maksimal ${limits.budget_gb} GB.`;
+      editError = tr(`Daily data limit cannot exceed ${limits.budget_gb} GB.`, `Batas data harian maksimal ${limits.budget_gb} GB.`);
       return;
     }
     if (!Number.isInteger(patch.slots) || (patch.slots ?? 0) < 0 || (patch.slots ?? 0) > 64) {
-      editError = 'Stream bersamaan harus 0..64.';
+      editError = tr('Concurrent streams must be 0..64.', 'Stream bersamaan harus 0..64.');
       return;
     }
 
@@ -310,10 +311,10 @@
     try {
       await api.patchKey(editTarget.id, patch);
       editTarget = null;
-      showToast('Perubahan disimpan.', 'success');
+      showToast(tr('Changes saved.', 'Perubahan disimpan.'), 'success');
       await load(page);
     } catch (err) {
-      editError = err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan perubahan.';
+      editError = err instanceof ApiError ? err.detail || err.message : tr('Failed to save changes.', 'Gagal menyimpan perubahan.');
     } finally {
       editBusy = false;
     }
@@ -325,10 +326,10 @@
     try {
       await api.deleteKey(deleteTarget.id);
       deleteTarget = null;
-      showToast('API key dihapus permanen.', 'success');
+      showToast(tr('API key permanently deleted.', 'API key dihapus permanen.'), 'success');
       await load(page);
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'Gagal menghapus key.', 'error');
+      showToast(err instanceof ApiError ? err.message : tr('Failed to delete API key.', 'Gagal menghapus key.'), 'error');
     } finally {
       deleteBusy = false;
     }
@@ -340,10 +341,10 @@
     try {
       const res = await api.revokeAllKeys();
       revokeAllOpen = false;
-      showToast(`${rp(res.revoked)} API key dicabut.`, 'success');
+      showToast(tr(`${rp(res.revoked)} API keys revoked.`, `${rp(res.revoked)} API key dicabut.`), 'success');
       await load(page);
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'Gagal mencabut semua key.', 'error');
+      showToast(err instanceof ApiError ? err.message : tr('Failed to revoke all keys.', 'Gagal mencabut semua key.'), 'error');
     } finally {
       revokeAllBusy = false;
     }
@@ -352,9 +353,9 @@
   async function copyIdentifier(val: string) {
     try {
       await navigator.clipboard.writeText(val);
-      showToast(`ID key disalin (${val}).`, 'info');
+      showToast(tr(`Key ID copied (${val}).`, `ID key disalin (${val}).`), 'info');
     } catch {
-      showToast('Gagal menyalin ke clipboard.', 'error');
+      showToast(tr('Failed to copy to clipboard.', 'Gagal menyalin ke clipboard.'), 'error');
     }
   }
 </script>
@@ -362,21 +363,21 @@
 <AppShell nav="admin" active="keys">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">API Key</h1>
+      <h1 class="t-display-lg">API Keys</h1>
       <p class="t-body-lg muted">
-        <span class="only-desktop">Terbitkan key baru, ubah status, salin, atau cabut akses tanpa mengganggu key lain.</span>
-        <span class="only-mobile">Kelola key yang terbit.</span>
+        <span class="only-desktop">{tr('Issue new keys, update limits, copy IDs, or revoke access without affecting other keys.', 'Terbitkan key baru, ubah status, salin, atau cabut akses tanpa mengganggu key lain.')}</span>
+        <span class="only-mobile">{tr('Manage issued keys.', 'Kelola key yang terbit.')}</span>
       </p>
     </div>
     <div class="row gap-8">
       <button type="button" class="btn btn--secondary only-desktop" onclick={() => (revokeAllOpen = true)}>
         <Icon name="key_off" size={15} />
-        <span>Cabut semua</span>
+        <span>{tr('Revoke all', 'Cabut semua')}</span>
       </button>
       <button type="button" class="btn btn--primary" onclick={openCreate}>
         <Icon name="add" size={15} />
-        <span class="only-desktop">Tambah API Key</span>
-        <span class="only-mobile">Tambah</span>
+        <span class="only-desktop">{tr('New API Key', 'Tambah API Key')}</span>
+        <span class="only-mobile">{tr('New', 'Tambah')}</span>
       </button>
     </div>
   </div>
@@ -397,8 +398,8 @@
             type="search"
             bind:value={query}
             oninput={handleSearchInput}
-            placeholder="Cari addon atau key..."
-            aria-label="Cari addon atau key"
+            placeholder={tr('Search addon or key...', 'Cari addon atau key...')}
+            aria-label={tr('Search addon or key', 'Cari addon atau key')}
           />
         </div>
       </div>
@@ -406,27 +407,27 @@
         <div class="select-wrap">
           <select
             class="select"
-            aria-label="Filter status"
+            aria-label={tr('Filter by status', 'Filter status')}
             bind:value={statusFilter}
             onchange={() => void load(1)}
           >
-            <option value="">Semua Status</option>
-            <option value="aktif">Aktif</option>
-            <option value="kedaluwarsa">Kedaluwarsa</option>
-            <option value="dicabut">Dicabut</option>
+            <option value="">{tr('All Statuses', 'Semua Status')}</option>
+            <option value="aktif">{tr('Active', 'Aktif')}</option>
+            <option value="kedaluwarsa">{tr('Expired', 'Kedaluwarsa')}</option>
+            <option value="dicabut">{tr('Revoked', 'Dicabut')}</option>
           </select>
           <Icon name="expand_more" size={15} />
         </div>
         <div class="select-wrap">
           <select
             class="select"
-            aria-label="Urutan daftar"
+            aria-label={tr('Sort order', 'Urutan daftar')}
             bind:value={sortBy}
             onchange={() => void load(1)}
           >
-            <option value="terbaru">Urut: terbaru</option>
-            <option value="terlama">Urut: terlama</option>
-            <option value="nama">Urut: nama</option>
+            <option value="terbaru">{tr('Sort: newest', 'Urut: terbaru')}</option>
+            <option value="terlama">{tr('Sort: oldest', 'Urut: terlama')}</option>
+            <option value="nama">{tr('Sort: name', 'Urut: nama')}</option>
           </select>
           <Icon name="expand_more" size={15} />
         </div>
@@ -436,22 +437,22 @@
     <div class="rule"></div>
 
     {#if loading}
-      <div class="loading-shell">Memuat daftar API key...</div>
+      <div class="loading-shell">{tr('Loading API keys...', 'Memuat daftar API key...')}</div>
     {:else if keys.length > 0}
       <div class="list-head only-mobile">
-        <span class="t-title-md">Semua key</span>
-        <span class="t-label-sm muted">{rp(total)} key</span>
+        <span class="t-title-md">{tr('All keys', 'Semua key')}</span>
+        <span class="t-label-sm muted">{rp(total)} {tr(total === 1 ? 'key' : 'keys', 'key')}</span>
       </div>
 
       <table class="keys-table">
-        <caption>Daftar API key terbit</caption>
+        <caption>{tr('Issued API keys', 'Daftar API key terbit')}</caption>
         <thead>
           <tr>
-            <th scope="col">Nama Addon</th>
+            <th scope="col">{tr('Addon Name', 'Nama Addon')}</th>
             <th scope="col">API Key</th>
             <th scope="col">Status</th>
-            <th scope="col">Kedaluwarsa</th>
-            <th scope="col">Aksi</th>
+            <th scope="col">{tr('Expires', 'Kedaluwarsa')}</th>
+            <th scope="col">{tr('Actions', 'Aksi')}</th>
           </tr>
         </thead>
         <tbody>
@@ -466,8 +467,8 @@
                   <button
                     type="button"
                     class="icon-btn icon-btn--ghost"
-                    title={`Salin ID key (${k.copy_value})`}
-                    aria-label={`Salin ID key ${k.name}`}
+                    title={tr(`Copy key ID (${k.copy_value})`, `Salin ID key (${k.copy_value})`)}
+                    aria-label={tr(`Copy key ID for ${k.name}`, `Salin ID key ${k.name}`)}
                     onclick={() => copyIdentifier(k.copy_value)}
                   >
                     <Icon name="content_copy" size={15} />
@@ -475,7 +476,7 @@
                   <button
                     type="button"
                     class="icon-btn icon-btn--ghost"
-                    aria-label={`Edit ${k.name}`}
+                    aria-label={tr(`Edit ${k.name}`, `Edit ${k.name}`)}
                     onclick={() => openEdit(k)}
                   >
                     <Icon name="edit" size={15} />
@@ -483,7 +484,7 @@
                   <button
                     type="button"
                     class="icon-btn icon-btn--danger"
-                    aria-label={`Hapus ${k.name}`}
+                    aria-label={tr(`Delete ${k.name}`, `Hapus ${k.name}`)}
                     onclick={() => (deleteTarget = k)}
                   >
                     <Icon name="delete" size={15} />
@@ -507,9 +508,9 @@
               <span class="key-card__meta">
                 <span class="t-label-sm muted">
                   {#if k.unlimited}
-                    Tanpa batas kuota
+                    {tr('Unlimited quota', 'Tanpa batas kuota')}
                   {:else if k.days_left > 0}
-                    Sisa {k.days_left} hari
+                    {tr(`${k.days_left} days left`, `Sisa ${k.days_left} hari`)}
                   {:else}
                     {k.expires_label}
                   {/if}
@@ -519,7 +520,7 @@
                 <button
                   type="button"
                   class="icon-btn icon-btn--sm"
-                  aria-label={`Edit ${k.name}`}
+                  aria-label={tr(`Edit ${k.name}`, `Edit ${k.name}`)}
                   onclick={() => openEdit(k)}
                 >
                   <Icon name="edit" size={15} />
@@ -527,7 +528,7 @@
                 <button
                   type="button"
                   class="icon-btn icon-btn--sm icon-btn--danger"
-                  aria-label={`Hapus ${k.name}`}
+                  aria-label={tr(`Delete ${k.name}`, `Hapus ${k.name}`)}
                   onclick={() => (deleteTarget = k)}
                 >
                   <Icon name="delete" size={15} />
@@ -542,9 +543,9 @@
       <div class="pager">
         <span class="t-label-sm muted">
           {#if pages <= 1}
-            Menampilkan {rp(toIdx)} dari {rp(total)} key
+            {tr(`Showing ${rp(toIdx)} of ${rp(total)} keys`, `Menampilkan ${rp(toIdx)} dari ${rp(total)} key`)}
           {:else}
-            Menampilkan {rp(fromIdx)}–{rp(toIdx)} dari {rp(total)} key
+            {tr(`Showing ${rp(fromIdx)}–${rp(toIdx)} of ${rp(total)} keys`, `Menampilkan ${rp(fromIdx)}–${rp(toIdx)} dari ${rp(total)} key`)}
           {/if}
         </span>
         <div class="pager__pills">
@@ -555,9 +556,9 @@
             aria-disabled={page <= 1}
             onclick={() => void load(page - 1)}
           >
-            Sebelumnya
+            {tr('Previous', 'Sebelumnya')}
           </button>
-          <span class="page-pill" aria-current="page">Halaman {page} / {pages}</span>
+          <span class="page-pill" aria-current="page">{tr(`Page ${page} / ${pages}`, `Halaman ${page} / ${pages}`)}</span>
           <button
             type="button"
             class="page-pill"
@@ -565,22 +566,22 @@
             aria-disabled={page >= pages}
             onclick={() => void load(page + 1)}
           >
-            Berikutnya
+            {tr('Next', 'Berikutnya')}
           </button>
         </div>
       </div>
     {:else if filtered}
       <EmptyState
         icon="search"
-        title="Tidak ada key yang cocok"
-        text="Coba kata kunci lain atau ubah filter status."
+        title={tr('No matching keys', 'Tidak ada key yang cocok')}
+        text={tr('Try a different keyword or adjust the status filter.', 'Coba kata kunci lain atau ubah filter status.')}
       />
     {:else}
       <EmptyState
         icon="inbox"
-        title="Belum ada API key"
-        text="Terbitkan key pertama untuk mulai memakai addon."
-        actionLabel="Tambah API Key"
+        title={tr('No API keys yet', 'Belum ada API key')}
+        text={tr('Issue your first API key to start using the addon.', 'Terbitkan key pertama untuk mulai memakai addon.')}
+        actionLabel={tr('New API Key', 'Tambah API Key')}
         actionIcon="add"
         onAction={openCreate}
       />
@@ -590,8 +591,8 @@
   <!-- Modal Tambah API Key -->
   <ModalDialog
     open={createOpen}
-    title="Tambah API Key"
-    subtitle="Atur batas khusus untuk key ini, atau biarkan ikut global."
+    title={tr('New API Key', 'Tambah API Key')}
+    subtitle={tr('Configure custom limits for this key or leave blank to inherit global policy.', 'Atur batas khusus untuk key ini, atau biarkan ikut global.')}
     icon="vpn_key"
     size="md"
     onClose={() => (createOpen = false)}
@@ -602,14 +603,14 @@
       {/if}
 
       <div class="field">
-        <label class="field__label field__label--sm" for="tambah-nama">Nama Addon</label>
+        <label class="field__label field__label--sm" for="tambah-nama">{tr('Addon Name', 'Nama Addon')}</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input
           class="input"
           id="tambah-nama"
           type="text"
           bind:value={createName}
-          placeholder="Contoh: StudioEQ Addon"
+          placeholder={tr('e.g., StudioEQ Addon', 'Contoh: StudioEQ Addon')}
           maxlength={40}
           autocomplete="off"
           required
@@ -618,7 +619,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label field__label--sm" for="tambah-tier">Template Tier (opsional)</label>
+        <label class="field__label field__label--sm" for="tambah-tier">{tr('Tier Template (optional)', 'Template Tier (opsional)')}</label>
         <div class="select-wrap">
           <select
             class="select"
@@ -626,7 +627,7 @@
             value={createTier}
             onchange={(e) => onCreateTierChange((e.currentTarget as HTMLSelectElement).value)}
           >
-            <option value="">Kustom / ikut batas global</option>
+            <option value="">{tr('Custom / follow global limits', 'Kustom / ikut batas global')}</option>
             {#if dynamicTiers.length > 0}
               {#each dynamicTiers as t (t.slug)}
                 <option value={t.slug}>{t.name}</option>
@@ -641,14 +642,17 @@
         </div>
         {#if selectedTemplate}
           <span class="t-label-sm muted">
-            Bawaan {createTier.toUpperCase()}: {selectedTemplate.key_days} hari · {selectedTemplate.daily_tracks > 0 ? `${selectedTemplate.daily_tracks} track` : 'global'} · {fmtTemplateGB(selectedTemplate.daily_mb)} · {selectedTemplate.slots > 0 ? `${selectedTemplate.slots} slot` : 'global'} · {selectedTemplate.unlimited ? 'Unlimited' : 'Terbatas'}. Kosongkan angka untuk ikut template, isi 0 untuk batas global.
+            {tr(
+              `${createTier.toUpperCase()} defaults: ${selectedTemplate.key_days} days · ${selectedTemplate.daily_tracks > 0 ? `${selectedTemplate.daily_tracks} tracks` : 'global'} · ${fmtTemplateGB(selectedTemplate.daily_mb)} · ${selectedTemplate.slots > 0 ? `${selectedTemplate.slots} slots` : 'global'} · ${selectedTemplate.unlimited ? 'Unlimited' : 'Limited'}. Leave blank to follow the template, or enter 0 for global limits.`,
+              `Bawaan ${createTier.toUpperCase()}: ${selectedTemplate.key_days} hari · ${selectedTemplate.daily_tracks > 0 ? `${selectedTemplate.daily_tracks} track` : 'global'} · ${fmtTemplateGB(selectedTemplate.daily_mb)} · ${selectedTemplate.slots > 0 ? `${selectedTemplate.slots} slot` : 'global'} · ${selectedTemplate.unlimited ? 'Unlimited' : 'Terbatas'}. Kosongkan angka untuk ikut template, isi 0 untuk batas global.`,
+            )}
           </span>
         {/if}
       </div>
 
       <div class="field__row">
         <div class="field">
-          <label class="field__label field__label--sm" for="tambah-track">Kuota harian (track)</label>
+          <label class="field__label field__label--sm" for="tambah-track">{tr('Daily quota (tracks)', 'Kuota harian (track)')}</label>
           <div class="number-box">
             <input
               id="tambah-track"
@@ -659,11 +663,11 @@
               placeholder={selectedTemplate ? (selectedTemplate.daily_tracks > 0 ? String(selectedTemplate.daily_tracks) : 'global') : ''}
               bind:value={createTracks}
             />
-            <span class="number-box__unit">track/hari</span>
+            <span class="number-box__unit">{tr('tracks/day', 'track/hari')}</span>
           </div>
         </div>
         <div class="field">
-          <label class="field__label field__label--sm" for="tambah-gb">Batas data harian</label>
+          <label class="field__label field__label--sm" for="tambah-gb">{tr('Daily data limit', 'Batas data harian')}</label>
           <div class="number-box">
             <input
               id="tambah-gb"
@@ -675,13 +679,13 @@
               placeholder={selectedTemplate ? fmtTemplateGB(selectedTemplate.daily_mb) : ''}
               bind:value={createGB}
             />
-            <span class="number-box__unit">GB/hari</span>
+            <span class="number-box__unit">{tr('GB/day', 'GB/hari')}</span>
           </div>
         </div>
       </div>
 
       <div class="field">
-        <label class="field__label field__label--sm" for="tambah-slots">Stream bersamaan</label>
+        <label class="field__label field__label--sm" for="tambah-slots">{tr('Concurrent streams', 'Stream bersamaan')}</label>
         <div class="number-box">
           <input
             id="tambah-slots"
@@ -692,20 +696,23 @@
             placeholder={selectedTemplate ? (selectedTemplate.slots > 0 ? String(selectedTemplate.slots) : 'global') : ''}
             bind:value={createSlots}
           />
-          <span class="number-box__unit">per IP</span>
+          <span class="number-box__unit">{tr('per IP', 'per IP')}</span>
         </div>
       </div>
 
       <div class="toggle-row" data-on={createUnlimited ? 'true' : undefined}>
         <div class="toggle-row__text">
-          <span class="t-title-md">Tanpa batas (unlimited)</span>
+          <span class="t-title-md">{tr('Unlimited', 'Tanpa batas (unlimited)')}</span>
           <span class="t-label-sm muted">
             {#if selectedTemplate && !createUnlimitedOverridden}
-              Mengikuti template {createTier.toUpperCase()}: {createUnlimited ? 'Unlimited (melewati kuota per IP & budget).' : 'Terbatas (mengikuti kuota & budget).'}
+              {tr(
+                `Following ${createTier.toUpperCase()} template: ${createUnlimited ? 'Unlimited (bypasses per-IP quota & budget).' : 'Limited (follows quota & budget).'}`,
+                `Mengikuti template ${createTier.toUpperCase()}: ${createUnlimited ? 'Unlimited (melewati kuota per IP & budget).' : 'Terbatas (mengikuti kuota & budget).'}`,
+              )}
             {:else if createUnlimited}
-              Key ini tidak dihitung ke kuota per IP maupun budget.
+              {tr('This key does not count toward per-IP quotas or the daily budget.', 'Key ini tidak dihitung ke kuota per IP maupun budget.')}
             {:else}
-              Key ini mengikuti kuota per IP dan budget server.
+              {tr('This key follows per-IP quotas and the server daily budget.', 'Key ini mengikuti kuota per IP dan budget server.')}
             {/if}
           </span>
         </div>
@@ -714,7 +721,7 @@
           class="switch"
           role="switch"
           aria-checked={createUnlimited}
-          aria-label="Tanpa batas (unlimited)"
+          aria-label={tr('Unlimited', 'Tanpa batas (unlimited)')}
           onclick={() => {
             createUnlimited = !createUnlimited;
             createUnlimitedOverridden = true;
@@ -724,26 +731,26 @@
 
       <div class="info-line">
         <Icon name="shield_lock" size={13} />
-        <span>Masa berlaku {limits.days} hari, mengikuti Pengaturan.</span>
+        <span>{tr(`Valid for ${limits.days} days, following Settings.`, `Masa berlaku ${limits.days} hari, mengikuti Pengaturan.`)}</span>
       </div>
 
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" disabled={createBusy} onclick={() => (createOpen = false)}>
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button type="submit" class="btn btn--primary" disabled={createBusy}>
           <Icon name="check" size={15} />
-          <span>{createBusy ? 'Menerbitkan...' : 'Terbitkan Key'}</span>
+          <span>{createBusy ? tr('Issuing...', 'Menerbitkan...') : tr('Issue Key', 'Terbitkan Key')}</span>
         </button>
       </div>
     </form>
   </ModalDialog>
 
-  <!-- Modal Edit API Key -->
+  <!-- Edit API Key Modal -->
   <ModalDialog
     open={editTarget !== null}
-    title="Edit API Key"
-    subtitle="Semua batasan, status, dan masa berlaku bisa diubah admin."
+    title={tr('Edit API Key', 'Edit API Key')}
+    subtitle={tr('All limits, status, and expiration can be adjusted by an admin.', 'Semua batasan, status, dan masa berlaku bisa diubah admin.')}
     icon="edit"
     size="md"
     onClose={() => (editTarget = null)}
@@ -755,7 +762,7 @@
         {/if}
 
         <div class="field">
-          <label class="field__label field__label--sm" for="edit-nama">Nama Addon</label>
+          <label class="field__label field__label--sm" for="edit-nama">{tr('Addon Name', 'Nama Addon')}</label>
           <input
             class="input"
             id="edit-nama"
@@ -779,9 +786,9 @@
         <div class="spread">
           <div class="card__text">
             <span class="t-title-md">Status</span>
-            <span class="t-label-sm muted">Dicabut bisa dipulihkan; hapus tidak.</span>
+            <span class="t-label-sm muted">{tr('Revoked keys can be restored; deletion is permanent.', 'Dicabut bisa dipulihkan; hapus tidak.')}</span>
           </div>
-          <div class="segmented" role="radiogroup" aria-label="Status key">
+          <div class="segmented" role="radiogroup" aria-label={tr('Key status', 'Status key')}>
             <button
               type="button"
               class="segmented__item"
@@ -790,7 +797,7 @@
               onclick={() => (editStatus = 'aktif')}
             >
               <Icon name="check" size={13} />
-              <span>Aktif</span>
+              <span>{tr('Active', 'Aktif')}</span>
             </button>
             <button
               type="button"
@@ -800,14 +807,14 @@
               onclick={() => (editStatus = 'dicabut')}
             >
               <Icon name="close" size={13} />
-              <span>Dicabut</span>
+              <span>{tr('Revoked', 'Dicabut')}</span>
             </button>
           </div>
         </div>
 
         <div class="field__row">
           <div class="field">
-            <label class="field__label field__label--sm" for="edit-hari">Masa berlaku</label>
+            <label class="field__label field__label--sm" for="edit-hari">{tr('Validity', 'Masa berlaku')}</label>
             <div class="number-box">
               <input
                 id="edit-hari"
@@ -817,11 +824,11 @@
                 inputmode="numeric"
                 bind:value={editDays}
               />
-              <span class="number-box__unit">hari</span>
+              <span class="number-box__unit">{tr('days', 'hari')}</span>
             </div>
           </div>
           <div class="field">
-            <label class="field__label field__label--sm" for="edit-slot">Stream bersamaan</label>
+            <label class="field__label field__label--sm" for="edit-slot">{tr('Concurrent streams', 'Stream bersamaan')}</label>
             <div class="number-box">
               <input
                 id="edit-slot"
@@ -831,14 +838,14 @@
                 inputmode="numeric"
                 bind:value={editSlots}
               />
-              <span class="number-box__unit">per IP</span>
+              <span class="number-box__unit">{tr('per IP', 'per IP')}</span>
             </div>
           </div>
         </div>
 
         <div class="field__row">
           <div class="field">
-            <label class="field__label field__label--sm" for="edit-track">Kuota harian (track)</label>
+            <label class="field__label field__label--sm" for="edit-track">{tr('Daily quota (tracks)', 'Kuota harian (track)')}</label>
             <div class="number-box">
               <input
                 id="edit-track"
@@ -848,11 +855,11 @@
                 inputmode="numeric"
                 bind:value={editTracks}
               />
-              <span class="number-box__unit">track/hari</span>
+              <span class="number-box__unit">{tr('tracks/day', 'track/hari')}</span>
             </div>
           </div>
           <div class="field">
-            <label class="field__label field__label--sm" for="edit-data">Batas data harian</label>
+            <label class="field__label field__label--sm" for="edit-data">{tr('Daily data limit', 'Batas data harian')}</label>
             <div class="number-box">
               <input
                 id="edit-data"
@@ -863,18 +870,18 @@
                 inputmode="decimal"
                 bind:value={editGB}
               />
-              <span class="number-box__unit">GB/hari</span>
+              <span class="number-box__unit">{tr('GB/day', 'GB/hari')}</span>
             </div>
           </div>
         </div>
 
         <div class="toggle-row" data-on={editUnlimited ? 'true' : undefined}>
           <div class="toggle-row__text">
-            <span class="t-title-md">Tanpa batas (unlimited)</span>
+            <span class="t-title-md">{tr('Unlimited', 'Tanpa batas (unlimited)')}</span>
             <span class="t-label-sm muted">
               {editUnlimited
-                ? 'Key ini tidak dihitung ke kuota per IP maupun budget.'
-                : 'Melewati kuota per IP dan budget server.'}
+                ? tr('This key does not count toward per-IP quotas or the daily budget.', 'Key ini tidak dihitung ke kuota per IP maupun budget.')
+                : tr('Bypasses per-IP quotas and the server daily budget when enabled.', 'Melewati kuota per IP dan budget server bila diaktifkan.')}
             </span>
           </div>
           <button
@@ -882,18 +889,18 @@
             class="switch"
             role="switch"
             aria-checked={editUnlimited}
-            aria-label="Tanpa batas (unlimited)"
+            aria-label={tr('Unlimited', 'Tanpa batas (unlimited)')}
             onclick={() => (editUnlimited = !editUnlimited)}
           ></button>
         </div>
 
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" disabled={editBusy} onclick={() => (editTarget = null)}>
-            Batal
+            {tr('Cancel', 'Batal')}
           </button>
           <button type="submit" class="btn btn--primary" disabled={editBusy}>
             <Icon name="check" size={15} />
-            <span>{editBusy ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+            <span>{editBusy ? tr('Saving...', 'Menyimpan...') : tr('Save Changes', 'Simpan Perubahan')}</span>
           </button>
         </div>
       </form>
@@ -910,15 +917,15 @@
 
   <ConfirmDialog
     open={deleteTarget !== null}
-    title="Hapus API key permanen?"
-    message="Key beserta riwayat pemakaiannya akan dihapus dan tidak bisa dipulihkan."
+    title={tr('Permanently delete API key?', 'Hapus API key permanen?')}
+    message={tr('This key and its usage history will be permanently removed.', 'Key beserta riwayat pemakaiannya akan dihapus dan tidak bisa dipulihkan.')}
     details={deleteTarget
       ? [
-          { label: 'Nama Addon', value: deleteTarget.name },
+          { label: tr('Addon Name', 'Nama Addon'), value: deleteTarget.name },
           { label: 'Key', value: deleteTarget.masked },
         ]
       : []}
-    confirmLabel="Hapus permanen"
+    confirmLabel={tr('Delete permanently', 'Hapus permanen')}
     busy={deleteBusy}
     onConfirm={confirmDelete}
     onCancel={() => (deleteTarget = null)}
@@ -926,9 +933,9 @@
 
   <ConfirmDialog
     open={revokeAllOpen}
-    title="Cabut semua API key?"
-    message="Semua key aktif akan langsung ditolak oleh addon. Key yang dicabut masih bisa dipulihkan satu per satu."
-    confirmLabel="Ya, cabut semua"
+    title={tr('Revoke all API keys?', 'Cabut semua API key?')}
+    message={tr('All active keys will immediately be rejected by the addon. Revoked keys can still be restored individually.', 'Semua key aktif akan langsung ditolak oleh addon. Key yang dicabut masih bisa dipulihkan satu per satu.')}
+    confirmLabel={tr('Revoke all', 'Ya, cabut semua')}
     busy={revokeAllBusy}
     onConfirm={confirmRevokeAll}
     onCancel={() => (revokeAllOpen = false)}

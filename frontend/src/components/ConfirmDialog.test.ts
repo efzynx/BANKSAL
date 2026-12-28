@@ -31,7 +31,7 @@ describe('ConfirmDialog', () => {
     expect(screen.getByText('Hapus API key?')).toBeInTheDocument();
     expect(screen.getByText('StudioEQ')).toBeInTheDocument();
 
-    const cancelBtn = screen.getByRole('button', { name: 'Batal' });
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
     expect(cancelBtn).toHaveAttribute('autofocus');
 
     await user.click(screen.getByRole('button', { name: /Hapus permanen/i }));

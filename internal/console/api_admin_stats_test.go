@@ -1,0 +1,199 @@
+package console_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/efzynx/banksal/internal/store"
+)
+
+func TestAPIStatsGlobalPlaybackAndVaultPrivacy(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	member := newAPIClient(t, h)
+	resp, body := owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username":     "alice",
+		"display_name": "Alice",
+		"password":     "strong-pass-123",
+		"role":         "member",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user alice = %d %s", resp.StatusCode, body)
+	}
+	var aliceResp struct {
+		User struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(body), &aliceResp); err != nil || aliceResp.User.ID == 0 {
+		t.Fatalf("decode alice: err=%v body=%s", err, body)
+	}
+	aliceID := aliceResp.User.ID
+	member.login("alice", "strong-pass-123")
+
+	now := time.Now().Unix()
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "gl-hires-1",
+		Path:        "global/symphony.flac",
+		Title:       "Global Symphony",
+		Artist:      "London Orchestra",
+		Album:       "Masterworks",
+		DurationMS:  240_000,
+		Codec:       "flac",
+		SampleRate:  96_000,
+		BitDepth:    24,
+		SizeBytes:   10_000_000,
+		ContentHash: "h-gl-hires-1",
+		Scope:       store.TrackScopeGlobal,
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert global hires: %v", err)
+	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "gl-aac-1",
+		Path:        "global/radio.m4a",
+		Title:       "Radio Pop",
+		Artist:      "Pop Star",
+		Album:       "Singles",
+		DurationMS:  180_000,
+		Codec:       "aac",
+		SampleRate:  96_000,
+		BitDepth:    24,
+		SizeBytes:   3_000_000,
+		ContentHash: "h-gl-aac-1",
+		Scope:       store.TrackScopeGlobal,
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert global aac: %v", err)
+	}
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "pv-alice-1",
+		Path:        "vault/alice/secret.flac",
+		Title:       "Alice Secret Demo",
+		Artist:      "Secret Artist",
+		Album:       "Private Album",
+		DurationMS:  200_000,
+		Codec:       "flac",
+		SampleRate:  44_100,
+		BitDepth:    16,
+		SizeBytes:   5_000_000,
+		ContentHash: "h-pv-alice-1",
+		Scope:       store.TrackScopePersonal,
+		Visibility:  store.TrackVisibilityPrivate,
+		OwnerUserID: &aliceID,
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert private vault: %v", err)
+	}
+
+	// Record native playback via POST /api/v1/history across clients.
+	resp, _ = member.do(http.MethodPost, "/api/v1/history", map[string]any{
+		"track_id":           "gl-hires-1",
+		"duration_played_ms": 240_000,
+		"source_client":      "desktop",
+	}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("record desktop play = %d", resp.StatusCode)
+	}
+	resp, _ = member.do(http.MethodPost, "/api/v1/history", map[string]any{
+		"track_id":           "gl-aac-1",
+		"duration_played_ms": 120_000,
+		"source_client":      "android",
+	}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("record android play = %d", resp.StatusCode)
+	}
+	resp, _ = member.do(http.MethodPost, "/api/v1/history", map[string]any{
+		"track_id":           "pv-alice-1",
+		"duration_played_ms": 200_000,
+		"source_client":      "pwa",
+	}, member.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("record vault play = %d", resp.StatusCode)
+	}
+
+	resp, body = owner.do(http.MethodGet, "/api/v1/stats?period=week&tz=Asia/Jakarta", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET stats = %d %s", resp.StatusCode, body)
+	}
+
+	var parsed struct {
+		Playback struct {
+			TotalPlays    int64 `json:"total_plays"`
+			TodayPlays    int64 `json:"today_plays"`
+			TotalListenMS int64 `json:"total_listen_ms"`
+			GlobalPlays   int64 `json:"global_plays"`
+			VaultPlays    int64 `json:"vault_plays"`
+			HiResPct      int   `json:"hires_pct"`
+			LosslessPct   int   `json:"lossless_pct"`
+			TopSongs      []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"top_songs"`
+			TopArtists []struct {
+				Artist string `json:"artist"`
+			} `json:"top_artists"`
+			TopAlbums []struct {
+				Album string `json:"album"`
+			} `json:"top_albums"`
+			Sources []struct {
+				Source string `json:"source"`
+				Plays  int64  `json:"plays"`
+			} `json:"sources"`
+			Live struct {
+				ActiveUsers     int `json:"active_users"`
+				ActiveListeners []struct {
+					Username    string `json:"username"`
+					TrackTitle  string `json:"track_title"`
+					TrackArtist string `json:"track_artist"`
+				} `json:"active_listeners"`
+			} `json:"live"`
+		} `json:"playback"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+
+	pb := parsed.Playback
+	if pb.TotalPlays != 3 || pb.TodayPlays != 3 || pb.TotalListenMS != 560_000 {
+		t.Fatalf("unexpected playback totals: %+v", pb)
+	}
+	if pb.GlobalPlays != 2 || pb.VaultPlays != 1 {
+		t.Fatalf("unexpected scope split: global=%d vault=%d", pb.GlobalPlays, pb.VaultPlays)
+	}
+	// Only gl-hires-1 counts as Hi-Res/Lossless; lossy AAC must never count even at 24/96.
+	if pb.HiResPct != 50 || pb.LosslessPct != 50 {
+		t.Fatalf("expected hires=50%% lossless=50%%, got hires=%d%% lossless=%d%%", pb.HiResPct, pb.LosslessPct)
+	}
+	for _, s := range pb.TopSongs {
+		if s.ID == "pv-alice-1" || s.Title == "Alice Secret Demo" {
+			t.Fatalf("private vault track leaked into top_songs: %+v", s)
+		}
+	}
+	for _, a := range pb.TopArtists {
+		if a.Artist == "Secret Artist" {
+			t.Fatalf("private vault artist leaked into top_artists: %+v", a)
+		}
+	}
+	for _, a := range pb.TopAlbums {
+		if a.Album == "Private Album" {
+			t.Fatalf("private vault album leaked into top_albums: %+v", a)
+		}
+	}
+	if pb.Live.ActiveUsers != 1 || len(pb.Live.ActiveListeners) != 1 {
+		t.Fatalf("expected 1 active listener, got %+v", pb.Live)
+	}
+	if pb.Live.ActiveListeners[0].TrackTitle == "Alice Secret Demo" {
+		t.Fatalf("private vault track title leaked into live listener: %+v", pb.Live.ActiveListeners[0])
+	}
+	if len(pb.Sources) != 3 {
+		t.Fatalf("expected 3 client sources, got %+v", pb.Sources)
+	}
+}

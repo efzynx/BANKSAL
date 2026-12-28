@@ -903,15 +903,15 @@ dialog.now-overlay::backdrop {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 88% 78% at 50% 26%, transparent 8%, var(--canvas) 82%),
-    linear-gradient(180deg, transparent 0%, var(--canvas) 92%);
-  opacity: light-dark(0.32, 0.56);
+    radial-gradient(ellipse 88% 78% at 50% 26%, transparent 10%, var(--canvas) 86%),
+    linear-gradient(180deg, transparent 0%, var(--canvas) 94%);
+  opacity: light-dark(0.16, 0.34);
 }
 
 .now-aura--ambient {
   background:
-    radial-gradient(ellipse 72% 62% at 32% 38%, var(--accent-20), transparent 72%),
-    radial-gradient(ellipse 68% 58% at 74% 34%, var(--vault-soft), transparent 70%);
+    radial-gradient(ellipse 74% 64% at 30% 36%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 72%),
+    radial-gradient(ellipse 70% 60% at 74% 34%, color-mix(in srgb, var(--vault) 28%, transparent), transparent 70%);
 }
 
 .now-aura__img {
@@ -919,9 +919,9 @@ dialog.now-overlay::backdrop {
   inline-size: 100%;
   block-size: 100%;
   object-fit: cover;
-  opacity: light-dark(0.16, 0.24);
-  filter: blur(112px) saturate(1.16);
-  transform: scale(1.32);
+  opacity: light-dark(0.32, 0.48);
+  filter: blur(92px) saturate(1.7);
+  transform: scale(1.36);
   transition: opacity 420ms var(--ease);
 }
 

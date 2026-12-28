@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { flushDeferredToasts } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   interface Props {
     open: boolean;
@@ -138,7 +139,7 @@
     <button
       type="button"
       class="icon-btn icon-btn--ghost modal__close"
-      aria-label="Tutup dialog"
+      aria-label={tr('Close dialog', 'Tutup dialog')}
       disabled={!dismissible}
       onclick={() => {
         if (dismissible) dialogEl?.close();

@@ -15,6 +15,7 @@
   } from '../lib/api';
   import { showToast } from '../lib/toast.svelte';
   import { formatBytes, gb, rp } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -90,10 +91,10 @@
         templatesError = '';
       } else {
         templatesLoaded = false;
-        templatesError = 'Gagal memuat daftar tier dari server. Muat ulang sebelum mengubah tier.';
+        templatesError = tr('Failed to load tier list from the server. Reload before changing tiers.', 'Gagal memuat daftar tier dari server. Muat ulang sebelum mengubah tier.');
       }
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat daftar pengguna.';
+      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load users.', 'Gagal memuat daftar pengguna.');
     } finally {
       loading = false;
     }
@@ -113,10 +114,10 @@
         tier: quotaTier,
       });
       quotaUser = null;
-      showToast('Tier pengguna berhasil diperbarui mengikuti template.', 'success');
+      showToast(tr('User tier updated to match the template.', 'Tier pengguna berhasil diperbarui mengikuti template.'), 'success');
       await load();
     } catch (err) {
-      quotaError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui tier.';
+      quotaError = err instanceof ApiError ? err.detail || err.message : tr('Failed to update tier.', 'Gagal memperbarui tier.');
     } finally {
       quotaSaving = false;
     }
@@ -128,15 +129,15 @@
 
     const u = username.trim();
     if (!u) {
-      createError = 'Username wajib diisi.';
+      createError = tr('Username is required.', 'Username wajib diisi.');
       return;
     }
     if (/\s/.test(u)) {
-      createError = 'Username tidak boleh mengandung spasi.';
+      createError = tr('Username cannot contain spaces.', 'Username tidak boleh mengandung spasi.');
       return;
     }
     if ([...password].length < 8) {
-      createError = 'Kata sandi minimal 8 karakter.';
+      createError = tr('Password must be at least 8 characters.', 'Kata sandi minimal 8 karakter.');
       return;
     }
 
@@ -151,10 +152,10 @@
       });
       createOpen = false;
       password = '';
-      showToast('Akun baru dibuat.', 'success');
+      showToast(tr('New account created.', 'Akun baru dibuat.'), 'success');
       await load();
     } catch (err) {
-      createError = err instanceof ApiError ? err.detail || err.message : 'Gagal membuat akun.';
+      createError = err instanceof ApiError ? err.detail || err.message : tr('Failed to create account.', 'Gagal membuat akun.');
     } finally {
       creating = false;
     }
@@ -164,7 +165,7 @@
     event.preventDefault();
     if (!resetUser || resetBusy) return;
     if ([...newPassword].length < 8) {
-      resetError = 'Kata sandi baru minimal 8 karakter.';
+      resetError = tr('New password must be at least 8 characters.', 'Kata sandi baru minimal 8 karakter.');
       return;
     }
     resetBusy = true;
@@ -173,10 +174,10 @@
       await api.patchUser(resetUser.id, { password: newPassword });
       newPassword = '';
       resetUser = null;
-      showToast('Kata sandi diperbarui. Akun itu diminta masuk lagi.', 'success');
+      showToast(tr('Password updated. The user will need to sign in again.', 'Kata sandi diperbarui. Akun itu diminta masuk lagi.'), 'success');
       await load();
     } catch (err) {
-      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mereset kata sandi.';
+      resetError = err instanceof ApiError ? err.detail || err.message : tr('Failed to reset password.', 'Gagal mereset kata sandi.');
     } finally {
       resetBusy = false;
     }
@@ -188,11 +189,11 @@
     try {
       await api.patchUser(disableTarget.id, { disabled: true });
       disableTarget = null;
-      showToast('Akun dinonaktifkan dan sesinya diakhiri.', 'success');
+      showToast(tr('Account disabled and active sessions terminated.', 'Akun dinonaktifkan dan sesinya diakhiri.'), 'success');
       await load();
     } catch (err) {
       disableTarget = null;
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menonaktifkan akun.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to disable account.', 'Gagal menonaktifkan akun.');
     } finally {
       disableBusy = false;
     }
@@ -209,23 +210,35 @@
         if (res.cleanup_retryable === false) {
           errorMsg =
             count > 0
-              ? `Akun dihapus, namun ${count} berkas Vault tidak dapat dihapus otomatis oleh backend penyimpanan saat ini. Hapus berkas fisik secara manual bila diperlukan.`
-              : 'Akun dihapus, namun pembersihan otomatis berkas Vault tidak didukung oleh backend penyimpanan saat ini.';
-          showToast('Akun dihapus. Pembersihan berkas memerlukan tindakan manual.', 'error');
+              ? tr(
+                  `Account deleted, but ${count} Vault files could not be removed automatically by the storage backend. Remove the physical files manually if needed.`,
+                  `Akun dihapus, namun ${count} berkas Vault tidak dapat dihapus otomatis oleh backend penyimpanan saat ini. Hapus berkas fisik secara manual bila diperlukan.`,
+                )
+              : tr(
+                  'Account deleted, but automatic Vault file cleanup is not supported by the current storage backend.',
+                  'Akun dihapus, namun pembersihan otomatis berkas Vault tidak didukung oleh backend penyimpanan saat ini.',
+                );
+          showToast(tr('Account deleted. File cleanup requires manual action.', 'Akun dihapus. Pembersihan berkas memerlukan tindakan manual.'), 'error');
         } else {
           errorMsg =
             count > 0
-              ? `Akun dihapus, namun ${count} berkas Vault gagal dihapus sekarang dan telah dimasukkan ke antrean pembersihan ulang otomatis.`
-              : 'Akun dihapus, namun pembersihan berkas Vault belum tuntas dan telah dijadwalkan ulang otomatis.';
-          showToast('Akun dihapus. Pembersihan berkas Vault dijadwalkan ulang.', 'error');
+              ? tr(
+                  `Account deleted, but ${count} Vault files failed to delete and have been queued for automatic cleanup.`,
+                  `Akun dihapus, namun ${count} berkas Vault gagal dihapus sekarang dan telah dimasukkan ke antrean pembersihan ulang otomatis.`,
+                )
+              : tr(
+                  'Account deleted, but Vault file cleanup is incomplete and has been rescheduled automatically.',
+                  'Akun dihapus, namun pembersihan berkas Vault belum tuntas dan telah dijadwalkan ulang otomatis.',
+                );
+          showToast(tr('Account deleted. Vault file cleanup rescheduled.', 'Akun dihapus. Pembersihan berkas Vault dijadwalkan ulang.'), 'error');
         }
       } else {
-        showToast('Akun dihapus permanen beserta data pribadinya.', 'success');
+        showToast(tr('Account permanently deleted along with its private data.', 'Akun dihapus permanen beserta data pribadinya.'), 'success');
       }
       await load();
     } catch (err) {
       deleteTarget = null;
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus akun.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to delete account.', 'Gagal menghapus akun.');
     } finally {
       deleteBusy = false;
     }
@@ -235,11 +248,11 @@
 <AppShell nav="admin" active="pengguna">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Pengguna</h1>
+      <h1 class="t-display-lg">{tr('Users', 'Pengguna')}</h1>
     </div>
     <button type="button" class="btn btn--primary" onclick={openCreateModal}>
       <Icon name="add" size={15} />
-      <span>Buat akun</span>
+      <span>{tr('Create account', 'Buat akun')}</span>
     </button>
   </div>
 
@@ -250,19 +263,19 @@
   {/if}
 
   {#if loading}
-    <div class="loading-shell">Memuat daftar pengguna...</div>
+    <div class="loading-shell">{tr('Loading users...', 'Memuat daftar pengguna...')}</div>
   {:else}
     <div class="kpi-row kpi-row--4">
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Akun</span>
+          <span class="kpi__label">{tr('Accounts', 'Akun')}</span>
           <span class="icon-tile icon-tile--sm"><Icon name="verified_user" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(summary.count)}</span>
       </div>
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Aktif</span>
+          <span class="kpi__label">{tr('Active', 'Aktif')}</span>
           <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="check_circle" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(summary.active)}</span>
@@ -286,21 +299,21 @@
     <section class="card card--flush" aria-labelledby="daftar-user-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="daftar-user-title">Akun &amp; kuota Vault</h2>
+          <h2 class="t-title-lg" id="daftar-user-title">{tr('Accounts & Vault quotas', 'Akun & kuota Vault')}</h2>
         </div>
       </div>
 
       <table class="keys-table">
-        <caption>Daftar akun konsol</caption>
+        <caption>{tr('Console accounts', 'Daftar akun konsol')}</caption>
         <thead>
           <tr>
-            <th scope="col">Akun</th>
+            <th scope="col">{tr('Account', 'Akun')}</th>
             <th scope="col">Role</th>
-            <th scope="col">Tier &amp; Vault</th>
+            <th scope="col">{tr('Tier & Vault', 'Tier & Vault')}</th>
             <th scope="col">BYO R2</th>
             <th scope="col">Status</th>
-            <th scope="col">Key</th>
-            <th scope="col">Aksi</th>
+            <th scope="col">Keys</th>
+            <th scope="col">{tr('Actions', 'Aksi')}</th>
           </tr>
         </thead>
         <tbody>
@@ -309,7 +322,7 @@
               <td>
                 <div class="cell-name">{u.display}</div>
                 <div class="cell-key">
-                  {u.username}{#if u.is_self}<span class="t-label-sm muted"> (kamu)</span>{/if}
+                  {u.username}{#if u.is_self}<span class="t-label-sm muted"> {tr('(you)', '(kamu)')}</span>{/if}
                 </div>
               </td>
               <td>
@@ -319,25 +332,25 @@
                 <span class="t-body-md nowrap" style="display:inline-flex;align-items:center;gap:6px;">
                   {#if u.role === 'owner'}
                     <span class="tier-chip tier-chip--gold">Owner</span>
-                    {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {tr('Unlimited', 'Tanpa batas')}
                   {:else}
                     <span class={`tier-chip tier-chip--${u.tier_color ?? 'neutral'}`}>{u.tier_name ?? (u.tier ?? 'free').toUpperCase()}</span>
-                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? 'Tanpa batas' : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? tr('Unlimited', 'Tanpa batas') : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
                   {/if}
                 </span>
               </td>
               <td>
                 {#if u.role === 'owner'}
-                  <Badge label="Aktif (Owner)" tone="success" small />
+                  <Badge label={tr('Enabled (Owner)', 'Aktif (Owner)')} tone="success" small />
                 {:else}
-                  <Badge label={u.byo_active ? 'Aktif' : 'Terkunci'} tone={u.byo_active ? 'success' : 'neutral'} small />
+                  <Badge label={u.byo_active ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')} tone={u.byo_active ? 'success' : 'neutral'} small />
                 {/if}
               </td>
               <td>
                 {#if u.disabled}
-                  <Badge label="Nonaktif" tone="error" />
+                  <Badge label={tr('Disabled', 'Nonaktif')} tone="error" />
                 {:else}
-                  <Badge label="Aktif" tone="success" />
+                  <Badge label={tr('Active', 'Aktif')} tone="success" />
                 {/if}
               </td>
               <td><span class="t-body-md nowrap">{rp(u.active_keys)} / {rp(u.key_count)}</span></td>
@@ -347,18 +360,18 @@
                     type="button"
                     class="btn btn--secondary btn--sm"
                     onclick={() => openQuotaModal(u)}
-                    title="Atur tier, kuota Vault & BYO R2"
+                    title={tr('Configure tier, Vault quota & BYO R2', 'Atur tier, kuota Vault & BYO R2')}
                   >
                     <Icon name="tune" size={14} />
-                    <span>Atur</span>
+                    <span>{tr('Manage', 'Atur')}</span>
                   </button>
                   {#if !u.is_self}
                     <button
                       type="button"
                       class="icon-btn icon-btn--sm"
                       onclick={() => openResetModal(u)}
-                      aria-label={`Reset password ${u.username}`}
-                      title="Reset password"
+                      aria-label={tr(`Reset password for ${u.username}`, `Reset password ${u.username}`)}
+                      title={tr('Reset password', 'Reset password')}
                     >
                       <Icon name="key" size={14} />
                     </button>
@@ -367,8 +380,8 @@
                         type="button"
                         class="icon-btn icon-btn--sm icon-btn--danger-hover"
                         onclick={() => (disableTarget = u)}
-                        aria-label={`Nonaktifkan ${u.username}`}
-                        title="Nonaktifkan akun"
+                        aria-label={tr(`Disable ${u.username}`, `Nonaktifkan ${u.username}`)}
+                        title={tr('Disable account', 'Nonaktifkan akun')}
                       >
                         <Icon name="shield_lock" size={14} />
                       </button>
@@ -377,8 +390,8 @@
                       type="button"
                       class="icon-btn icon-btn--sm icon-btn--danger-hover"
                       onclick={() => (deleteTarget = u)}
-                      aria-label={`Hapus permanen ${u.username}`}
-                      title="Hapus akun permanen"
+                      aria-label={tr(`Permanently delete ${u.username}`, `Hapus permanen ${u.username}`)}
+                      title={tr('Delete account permanently', 'Hapus akun permanen')}
                     >
                       <Icon name="delete_forever" size={14} />
                     </button>
@@ -399,26 +412,26 @@
                 {u.role_text}
               </span>
             </div>
-            <span class="key-card__key">{u.username}{u.is_self ? ' · akun kamu' : ''}</span>
+            <span class="key-card__key">{u.username}{u.is_self ? tr(' · your account', ' · akun kamu') : ''}</span>
             <div class="key-card__foot">
               <span class="key-card__meta">
                 <span class="t-label-sm muted" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   {#if u.role === 'owner'}
                     <span class="tier-chip tier-chip--gold">Owner</span>
-                    {formatBytes(u.storage_used_bytes ?? 0)} / Tanpa batas
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {tr('Unlimited', 'Tanpa batas')}
                   {:else}
                     <span class={`tier-chip tier-chip--${u.tier_color ?? 'neutral'}`}>{u.tier_name ?? (u.tier ?? 'free').toUpperCase()}</span>
-                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? 'Tanpa batas' : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
+                    {formatBytes(u.storage_used_bytes ?? 0)} / {u.quota_unlimited ? tr('Unlimited', 'Tanpa batas') : `${gb(u.storage_quota_bytes ?? 1073741824)} GB`}
                   {/if}
                 </span>
                 <span class="t-label-sm muted">
-                  {rp(u.active_keys)} / {rp(u.key_count)} key aktif · BYO {u.role === 'owner' ? 'Aktif (Owner)' : u.byo_active ? 'Aktif' : 'Terkunci'}
+                  {rp(u.active_keys)} / {rp(u.key_count)} {tr('active keys', 'key aktif')} · BYO {u.role === 'owner' ? tr('Enabled (Owner)', 'Aktif (Owner)') : u.byo_active ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}
                 </span>
               </span>
               {#if u.disabled}
-                <Badge label="Nonaktif" tone="error" small />
+                <Badge label={tr('Disabled', 'Nonaktif')} tone="error" small />
               {:else}
-                <Badge label="Aktif" tone="success" small />
+                <Badge label={tr('Active', 'Aktif')} tone="success" small />
               {/if}
             </div>
             <div class="key-card__actions">
@@ -428,15 +441,15 @@
                 onclick={() => openQuotaModal(u)}
               >
                 <Icon name="tune" size={14} />
-                <span>Atur</span>
+                <span>{tr('Manage', 'Atur')}</span>
               </button>
               {#if !u.is_self}
                 <button
                   type="button"
                   class="icon-btn icon-btn--sm"
                   onclick={() => openResetModal(u)}
-                  aria-label={`Reset password ${u.username}`}
-                  title="Reset password"
+                  aria-label={tr(`Reset password for ${u.username}`, `Reset password ${u.username}`)}
+                  title={tr('Reset password', 'Reset password')}
                 >
                   <Icon name="key" size={14} />
                 </button>
@@ -445,8 +458,8 @@
                     type="button"
                     class="icon-btn icon-btn--sm icon-btn--danger-hover"
                     onclick={() => (disableTarget = u)}
-                    aria-label={`Nonaktifkan ${u.username}`}
-                    title="Nonaktifkan akun"
+                    aria-label={tr(`Disable ${u.username}`, `Nonaktifkan ${u.username}`)}
+                    title={tr('Disable account', 'Nonaktifkan akun')}
                   >
                     <Icon name="shield_lock" size={14} />
                   </button>
@@ -455,8 +468,8 @@
                   type="button"
                   class="icon-btn icon-btn--sm icon-btn--danger-hover"
                   onclick={() => (deleteTarget = u)}
-                  aria-label={`Hapus permanen ${u.username}`}
-                  title="Hapus akun permanen"
+                  aria-label={tr(`Permanently delete ${u.username}`, `Hapus permanen ${u.username}`)}
+                  title={tr('Delete account permanently', 'Hapus akun permanen')}
                 >
                   <Icon name="delete_forever" size={14} />
                 </button>
@@ -470,8 +483,8 @@
 
   <ModalDialog
     open={createOpen}
-    title="Buat akun"
-    subtitle="Username dipakai untuk masuk dan dapat diubah nanti oleh pemilik akun."
+    title={tr('Create account', 'Buat akun')}
+    subtitle={tr('Username is used to sign in and can be changed later by the account owner.', 'Username dipakai untuk masuk dan dapat diubah nanti oleh pemilik akun.')}
     icon="add"
     size="md"
     lightDismiss={!creating}
@@ -498,10 +511,10 @@
             maxlength={32}
             required
           />
-          <span class="field__hint">Huruf kecil, tanpa spasi. Contoh: bunda.</span>
+          <span class="field__hint">{tr('Lowercase letters, no spaces. Example: alex.', 'Huruf kecil, tanpa spasi. Contoh: bunda.')}</span>
         </div>
         <div class="field">
-          <label class="field__label" for="user-display">Nama tampilan</label>
+          <label class="field__label" for="user-display">{tr('Display Name', 'Nama tampilan')}</label>
           <input
             class="input"
             id="user-display"
@@ -509,9 +522,9 @@
             bind:value={display}
             autocomplete="off"
             maxlength={60}
-            placeholder="Opsional"
+            placeholder={tr('Optional', 'Opsional')}
           />
-          <span class="field__hint">Kosongkan untuk memakai username.</span>
+          <span class="field__hint">{tr('Leave blank to use the username.', 'Kosongkan untuk memakai username.')}</span>
         </div>
       </div>
 
@@ -520,12 +533,12 @@
           <label class="field__label" for="user-role">Role</label>
           <div class="select-wrap">
             <select class="select" id="user-role" bind:value={role}>
-              <option value="member">Member — hanya key sendiri</option>
-              <option value="owner">Owner — semua panel</option>
+              <option value="member">{tr('Member — own keys only', 'Member — hanya key sendiri')}</option>
+              <option value="owner">{tr('Owner — full admin access', 'Owner — semua panel')}</option>
             </select>
             <Icon name="expand_more" size={15} />
           </div>
-          <span class="field__hint">Owner bisa membuat akun dan mengatur setelan.</span>
+          <span class="field__hint">{tr('Owners can create accounts and manage server settings.', 'Owner bisa membuat akun dan mengatur setelan.')}</span>
         </div>
         <div class="field">
           <label class="field__label" for="user-password">Password</label>
@@ -538,17 +551,17 @@
             minlength={8}
             required
           />
-          <span class="field__hint">Minimal 8 karakter.</span>
+          <span class="field__hint">{tr('At least 8 characters.', 'Minimal 8 karakter.')}</span>
         </div>
       </div>
 
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" disabled={creating} onclick={() => (createOpen = false)}>
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button type="submit" class="btn btn--primary" disabled={creating}>
           <Icon name="check" size={15} />
-          <span>{creating ? 'Membuat...' : 'Buat akun'}</span>
+          <span>{creating ? tr('Creating...', 'Membuat...') : tr('Create Account', 'Buat akun')}</span>
         </button>
       </div>
     </form>
@@ -556,7 +569,7 @@
 
   <ModalDialog
     open={Boolean(quotaUser)}
-    title={quotaUser?.role === 'owner' ? 'Hak Akses Owner' : 'Ubah Tier Pengguna'}
+    title={quotaUser?.role === 'owner' ? tr('Owner Access', 'Hak Akses Owner') : tr('Change User Tier', 'Ubah Tier Pengguna')}
     subtitle={quotaUser ? `${quotaUser.display} (@${quotaUser.username})` : ''}
     icon="tune"
     size="md"
@@ -569,11 +582,11 @@
       <div class="modal__body">
         <Alert
           kind="info"
-          text="Akun dengan role Owner otomatis bebas dari batas kuota Vault maupun template tier, dan selalu memiliki akses BYO Cloudflare R2 aktif."
+          text={tr('Owner accounts bypass Vault quota and tier limits automatically and always have BYO Cloudflare R2 enabled.', 'Akun dengan role Owner otomatis bebas dari batas kuota Vault maupun template tier, dan selalu memiliki akses BYO Cloudflare R2 aktif.')}
         />
         <div class="modal__footer">
           <button type="button" class="btn btn--primary" onclick={() => (quotaUser = null)}>
-            Tutup
+            {tr('Close', 'Tutup')}
           </button>
         </div>
       </div>
@@ -594,23 +607,23 @@
             <Icon name="expand_more" size={15} />
           </div>
           <span class="field__hint">
-            Seluruh batas kuota, izin stream/download, dan BYO R2 mengikuti definisi tier di Pengaturan secara otomatis.
+            {tr('All quotas, stream/download permissions, and BYO R2 access automatically follow the tier definition in Settings.', 'Seluruh batas kuota, izin stream/download, dan BYO R2 mengikuti definisi tier di Pengaturan secara otomatis.')}
           </span>
         </div>
 
         {#if !templatesLoaded || !selectedTier}
-          <Alert kind="error" text={templatesError || 'Daftar tier belum berhasil dimuat dari server.'} />
+          <Alert kind="error" text={templatesError || tr('Tier list could not be loaded from the server.', 'Daftar tier belum berhasil dimuat dari server.')} />
         {:else}
           <div class="card" style="padding:12px 14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;">
-            <div class="t-label-sm muted">Kuota Vault: <strong style="color:var(--ink);">{selectedTier.vault_unlimited ? 'Unlimited' : `${selectedTier.vault_quota_gb} GB`}</strong></div>
-            <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTier.byo_enabled ? 'Aktif' : 'Terkunci'}</strong></div>
-            <div class="t-label-sm muted">Stream: <strong style="color:var(--ink);">{selectedTier.can_stream ? 'Diizinkan' : 'Diblokir'}</strong></div>
-            <div class="t-label-sm muted">Download: <strong style="color:var(--ink);">{selectedTier.can_download ? 'Diizinkan' : 'Diblokir'}</strong></div>
-            <div class="t-label-sm muted">Bypass kuota: <strong style="color:var(--ink);">{selectedTier.exempt_stream_quota ? 'Ya' : 'Tidak'}</strong></div>
-            <div class="t-label-sm muted">Umur key baru: <strong style="color:var(--ink);">{selectedTier.key_days} hari</strong></div>
-            <div class="t-label-sm muted">Track / hari: <strong style="color:var(--ink);">{selectedTier.daily_tracks_unlimited ? 'Unlimited' : selectedTier.daily_tracks > 0 ? selectedTier.daily_tracks : 'Ikut global'}</strong></div>
-            <div class="t-label-sm muted">Data / hari: <strong style="color:var(--ink);">{selectedTier.daily_mb_unlimited ? 'Unlimited' : selectedTier.daily_mb > 0 ? `${selectedTier.daily_mb} MB` : 'Ikut global'}</strong></div>
-            <div class="t-label-sm muted">Stream bersamaan: <strong style="color:var(--ink);">{selectedTier.slots_unlimited ? 'Unlimited' : selectedTier.slots > 0 ? selectedTier.slots : 'Ikut global'}</strong></div>
+            <div class="t-label-sm muted">{tr('Vault quota:', 'Kuota Vault:')} <strong style="color:var(--ink);">{selectedTier.vault_unlimited ? 'Unlimited' : `${selectedTier.vault_quota_gb} GB`}</strong></div>
+            <div class="t-label-sm muted">BYO R2: <strong style="color:var(--ink);">{selectedTier.byo_enabled ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}</strong></div>
+            <div class="t-label-sm muted">Stream: <strong style="color:var(--ink);">{selectedTier.can_stream ? tr('Allowed', 'Diizinkan') : tr('Blocked', 'Diblokir')}</strong></div>
+            <div class="t-label-sm muted">Download: <strong style="color:var(--ink);">{selectedTier.can_download ? tr('Allowed', 'Diizinkan') : tr('Blocked', 'Diblokir')}</strong></div>
+            <div class="t-label-sm muted">{tr('Bypass quota:', 'Bypass kuota:')} <strong style="color:var(--ink);">{selectedTier.exempt_stream_quota ? tr('Yes', 'Ya') : tr('No', 'Tidak')}</strong></div>
+            <div class="t-label-sm muted">{tr('New key lifetime:', 'Umur key baru:')} <strong style="color:var(--ink);">{selectedTier.key_days} {tr('days', 'hari')}</strong></div>
+            <div class="t-label-sm muted">{tr('Tracks / day:', 'Track / hari:')} <strong style="color:var(--ink);">{selectedTier.daily_tracks_unlimited ? 'Unlimited' : selectedTier.daily_tracks > 0 ? selectedTier.daily_tracks : tr('Global default', 'Ikut global')}</strong></div>
+            <div class="t-label-sm muted">{tr('Data / day:', 'Data / hari:')} <strong style="color:var(--ink);">{selectedTier.daily_mb_unlimited ? 'Unlimited' : selectedTier.daily_mb > 0 ? `${selectedTier.daily_mb} MB` : tr('Global default', 'Ikut global')}</strong></div>
+            <div class="t-label-sm muted">{tr('Concurrent streams:', 'Stream bersamaan:')} <strong style="color:var(--ink);">{selectedTier.slots_unlimited ? 'Unlimited' : selectedTier.slots > 0 ? selectedTier.slots : tr('Global default', 'Ikut global')}</strong></div>
           </div>
         {/if}
 
@@ -618,15 +631,15 @@
           {#if !templatesLoaded}
             <button type="button" class="btn btn--secondary" disabled={loading} onclick={() => void load()}>
               <Icon name="refresh" size={15} />
-              <span>Muat ulang</span>
+              <span>{tr('Reload', 'Muat ulang')}</span>
             </button>
           {/if}
           <button type="button" class="btn btn--secondary" disabled={quotaSaving} onclick={() => (quotaUser = null)}>
-            Batal
+            {tr('Cancel', 'Batal')}
           </button>
           <button type="submit" class="btn btn--primary" disabled={quotaSaving || !templatesLoaded}>
             <Icon name="check" size={15} />
-            <span>{quotaSaving ? 'Menyimpan...' : 'Simpan Tier'}</span>
+            <span>{quotaSaving ? tr('Saving...', 'Menyimpan...') : tr('Save Tier', 'Simpan Tier')}</span>
           </button>
         </div>
       </form>
@@ -635,8 +648,8 @@
 
   <ModalDialog
     open={Boolean(resetUser)}
-    title="Reset password"
-    subtitle={resetUser ? `Sesi aktif @${resetUser.username} akan langsung diakhiri.` : ''}
+    title={tr('Reset password', 'Reset password')}
+    subtitle={resetUser ? tr(`Active sessions for @${resetUser.username} will end immediately.`, `Sesi aktif @${resetUser.username} akan langsung diakhiri.`) : ''}
     icon="key"
     iconTone="error"
     size="sm"
@@ -651,7 +664,7 @@
       {/if}
 
       <div class="field">
-        <label class="field__label" for="reset-password-input">Password baru</label>
+        <label class="field__label" for="reset-password-input">{tr('New password', 'Password baru')}</label>
         <input
           class="input"
           id="reset-password-input"
@@ -661,16 +674,16 @@
           minlength={8}
           required
         />
-        <span class="field__hint">Minimal 8 karakter. Kata sandi lama tidak berlaku lagi.</span>
+        <span class="field__hint">{tr('At least 8 characters. The previous password will stop working immediately.', 'Minimal 8 karakter. Kata sandi lama tidak berlaku lagi.')}</span>
       </div>
 
       <div class="modal__footer">
         <button type="button" class="btn btn--secondary" disabled={resetBusy} onclick={() => (resetUser = null)}>
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button type="submit" class="btn btn--destructive" disabled={resetBusy}>
           <Icon name="warning" size={15} />
-          <span>{resetBusy ? 'Menyimpan...' : 'Ya, reset password'}</span>
+          <span>{resetBusy ? tr('Saving...', 'Menyimpan...') : tr('Reset Password', 'Ya, reset password')}</span>
         </button>
       </div>
     </form>
@@ -678,15 +691,15 @@
 
   <ConfirmDialog
     open={Boolean(disableTarget)}
-    title="Nonaktifkan akun ini?"
-    message="Sesi aktif akun ini akan segera diakhiri dan akun tidak bisa masuk lagi."
+    title={tr('Disable this account?', 'Nonaktifkan akun ini?')}
+    message={tr('Active sessions for this account will end immediately and sign-in will be blocked.', 'Sesi aktif akun ini akan segera diakhiri dan akun tidak bisa masuk lagi.')}
     details={disableTarget
       ? [
           { label: 'Username', value: disableTarget.username },
-          { label: 'Nama', value: disableTarget.display },
+          { label: tr('Name', 'Nama'), value: disableTarget.display },
         ]
       : []}
-    confirmLabel="Ya, nonaktifkan"
+    confirmLabel={tr('Disable account', 'Ya, nonaktifkan')}
     busy={disableBusy}
     onConfirm={confirmDisable}
     onCancel={() => {
@@ -696,15 +709,15 @@
 
   <ConfirmDialog
     open={Boolean(deleteTarget)}
-    title="Hapus akun permanen?"
-    message="Tindakan ini tidak bisa dibatalkan. Akun, lagu Vault pribadi, playlist, favorit, riwayat, token API, dan key miliknya akan dihapus atau dicabut permanen."
+    title={tr('Permanently delete account?', 'Hapus akun permanen?')}
+    message={tr('This action cannot be undone. The account, its private Vault tracks, playlists, favorites, history, tokens, and API keys will be permanently removed.', 'Tindakan ini tidak bisa dibatalkan. Akun, lagu Vault pribadi, playlist, favorit, riwayat, token API, dan key miliknya akan dihapus atau dicabut permanen.')}
     details={deleteTarget
       ? [
           { label: 'Username', value: deleteTarget.username },
-          { label: 'Nama', value: deleteTarget.display },
+          { label: tr('Name', 'Nama'), value: deleteTarget.display },
         ]
       : []}
-    confirmLabel="Ya, hapus permanen"
+    confirmLabel={tr('Delete permanently', 'Ya, hapus permanen')}
     busy={deleteBusy}
     onConfirm={confirmDelete}
     onCancel={() => {

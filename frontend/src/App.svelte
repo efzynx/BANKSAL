@@ -34,24 +34,25 @@
   import { resetPlayer } from './lib/player.svelte';
   import { router, startRouter, navigate, normalizeAppNext } from './lib/router.svelte';
   import { showToast } from './lib/toast.svelte';
+  import { tr } from './lib/i18n.svelte';
 
-  const PAGE_TITLES: Record<string, string> = {
-    '/masuk': 'Masuk · BANKSAL',
-    '/daftar': 'Daftar · BANKSAL',
-    '/app': 'Pustaka Lossless · BANKSAL',
-    '/app/player': 'Pustaka Lossless · BANKSAL',
-    '/app/now': 'Now Playing · BANKSAL',
-    '/app/koleksi': 'Koleksi Pribadi · BANKSAL',
-    '/app/vault': 'Vault Pribadi & BYO R2 · BANKSAL',
-    '/app/offline': 'Pustaka Offline PWA · BANKSAL',
-    '/app/paket': 'Paket & Donasi · BANKSAL',
-    '/app/saya': 'Ringkasan Saya · BANKSAL',
-    '/app/saya/key': 'API Key Saya · BANKSAL',
-    '/app/admin': 'Ringkasan Admin · BANKSAL',
-    '/app/admin/key': 'API Key · BANKSAL',
-    '/app/admin/pengguna': 'Pengguna · BANKSAL',
-    '/app/admin/pengaturan': 'Pengaturan · BANKSAL',
-    '/app/admin/storage': 'Penyimpanan · BANKSAL',
+  const PAGE_TITLES: Record<string, [string, string]> = {
+    '/masuk': ['Sign In · BANKSAL', 'Masuk · BANKSAL'],
+    '/daftar': ['Create Account · BANKSAL', 'Daftar · BANKSAL'],
+    '/app': ['Lossless Library · BANKSAL', 'Pustaka Lossless · BANKSAL'],
+    '/app/player': ['Lossless Library · BANKSAL', 'Pustaka Lossless · BANKSAL'],
+    '/app/now': ['Now Playing · BANKSAL', 'Now Playing · BANKSAL'],
+    '/app/koleksi': ['Collections · BANKSAL', 'Koleksi Pribadi · BANKSAL'],
+    '/app/vault': ['Personal Vault & BYO R2 · BANKSAL', 'Vault Pribadi & BYO R2 · BANKSAL'],
+    '/app/offline': ['Offline PWA Library · BANKSAL', 'Pustaka Offline PWA · BANKSAL'],
+    '/app/paket': ['Plans & Support · BANKSAL', 'Paket & Donasi · BANKSAL'],
+    '/app/saya': ['My Overview · BANKSAL', 'Ringkasan Saya · BANKSAL'],
+    '/app/saya/key': ['My API Keys · BANKSAL', 'API Key Saya · BANKSAL'],
+    '/app/admin': ['Admin Overview · BANKSAL', 'Ringkasan Admin · BANKSAL'],
+    '/app/admin/key': ['API Keys · BANKSAL', 'API Key · BANKSAL'],
+    '/app/admin/pengguna': ['Users · BANKSAL', 'Pengguna · BANKSAL'],
+    '/app/admin/pengaturan': ['Settings · BANKSAL', 'Pengaturan · BANKSAL'],
+    '/app/admin/storage': ['Storage · BANKSAL', 'Penyimpanan · BANKSAL'],
   };
 
   onMount(() => {
@@ -60,7 +61,7 @@
       resetStorageJobStore();
       resetStorageUploadStore();
       resetPlayer();
-      showToast('Sesi berakhir. Masuk lagi untuk melanjutkan.', 'warning');
+      showToast(tr('Your session has expired. Please sign in again to continue.', 'Sesi berakhir. Silakan masuk kembali untuk melanjutkan.'), 'warning');
       navigate('/masuk', { replace: true });
     });
     void loadSession().then((ok) => {
@@ -78,7 +79,8 @@
   // Sinkronkan judul dokumen & redirect guard sesi/peran.
   $effect(() => {
     const path = router.pathname;
-    document.title = PAGE_TITLES[path] ?? 'BANKSAL';
+    const titlePair = PAGE_TITLES[path];
+    document.title = titlePair ? tr(titlePair[0], titlePair[1]) : 'BANKSAL';
 
     if (session.loading) return;
 
@@ -112,7 +114,7 @@
 
 {#if session.loading}
   <main class="auth" id="main">
-    <div class="loading-shell">Memeriksa sesi...</div>
+    <div class="loading-shell">{tr('Checking session...', 'Memeriksa sesi...')}</div>
   </main>
 {:else if path === '/app/paket'}
   {#key session.user?.id ?? 0}
@@ -132,14 +134,14 @@
       <AppShell nav="player" active="player">
         <div class="page-head">
           <div class="page-head__text">
-            <h1 class="t-display-lg">Akses ditolak</h1>
-            <p class="t-body-lg muted">Halaman ini hanya untuk operator.</p>
+            <h1 class="t-display-lg">{tr('Access denied', 'Akses ditolak')}</h1>
+            <p class="t-body-lg muted">{tr('This page is restricted to server operators.', 'Halaman ini hanya tersedia untuk operator.')}</p>
           </div>
           <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/player')}>
-            Kembali ke pemutar
+            {tr('Back to player', 'Kembali ke pemutar')}
           </button>
         </div>
-        <Alert kind="error" text="Halaman ini hanya untuk operator." />
+        <Alert kind="error" text={tr('This page is restricted to server operators.', 'Halaman ini hanya tersedia untuk operator.')} />
       </AppShell>
     {:else if path === '/app/player'}
       <PlayerPage />
@@ -169,11 +171,11 @@
       <AppShell nav="player" active="player">
         <div class="page-head">
           <div class="page-head__text">
-            <h1 class="t-display-lg">Halaman tidak ditemukan</h1>
-            <p class="t-body-lg muted">Alamat ini bukan bagian dari BANKSAL.</p>
+            <h1 class="t-display-lg">{tr('Page not found', 'Halaman tidak ditemukan')}</h1>
+            <p class="t-body-lg muted">{tr('This route does not exist in BANKSAL.', 'Alamat ini bukan bagian dari BANKSAL.')}</p>
           </div>
           <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/player')}>
-            Kembali ke pemutar
+            {tr('Back to player', 'Kembali ke pemutar')}
           </button>
         </div>
       </AppShell>

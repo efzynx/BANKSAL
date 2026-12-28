@@ -158,7 +158,7 @@ describe('player stream URL refresh', () => {
     await vi.runAllTimersAsync();
 
     expect(getTrackStreamMock).toHaveBeenCalledTimes(2);
-    expect(mod.player.error).toContain('Gagal memuat aliran audio');
+    expect(mod.player.error).toContain('Failed to load audio stream');
   });
 
   it('handles resetPlayer during a pending refresh without crashing', async () => {

@@ -65,13 +65,13 @@ func (b apiTierBody) toInput(slug string) store.TierInput {
 func writeTierErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrTierNotFound):
-		writeJSON(w, http.StatusNotFound, apiError{Error: "tier not found", Detail: "Tier tidak ditemukan."})
+		writeJSON(w, http.StatusNotFound, apiError{Error: "tier not found", Detail: trReq(r, "Tier not found.", "Tier tidak ditemukan.")})
 	case errors.Is(err, store.ErrTierExists):
-		writeJSON(w, http.StatusConflict, apiError{Error: "tier exists", Field: "slug", Detail: "Slug tier sudah dipakai."})
+		writeJSON(w, http.StatusConflict, apiError{Error: "tier exists", Field: "slug", Detail: trReq(r, "This tier slug is already in use.", "Slug tier sudah dipakai.")})
 	case errors.Is(err, store.ErrTierInUse):
 		writeJSON(w, http.StatusConflict, apiError{Error: "tier in use", Detail: err.Error()})
 	case errors.Is(err, store.ErrDefaultTier):
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "default tier", Detail: "Tier default tidak bisa dihapus atau dimatikan sebelum memilih tier default lain."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "default tier", Detail: trReq(r, "The default tier cannot be deleted or disabled until another default tier is selected.", "Tier default tidak bisa dihapus atau dimatikan sebelum memilih tier default lain.")})
 	case errors.Is(err, store.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid tier", Detail: err.Error()})
 	default:

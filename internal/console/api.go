@@ -135,7 +135,7 @@ func (s *server) apiCORS(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CSRF-Token, Accept-Language")
 			h.Set("Access-Control-Max-Age", "600")
 			// Retry-After dipakai saat 429 login; Content-Length dan Content-Type
 			// dipakai frontend saat menghitung progres unduhan offline PWA.
@@ -303,12 +303,12 @@ func (s *server) sessionPayloadFor(sess auth.Session, ok bool) apiSession {
 // aktif tanpa menghapus akun sebelumnya (khusus cookie sesi + CSRF).
 func (s *server) handleAPISessionAddAccount(w http.ResponseWriter, r *http.Request) {
 	if isBearerRequest(r) {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: trReq(r, "Multi-account switching is only available in browser sessions.", "Multi-akun hanya tersedia untuk sesi browser.")})
 		return
 	}
 	curSess, ok := s.sess.Get(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: "Sesi belum aktif. Silakan masuk terlebih dahulu."})
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: trReq(r, "No active session. Please sign in first.", "Sesi belum aktif. Silakan masuk terlebih dahulu.")})
 		return
 	}
 	if !apiCheckCSRF(r, curSess) {
@@ -332,7 +332,7 @@ func (s *server) handleAPISessionAddAccount(w http.ResponseWriter, r *http.Reque
 	u, ok := s.loginAttempt(w, r, strings.TrimSpace(body.Username), body.Password)
 	if !ok {
 		s.login.Failed(ip)
-		writeJSON(w, http.StatusUnauthorized, apiError{Error: "invalid credentials", Detail: "Username atau kata sandi salah."})
+		writeJSON(w, http.StatusUnauthorized, apiError{Error: "invalid credentials", Detail: trReq(r, "Incorrect username or password.", "Username atau kata sandi salah.")})
 		return
 	}
 	s.login.Reset(ip)
@@ -344,8 +344,12 @@ func (s *server) handleAPISessionAddAccount(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if errors.Is(err, auth.ErrSessionAccountLimit) {
 			writeJSON(w, http.StatusConflict, apiError{
-				Error:  "account_limit_reached",
-				Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+				Error: "account_limit_reached",
+				Detail: trReq(
+					r,
+					"At most "+strconv.Itoa(auth.MaxSessionAccounts)+" accounts can be signed in within one browser session.",
+					"Maksimal "+strconv.Itoa(auth.MaxSessionAccounts)+" akun tersimpan dalam satu sesi browser.",
+				),
 			})
 			return
 		}
@@ -360,7 +364,7 @@ func (s *server) handleAPISessionAddAccount(w http.ResponseWriter, r *http.Reque
 // handleAPISessionSwitch mengganti akun aktif pada sesi browser saat ini.
 func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) {
 	if isBearerRequest(r) {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: trReq(r, "Multi-account switching is only available in browser sessions.", "Multi-akun hanya tersedia untuk sesi browser.")})
 		return
 	}
 	curSess, ok := s.sess.Get(r)
@@ -387,7 +391,7 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 		nextSess, hasMore, rerr := s.sess.RemoveAccount(w, r, curSess.Token, body.UserID)
 		if rerr != nil {
 			if errors.Is(rerr, auth.ErrSessionAccountNotFound) {
-				writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: "Akun belum masuk pada sesi ini."})
+				writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: trReq(r, "This account is not signed in to this session.", "Akun belum masuk pada sesi ini.")})
 				return
 			}
 			if errors.Is(rerr, auth.ErrSessionNotFound) {
@@ -399,7 +403,7 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if !hasMore {
-			writeJSON(w, http.StatusUnauthorized, apiError{Error: "account_unavailable", Detail: "Akun tidak lagi aktif."})
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "account_unavailable", Detail: trReq(r, "This account is no longer active.", "Akun tidak lagi aktif.")})
 			return
 		}
 		payload := s.recoverableSessionPayload(nextSess)
@@ -409,7 +413,7 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":   "account_unavailable",
-			"detail":  "Akun sudah dinonaktifkan atau dihapus.",
+			"detail":  trReq(r, "This account has been disabled or deleted.", "Akun sudah dinonaktifkan atau dihapus."),
 			"session": payload,
 		})
 		return
@@ -417,7 +421,7 @@ func (s *server) handleAPISessionSwitch(w http.ResponseWriter, r *http.Request) 
 	nextSess, err := s.sess.SwitchAccount(w, r, curSess.Token, body.UserID)
 	if err != nil {
 		if errors.Is(err, auth.ErrSessionAccountNotFound) {
-			writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: "Akun belum masuk pada sesi ini."})
+			writeJSON(w, http.StatusNotFound, apiError{Error: "account_not_in_session", Detail: trReq(r, "This account is not signed in to this session.", "Akun belum masuk pada sesi ini.")})
 			return
 		}
 		writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized"})
@@ -584,7 +588,7 @@ func (s *server) apiPlayerGET(h apiAuthHandler) http.Handler {
 			if !tok.HasScope("player") {
 				writeJSON(w, http.StatusForbidden, apiError{
 					Error:  "insufficient scope",
-					Detail: "Token ini tidak memiliki izin untuk mengakses endpoint player.",
+					Detail: trReq(r, "This token does not have permission to access player endpoints.", "Token ini tidak memiliki izin untuk mengakses endpoint player."),
 				})
 				return
 			}
@@ -621,7 +625,7 @@ func (s *server) apiAccountGET(h apiAuthHandler) http.Handler {
 			if !tok.HasScope("player") && !tok.HasScope("account") {
 				writeJSON(w, http.StatusForbidden, apiError{
 					Error:  "insufficient scope",
-					Detail: "Token ini tidak memiliki izin untuk mengakses data akun.",
+					Detail: trReq(r, "This token does not have permission to access account data.", "Token ini tidak memiliki izin untuk mengakses data akun."),
 				})
 				return
 			}
@@ -655,7 +659,7 @@ func (s *server) apiUserGET(h apiAuthHandler) http.Handler {
 		if tok != nil || isBearerRequest(r) {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "cookie_session_required",
-				Detail: "Endpoint ini hanya dapat diakses melalui sesi browser di web console.",
+				Detail: trReq(r, "This endpoint is only accessible from a browser session in the web console.", "Endpoint ini hanya dapat diakses melalui sesi browser di web console."),
 			})
 			return
 		}
@@ -690,7 +694,7 @@ func (s *server) apiOwnerGET(h apiAuthHandler) http.Handler {
 		if tok != nil || isBearerRequest(r) {
 			writeJSON(w, http.StatusForbidden, apiError{
 				Error:  "cookie_session_required",
-				Detail: "Akses admin hanya tersedia melalui sesi browser di web console.",
+				Detail: trReq(r, "Admin access is only available from a browser session in the web console.", "Akses admin hanya tersedia melalui sesi browser di web console."),
 			})
 			return
 		}

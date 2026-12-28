@@ -2,9 +2,11 @@ import { mount } from 'svelte';
 import './styles/app.css';
 import './styles/player.css';
 import { initTheme } from './lib/theme.svelte';
+import { initAppLang } from './lib/i18n.svelte';
 import App from './App.svelte';
 
 initTheme();
+initAppLang();
 
 if (
   import.meta.env.PROD &&

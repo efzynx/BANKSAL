@@ -14,6 +14,7 @@
   import { session } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { dateLocale, tr } from '../lib/i18n.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -62,15 +63,26 @@
     return isLower ? 'blocked_downgrade' : 'upgrade';
   }
 
-  const STATUS_LABEL: Record<string, string> = {
-    creating: 'Membuat',
-    pending: 'Menunggu Bayar',
-    awaiting_verification: 'Menunggu Verifikasi',
-    paid: 'Lunas',
-    expired: 'Kedaluwarsa',
-    failed: 'Gagal',
-    cancelled: 'Dibatalkan',
-  };
+  function statusLabel(status: string): string {
+    switch (status) {
+      case 'creating':
+        return tr('Creating', 'Membuat');
+      case 'pending':
+        return tr('Awaiting Payment', 'Menunggu Bayar');
+      case 'awaiting_verification':
+        return tr('Awaiting Verification', 'Menunggu Verifikasi');
+      case 'paid':
+        return tr('Paid', 'Lunas');
+      case 'expired':
+        return tr('Expired', 'Kedaluwarsa');
+      case 'failed':
+        return tr('Failed', 'Gagal');
+      case 'cancelled':
+        return tr('Cancelled', 'Dibatalkan');
+      default:
+        return status;
+    }
+  }
 
   const DONATION_PRESETS = [20_000, 50_000, 100_000, 250_000];
 
@@ -84,7 +96,7 @@
 
   function fmtDate(epochSec?: number): string {
     if (!epochSec) return '-';
-    return new Date(epochSec * 1000).toLocaleDateString('id-ID', {
+    return new Date(epochSec * 1000).toLocaleDateString(dateLocale(), {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -114,7 +126,7 @@
         orders = ordRes.orders ?? [];
       }
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat paket billing.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load billing plans.', 'Gagal memuat paket billing.');
     } finally {
       loading = false;
     }
@@ -134,7 +146,7 @@
     }
     if (activeOrder) {
       reopenOrder(activeOrder);
-      showToast('Selesaikan atau batalkan transaksi aktif terlebih dahulu.', 'info');
+      showToast(tr('Complete or cancel your active transaction first.', 'Selesaikan atau batalkan transaksi aktif terlebih dahulu.'), 'info');
       return;
     }
     const amt = period === 'yearly' ? plan.price_yearly_idr : plan.price_monthly_idr;
@@ -142,7 +154,7 @@
     checkoutOrder = null;
     checkoutTarget = {
       kind: 'subscription',
-      title: `Paket ${plan.name} (${period === 'yearly' ? 'Tahunan' : 'Bulanan'})`,
+      title: `${plan.name} (${period === 'yearly' ? tr('Yearly', 'Tahunan') : tr('Monthly', 'Bulanan')})`,
       tier_slug: plan.slug,
       billing_period: period,
       amount_idr: amt,
@@ -157,19 +169,22 @@
     }
     if (activeOrder) {
       reopenOrder(activeOrder);
-      showToast('Selesaikan atau batalkan transaksi aktif terlebih dahulu.', 'info');
+      showToast(tr('Complete or cancel your active transaction first.', 'Selesaikan atau batalkan transaksi aktif terlebih dahulu.'), 'info');
       return;
     }
     const amt = Number(donationAmount);
     if (!Number.isFinite(amt) || amt < donationMin || amt > donationMax) {
-      errorMsg = `Nominal donasi harus antara ${fmtIDR(donationMin)} dan ${fmtIDR(donationMax)}.`;
+      errorMsg = tr(
+        `Donation amount must be between ${fmtIDR(donationMin)} and ${fmtIDR(donationMax)}.`,
+        `Nominal donasi harus antara ${fmtIDR(donationMin)} dan ${fmtIDR(donationMax)}.`,
+      );
       return;
     }
     errorMsg = '';
     checkoutOrder = null;
     checkoutTarget = {
       kind: 'donation',
-      title: 'Donatur Sukarela BANKSAL',
+      title: tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL'),
       billing_period: 'once',
       amount_idr: Math.round(amt),
     };
@@ -182,9 +197,9 @@
     try {
       const res = await api.cancelBillingOrder(ord.id);
       orders = orders.map((o) => (o.id === res.order.id ? res.order : o));
-      showToast('Transaksi dibatalkan.', 'info');
+      showToast(tr('Transaction cancelled.', 'Transaksi dibatalkan.'), 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan transaksi.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to cancel transaction.', 'Gagal membatalkan transaksi.'), 'error');
     } finally {
       cancellingOrderId = '';
     }
@@ -193,7 +208,7 @@
   function reopenOrder(ord: ApiBillingOrder) {
     checkoutTarget = {
       kind: ord.kind,
-      title: ord.kind === 'donation' ? 'Donatur Sukarela BANKSAL' : `Paket ${ord.tier_slug || ''}`,
+      title: ord.kind === 'donation' ? tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL') : `${tr('Plan', 'Paket')} ${ord.tier_slug || ''}`,
       tier_slug: ord.tier_slug,
       billing_period: ord.billing_period,
       amount_idr: ord.amount_idr,
@@ -206,12 +221,12 @@
 {#snippet pricingContent()}
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Paket &amp; Donasi</h1>
-      <p class="t-body-lg muted">Pilih langganan berperiode untuk kuota Vault &amp; BYO R2, atau dukung lewat donasi sukarela.</p>
+      <h1 class="t-display-lg">{tr('Plans & Support', 'Paket & Donasi')}</h1>
+      <p class="t-body-lg muted">{tr('Choose a subscription for expanded Vault & BYO R2 storage, or support BANKSAL with a voluntary contribution.', 'Pilih langganan berperiode untuk kuota Vault & BYO R2, atau dukung lewat donasi sukarela.')}</p>
     </div>
     {#if !session.authenticated}
       <button type="button" class="btn btn--primary" onclick={() => navigate('/masuk?next=%2Fapp%2Fpaket')}>
-        Masuk untuk Membeli
+        {tr('Sign In to Subscribe', 'Masuk untuk Membeli')}
       </button>
     {/if}
   </div>
@@ -221,23 +236,23 @@
   {/if}
 
   {#if !loading && !billingEnabled}
-    <Alert kind="info" text="Pembayaran belum diaktifkan pada server ini. Admin dapat mengaktifkan QRIS Mandiri atau Mayar V2 di menu Pengaturan → Pembayaran." />
+    <Alert kind="info" text={tr('Billing is not enabled on this server yet. Administrators can configure QRIS or Mayar V2 under Settings → Payments.', 'Pembayaran belum diaktifkan pada server ini. Admin dapat mengaktifkan QRIS Mandiri atau Mayar V2 di menu Pengaturan → Pembayaran.')} />
   {/if}
 
   {#if subInfo}
     <section class="card pr-status">
       <div>
-        <span class="t-label-sm muted">Status Akses Saat Ini</span>
+        <span class="t-label-sm muted">{tr('Current Access Tier', 'Status Akses Saat Ini')}</span>
         <div class="pr-status__row">
           <span class={`tier-chip tier-chip--${subInfo.tier_color}`}>{subInfo.tier_name}</span>
           {#if subInfo.is_owner}
-            <span class="t-body-sm">Owner (tanpa batas)</span>
+            <span class="t-body-sm">{tr('Owner (unlimited)', 'Owner (tanpa batas)')}</span>
           {:else if subInfo.tier_source === 'manual'}
-            <span class="t-body-sm muted">Ditetapkan manual oleh admin</span>
+            <span class="t-body-sm muted">{tr('Assigned manually by administrator', 'Ditetapkan manual oleh admin')}</span>
           {:else if subInfo.in_grace}
-            <span class="t-body-sm" style="color:#f59e0b;">Masa tenggang hingga {fmtDate(subInfo.subscription?.grace_until)}</span>
+            <span class="t-body-sm" style="color:#f59e0b;">{tr(`Grace period until ${fmtDate(subInfo.subscription?.grace_until)}`, `Masa tenggang hingga ${fmtDate(subInfo.subscription?.grace_until)}`)}</span>
           {:else if subInfo.subscription?.status === 'active'}
-            <span class="t-body-sm muted">Aktif hingga {fmtDate(subInfo.subscription.current_period_end)}</span>
+            <span class="t-body-sm muted">{tr(`Active until ${fmtDate(subInfo.subscription.current_period_end)}`, `Aktif hingga ${fmtDate(subInfo.subscription.current_period_end)}`)}</span>
           {/if}
         </div>
       </div>
@@ -247,11 +262,13 @@
   {#if activeOrder}
     <section class="card pr-active-banner">
       <div>
-        <span class="t-label-sm muted">Transaksi Aktif</span>
+        <span class="t-label-sm muted">{tr('Active Transaction', 'Transaksi Aktif')}</span>
         <p class="t-body-sm">
-          Order <code class="mono">{activeOrder.id}</code> ({fmtIDR(activeOrder.amount_idr)}) berstatus
-          <strong>{STATUS_LABEL[activeOrder.status] || activeOrder.status}</strong>.
-          Selesaikan{activeOrder.status === 'pending' ? ' atau batalkan' : ''} sebelum membuat pesanan baru.
+          Order <code class="mono">{activeOrder.id}</code> ({fmtIDR(activeOrder.amount_idr)}) —
+          <strong>{statusLabel(activeOrder.status)}</strong>.
+          {activeOrder.status === 'pending'
+            ? tr('Complete or cancel before starting a new order.', 'Selesaikan atau batalkan sebelum membuat pesanan baru.')
+            : tr('Complete this transaction before starting a new order.', 'Selesaikan sebelum membuat pesanan baru.')}
         </p>
       </div>
       <div class="pr-active-actions">
@@ -262,27 +279,27 @@
             disabled={cancellingOrderId === activeOrder.id}
             onclick={() => void cancelPendingOrder(activeOrder!)}
           >
-            {cancellingOrderId === activeOrder.id ? 'Membatalkan...' : 'Batalkan'}
+            {cancellingOrderId === activeOrder.id ? tr('Cancelling...', 'Membatalkan...') : tr('Cancel', 'Batalkan')}
           </button>
         {/if}
         <button type="button" class="btn btn--primary btn--sm" onclick={() => reopenOrder(activeOrder!)}>
-          Lanjutkan
+          {tr('Continue', 'Lanjutkan')}
         </button>
       </div>
     </section>
   {/if}
 
-  <div class="pr-toggle" role="tablist" aria-label="Pilih periode langganan">
+  <div class="pr-toggle" role="tablist" aria-label={tr('Billing period', 'Pilih periode langganan')}>
     <button type="button" role="tab" aria-selected={period === 'monthly'} class:is-active={period === 'monthly'} onclick={() => (period = 'monthly')}>
-      Bulanan
+      {tr('Monthly', 'Bulanan')}
     </button>
     <button type="button" role="tab" aria-selected={period === 'yearly'} class:is-active={period === 'yearly'} onclick={() => (period = 'yearly')}>
-      Tahunan
+      {tr('Yearly', 'Tahunan')}
     </button>
   </div>
 
   {#if loading}
-    <p class="muted">Memuat paket...</p>
+    <p class="muted">{tr('Loading plans...', 'Memuat paket...')}</p>
   {:else}
     <div class="pr-grid">
       {#each plans as plan (plan.slug)}
@@ -291,19 +308,19 @@
         <article class="card pr-card">
           <div class="pr-card__head">
             <span class={`tier-chip tier-chip--${plan.badge_color}`}>{plan.name}</span>
-            <h2 class="t-display-sm">{price > 0 ? fmtIDR(price) : 'Belum tersedia'}</h2>
-            <span class="t-label-sm muted">{period === 'yearly' ? 'per tahun (365 hari)' : 'per bulan (30 hari)'}</span>
+            <h2 class="t-display-sm">{price > 0 ? fmtIDR(price) : tr('Unavailable', 'Belum tersedia')}</h2>
+            <span class="t-label-sm muted">{period === 'yearly' ? tr('per year (365 days)', 'per tahun (365 hari)') : tr('per month (30 days)', 'per bulan (30 hari)')}</span>
           </div>
           {#if plan.description}
             <p class="t-body-sm muted">{plan.description}</p>
           {/if}
           <ul class="pr-list">
             <li><Icon name="check" size={14} /> Vault {plan.vault_unlimited ? 'Unlimited' : `${plan.vault_quota_gb} GB`}</li>
-            <li><Icon name="check" size={14} /> Stream {plan.can_stream ? 'Aktif' : 'Nonaktif'}</li>
-            <li><Icon name="check" size={14} /> Download Offline {plan.can_download ? 'Aktif' : 'Nonaktif'}</li>
-            <li><Icon name="check" size={14} /> BYO R2 {plan.byo_enabled ? 'Aktif' : 'Terkunci'}</li>
+            <li><Icon name="check" size={14} /> {tr('Streaming', 'Stream')} {plan.can_stream ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
+            <li><Icon name="check" size={14} /> {tr('Offline Downloads', 'Download Offline')} {plan.can_download ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
+            <li><Icon name="check" size={14} /> BYO R2 {plan.byo_enabled ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}</li>
             {#if plan.exempt_stream_quota}
-              <li><Icon name="check" size={14} /> Bebas kuota streaming harian</li>
+              <li><Icon name="check" size={14} /> {tr('Exempt from daily streaming quota', 'Bebas kuota streaming harian')}</li>
             {/if}
           </ul>
           <button
@@ -313,27 +330,27 @@
             onclick={() => startPlanCheckout(plan)}
           >
             {#if rel === 'blocked_downgrade'}
-              Hanya Bisa Upgrade
+              {tr('Upgrade Only', 'Hanya Bisa Upgrade')}
             {:else if rel === 'renew'}
-              Perpanjang {plan.name}
+              {tr(`Renew ${plan.name}`, `Perpanjang ${plan.name}`)}
             {:else if rel === 'upgrade'}
-              Upgrade ke {plan.name}
+              {tr(`Upgrade to ${plan.name}`, `Upgrade ke ${plan.name}`)}
             {:else}
-              Pilih {plan.name}
+              {tr(`Choose ${plan.name}`, `Pilih ${plan.name}`)}
             {/if}
           </button>
         </article>
       {:else}
         <div class="card">
-          <p class="muted">Belum ada paket berbayar yang diaktifkan oleh admin.</p>
+          <p class="muted">{tr('No paid plans are currently enabled.', 'Belum ada paket berbayar yang diaktifkan oleh admin.')}</p>
         </div>
       {/each}
 
       <article class="card pr-card pr-card--donation">
         <div class="pr-card__head">
-          <span class="tier-chip tier-chip--rose">Donatur Sukarela</span>
-          <h2 class="t-display-sm">Dukung BANKSAL</h2>
-          <span class="t-label-sm muted">Pembayaran sekali (tidak mengubah tier)</span>
+          <span class="tier-chip tier-chip--rose">{tr('Supporter', 'Donatur Sukarela')}</span>
+          <h2 class="t-display-sm">{tr('Support BANKSAL', 'Dukung BANKSAL')}</h2>
+          <span class="t-label-sm muted">{tr('One-time contribution (does not change tier)', 'Pembayaran sekali (tidak mengubah tier)')}</span>
         </div>
         <div class="pr-presets">
           {#each DONATION_PRESETS as amt (amt)}
@@ -348,7 +365,7 @@
           {/each}
         </div>
         <label class="field">
-          <span class="field__label field__label--sm">Nominal (IDR)</span>
+          <span class="field__label field__label--sm">{tr('Amount (IDR)', 'Nominal (IDR)')}</span>
           <input class="input" type="number" min={donationMin} max={donationMax} step="1000" bind:value={donationAmount} />
         </label>
         <button
@@ -358,24 +375,24 @@
           onclick={startDonationCheckout}
         >
           <Icon name="favorite" size={14} />
-          <span>Kirim Donasi</span>
+          <span>{tr('Send Support', 'Kirim Donasi')}</span>
         </button>
       </article>
     </div>
 
     {#if session.authenticated && orders.length > 0}
       <section class="card" style="margin-top:20px;">
-        <h3 class="t-title-md" style="margin-bottom:12px;">Riwayat Transaksi</h3>
+        <h3 class="t-title-md" style="margin-bottom:12px;">{tr('Transaction History', 'Riwayat Transaksi')}</h3>
         <div class="table-wrap">
           <table class="table">
             <thead>
               <tr>
                 <th>Order</th>
-                <th>Jenis</th>
-                <th>Metode</th>
-                <th>Nominal</th>
+                <th>{tr('Type', 'Jenis')}</th>
+                <th>{tr('Method', 'Metode')}</th>
+                <th>{tr('Amount', 'Nominal')}</th>
                 <th>Status</th>
-                <th>Tanggal</th>
+                <th>{tr('Date', 'Tanggal')}</th>
                 <th></th>
               </tr>
             </thead>
@@ -383,14 +400,14 @@
               {#each orders as ord (ord.id)}
                 <tr>
                   <td class="mono">{ord.id}</td>
-                  <td>{ord.kind === 'donation' ? 'Donasi' : `${ord.tier_slug || '-'} (${ord.billing_period || '-'})`}</td>
-                  <td>{ord.provider === 'qris_manual' ? 'QRIS Mandiri' : ord.channel_code.toUpperCase()}</td>
+                  <td>{ord.kind === 'donation' ? tr('Donation', 'Donasi') : `${ord.tier_slug || '-'} (${ord.billing_period || '-'})`}</td>
+                  <td>{ord.provider === 'qris_manual' ? tr('Manual QRIS', 'QRIS Mandiri') : ord.channel_code.toUpperCase()}</td>
                   <td>{fmtIDR(ord.amount_idr)}</td>
-                  <td>{STATUS_LABEL[ord.status] || ord.status}</td>
+                  <td>{statusLabel(ord.status)}</td>
                   <td>{fmtDate(ord.created_at)}</td>
                   <td class="pr-row-actions">
                     <button type="button" class="btn btn--secondary btn--sm" onclick={() => reopenOrder(ord)}>
-                      {ord.status === 'paid' ? 'Struk' : 'Detail'}
+                      {ord.status === 'paid' ? tr('Receipt', 'Struk') : tr('Details', 'Detail')}
                     </button>
                     {#if ord.provider === 'qris_manual' && ord.status === 'pending'}
                       <button
@@ -399,7 +416,7 @@
                         disabled={cancellingOrderId === ord.id}
                         onclick={() => void cancelPendingOrder(ord)}
                       >
-                        Batalkan
+                        {tr('Cancel', 'Batalkan')}
                       </button>
                     {/if}
                   </td>

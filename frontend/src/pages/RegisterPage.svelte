@@ -3,7 +3,9 @@
   import Icon from '../components/Icon.svelte';
   import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
+  import LangSwitcher from '../components/LangSwitcher.svelte';
   import { api, ApiError } from '../lib/api';
+  import { tr } from '../lib/i18n.svelte';
   import { session, signUp, dashboardPath, setRegistrationOpen } from '../lib/session.svelte';
   import { resetStorageJobStore } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
@@ -53,25 +55,25 @@
     event.preventDefault();
     if (busy) return;
     if (!registrationOpen) {
-      errorMsg = 'Pendaftaran akun publik sedang ditutup.';
+      errorMsg = tr('Public account registration is currently closed.', 'Pendaftaran akun publik sedang ditutup.');
       return;
     }
     const u = username.trim();
     if (!u || !password) {
-      errorMsg = 'Username dan kata sandi wajib diisi.';
+      errorMsg = tr('Username and password are required.', 'Username dan kata sandi wajib diisi.');
       return;
     }
     if (password.length < 8) {
-      errorMsg = 'Kata sandi minimal 8 karakter.';
+      errorMsg = tr('Password must be at least 8 characters.', 'Kata sandi minimal 8 karakter.');
       return;
     }
     if (password !== confirm) {
-      errorMsg = 'Konfirmasi kata sandi tidak cocok.';
+      errorMsg = tr('Password confirmation does not match.', 'Konfirmasi kata sandi tidak cocok.');
       return;
     }
     const em = email.trim();
     if (em && !em.includes('@')) {
-      errorMsg = 'Format email tidak valid.';
+      errorMsg = tr('Invalid email format.', 'Format email tidak valid.');
       return;
     }
     busy = true;
@@ -88,7 +90,7 @@
         resetStorageJobStore();
         resetStorageUploadStore();
         resetPlayer();
-        showToast(`Akun baru @${res.user?.username || u} ditambahkan.`, 'success');
+        showToast(tr(`Account @${res.user?.username || u} created.`, `Akun baru @${res.user?.username || u} ditambahkan.`), 'success');
       }
       const target =
         addAccountMode &&
@@ -100,16 +102,16 @@
       if (err instanceof ApiError) {
         if (err.status === 403) {
           setRegistrationOpen(false);
-          errorMsg = err.detail || 'Pendaftaran akun sedang ditutup.';
+          errorMsg = err.detail || tr('Registration is currently closed.', 'Pendaftaran akun sedang ditutup.');
         } else if (err.status === 409) {
-          errorMsg = err.detail || 'Username sudah dipakai.';
+          errorMsg = err.detail || tr('Username is already taken.', 'Username sudah dipakai.');
         } else if (err.status === 429) {
-          errorMsg = err.detail || 'Terlalu banyak percobaan. Coba lagi nanti.';
+          errorMsg = err.detail || tr('Too many attempts. Please try again later.', 'Terlalu banyak percobaan. Coba lagi nanti.');
         } else {
-          errorMsg = err.detail || 'Gagal mendaftar. Coba lagi.';
+          errorMsg = err.detail || tr('Registration failed. Please try again.', 'Gagal mendaftar. Coba lagi.');
         }
       } else {
-        errorMsg = 'Gagal mendaftar. Periksa koneksi server.';
+        errorMsg = tr('Registration failed. Check your server connection.', 'Gagal mendaftar. Periksa koneksi server.');
       }
     } finally {
       busy = false;
@@ -118,24 +120,27 @@
 </script>
 
 <main class="auth" id="main">
-  <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
-    BANKSAL v{session.server.version}
-  </span>
+  <div style="display:flex;align-items:center;justify-content:space-between;width:min(420px,100%);gap:12px;">
+    <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? tr('API reachable', 'API terjangkau') : tr('API unreachable', 'API tidak terjangkau')}>
+      BANKSAL v{session.server.version}
+    </span>
+    <LangSwitcher />
+  </div>
 
   <div class="auth__card">
     <div class="auth__head">
       <span class="brand__mark" style="width:42px;height:42px">
         <BrandLogo size={42} />
       </span>
-      <h1 class="t-headline-md">{addAccountMode ? 'Daftar Akun Baru' : 'Daftar Akun'}</h1>
+      <h1 class="t-headline-md">{addAccountMode ? tr('Create New Account', 'Daftar Akun Baru') : tr('Create Account', 'Daftar Akun')}</h1>
     </div>
 
     <form class="auth__form" onsubmit={handleSubmit} novalidate>
       {#if addAccountMode && session.user && registrationOpen && !errorMsg}
-        <Alert kind="info" text={`Akun baru akan ditambahkan tanpa keluar dari @${session.user.username}.`} />
+        <Alert kind="info" text={tr(`The new account will be added without signing out of @${session.user.username}.`, `Akun baru akan ditambahkan tanpa keluar dari @${session.user.username}.`)} />
       {/if}
       {#if !registrationOpen}
-        <Alert kind="error" text="Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun." />
+        <Alert kind="error" text={tr('Public registration is currently closed. Ask an administrator to create an account.', 'Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun.')} />
       {:else if errorMsg}
         <Alert kind="error" text={errorMsg} />
       {/if}
@@ -162,7 +167,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label" for="reg-display">Nama tampilan (opsional)</label>
+        <label class="field__label" for="reg-display">{tr('Display name (optional)', 'Nama tampilan (opsional)')}</label>
         <div class="input-wrap">
           <Icon name="person" size={15} />
           <input
@@ -178,7 +183,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label" for="reg-email">Email (opsional)</label>
+        <label class="field__label" for="reg-email">{tr('Email (optional)', 'Email (opsional)')}</label>
         <div class="input-wrap">
           <Icon name="mail" size={15} />
           <input
@@ -194,7 +199,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label" for="reg-password">Kata sandi (min. 8 karakter)</label>
+        <label class="field__label" for="reg-password">{tr('Password (min. 8 characters)', 'Kata sandi (min. 8 karakter)')}</label>
         <div class="input-wrap">
           <Icon name="shield_lock" size={15} />
           <input
@@ -210,7 +215,7 @@
           <button
             type="button"
             class="input-wrap__action"
-            aria-label={reveal ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+            aria-label={reveal ? tr('Hide password', 'Sembunyikan kata sandi') : tr('Show password', 'Tampilkan kata sandi')}
             aria-pressed={reveal}
             disabled={formDisabled}
             onclick={() => (reveal = !reveal)}
@@ -221,7 +226,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label" for="reg-confirm">Ulangi kata sandi</label>
+        <label class="field__label" for="reg-confirm">{tr('Confirm password', 'Ulangi kata sandi')}</label>
         <div class="input-wrap">
           <Icon name="shield_lock" size={15} />
           <input
@@ -239,24 +244,24 @@
 
       <button type="submit" class="btn btn--primary btn--block" disabled={formDisabled}>
         <Icon name="person_add" size={15} />
-        <span>{!registrationOpen ? 'Pendaftaran Ditutup' : busy ? 'Mendaftarkan...' : addAccountMode ? 'Daftar & Tambah Akun' : 'Daftar'}</span>
+        <span>{!registrationOpen ? tr('Registration Closed', 'Pendaftaran Ditutup') : busy ? tr('Creating account...', 'Mendaftarkan...') : addAccountMode ? tr('Create & Add Account', 'Daftar & Tambah Akun') : tr('Create Account', 'Daftar')}</span>
       </button>
 
       {#if addAccountMode}
         <button type="button" class="btn btn--ghost btn--block" onclick={() => navigate(backUrl)}>
-          Kembali ke @{session.user?.username || 'beranda'}
+          {tr(`Back to @${session.user?.username || 'home'}`, `Kembali ke @${session.user?.username || 'beranda'}`)}
         </button>
       {/if}
 
       <div class="auth__meta">
-        <span class="t-label-sm muted">Akun baru berstatus Free</span>
-        <span class="t-label-sm muted">Bisa ditutup admin kapan saja</span>
+        <span class="t-label-sm muted">{tr('New accounts start on Free tier', 'Akun baru berstatus Free')}</span>
+        <span class="t-label-sm muted">{tr('Can be closed by admins anytime', 'Bisa ditutup admin kapan saja')}</span>
       </div>
     </form>
 
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
-      <span>Sudah punya akun? <a href={loginHref} onclick={(e) => linkClick(e, loginHref)}>Masuk</a></span>
+      <span>{tr('Already have an account?', 'Sudah punya akun?')} <a href={loginHref} onclick={(e) => linkClick(e, loginHref)}>{tr('Sign In', 'Masuk')}</a></span>
     </div>
   </div>
 

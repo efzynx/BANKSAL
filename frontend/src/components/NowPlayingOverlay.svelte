@@ -1,6 +1,7 @@
 <script lang="ts">
   import NowPlayingDeck from './NowPlayingDeck.svelte';
   import { player, closeNowPlaying } from '../lib/player.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   let dialogEl: HTMLDialogElement | undefined = $state();
   let closing = false;
@@ -107,7 +108,7 @@
 <dialog
   bind:this={dialogEl}
   class="now-overlay"
-  aria-label="Pemutar utama"
+  aria-label={tr('Main player', 'Pemutar utama')}
   oncancel={handleCancel}
   onclose={handleNativeClose}
   {...closedByAttrs}

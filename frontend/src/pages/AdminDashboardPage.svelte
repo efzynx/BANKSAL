@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
@@ -10,45 +11,190 @@
   import { setUptime } from '../lib/session.svelte';
   import { linkClick } from '../lib/router.svelte';
   import { rp, rk, gb } from '../lib/format';
+  import { dateLocale, tr } from '../lib/i18n.svelte';
+
+  type PeriodId = 'day' | 'week' | 'month' | 'year' | 'all';
 
   let loading = $state(true);
+  let refreshing = $state(false);
   let errorMsg = $state('');
   let stats = $state<ApiStatsResponse | null>(null);
   let events = $state<ApiEvent[]>([]);
+  let period = $state<PeriodId>('week');
+  let lastUpdatedAt = $state<number | null>(null);
+  let reqSeq = 0;
 
-  async function load() {
-    loading = true;
-    errorMsg = '';
+  function clientTz(): { tz?: string; tz_offset: number } {
+    const tzOffset = -new Date().getTimezoneOffset();
+    let tz: string | undefined;
     try {
-      const [s, ev] = await Promise.all([api.getStats(), api.getEvents(50)]);
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    } catch {
+      tz = undefined;
+    }
+    return { tz, tz_offset: tzOffset };
+  }
+
+  function formatListenTime(ms: number): string {
+    const totalMin = Math.floor(Math.max(0, ms) / 60000);
+    if (totalMin < 60) {
+      return `${rp(totalMin)} ${tr('min', 'mnt')}`;
+    }
+    const hrs = Math.floor(totalMin / 60);
+    const remMin = totalMin % 60;
+    if (remMin === 0) return `${rp(hrs)} ${tr('hr', 'jam')}`;
+    return `${rp(hrs)}${tr('h', 'j')} ${remMin}${tr('m', 'm')}`;
+  }
+
+  function formatHoursDecimal(ms: number): string {
+    const hrs = Math.max(0, ms) / 3_600_000;
+    if (hrs >= 10) return `${hrs.toFixed(1)} ${tr('hrs', 'jam')}`;
+    return `${hrs.toFixed(2)} ${tr('hrs', 'jam')}`;
+  }
+
+  function formatSourceName(src: string): string {
+    switch (src) {
+      case 'desktop':
+        return 'Desktop Player';
+      case 'android':
+        return 'Android Player';
+      case 'pwa':
+        return 'Web / PWA';
+      case 'web':
+        return 'Web Console';
+      case 'opensubsonic':
+        return 'OpenSubsonic';
+      case 'addon':
+        return 'BitChord Addon';
+      default:
+        return src || tr('Unknown', 'Tidak diketahui');
+    }
+  }
+
+  function formatRelativeTime(unixSec: number): string {
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+    if (diff < 30) return tr('just now', 'baru saja');
+    if (diff < 60) return tr(`${diff}s ago`, `${diff} dtk lalu`);
+    const m = Math.floor(diff / 60);
+    if (m < 60) return tr(`${m}m ago`, `${m} mnt lalu`);
+    const h = Math.floor(m / 60);
+    return tr(`${h}h ago`, `${h} jam lalu`);
+  }
+
+  function formatClock(unixMs: number): string {
+    return new Date(unixMs).toLocaleTimeString(dateLocale(), {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
+  function formatQualityBadge(codec: string, bitDepth?: number, sampleRate?: number): string {
+    const c = (codec || '').toLowerCase();
+    const lossless = ['', 'flac', 'alac', 'wav', 'aiff', 'aif', 'dsd', 'dsf', 'dff', 'pcm'].includes(c);
+    if (lossless && ((bitDepth ?? 0) > 16 || (sampleRate ?? 0) > 48000)) {
+      return `${bitDepth || 24}/${Math.round((sampleRate || 96000) / 1000)}`;
+    }
+    if (lossless) return (c || 'LOSSLESS').toUpperCase();
+    return c.toUpperCase() || 'AUDIO';
+  }
+
+  async function load(opts?: { silent?: boolean }) {
+    const mySeq = ++reqSeq;
+    if (opts?.silent) {
+      refreshing = true;
+    } else {
+      loading = true;
+      errorMsg = '';
+    }
+    try {
+      const tzParams = clientTz();
+      const [s, ev] = await Promise.all([
+        api.getStats({ period, ...tzParams }),
+        api.getEvents(50),
+      ]);
+      if (mySeq !== reqSeq) return;
       stats = s;
       events = ev.events;
+      lastUpdatedAt = Date.now();
       if (s.uptime) setUptime(s.uptime);
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat ringkasan admin.';
+      if (mySeq !== reqSeq) return;
+      if (!opts?.silent) {
+        errorMsg = err instanceof ApiError ? err.message : tr('Failed to load admin overview.', 'Gagal memuat ringkasan admin.');
+      }
     } finally {
-      loading = false;
+      if (mySeq === reqSeq) {
+        loading = false;
+        refreshing = false;
+      }
     }
+  }
+
+  function selectPeriod(next: PeriodId) {
+    if (period === next) return;
+    period = next;
+    void load({ silent: Boolean(stats) });
   }
 
   $effect(() => {
     void load();
   });
+
+  const refreshTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    void load({ silent: true });
+  }, 60_000);
+
+  onDestroy(() => {
+    clearInterval(refreshTimer);
+  });
+
+  let pb = $derived(stats?.playback ?? null);
+  let pbSeriesMax = $derived(
+    pb?.series?.reduce((acc, pt) => Math.max(acc, pt.plays), 0) ?? 0,
+  );
+  let pbHasSeries = $derived(pbSeriesMax > 0);
+  let topSongMax = $derived(pb?.top_songs?.[0]?.plays ?? 1);
 </script>
 
 <AppShell nav="admin" active="ringkasan">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Ringkasan</h1>
+      <h1 class="t-display-lg">{tr('Overview', 'Ringkasan')}</h1>
+      <p class="t-body-md muted">
+        {tr('Live global playback across native players, Web, OpenSubsonic, and addon.', 'Statistik pemutaran global lintas player native, Web, OpenSubsonic, dan addon.')}
+      </p>
     </div>
-    <a
-      class="btn btn--primary only-desktop"
-      href="/app/admin/key?dialog=tambah"
-      onclick={(e) => linkClick(e, '/app/admin/key?dialog=tambah')}
-    >
-      <Icon name="add" size={15} />
-      <span>Tambah API Key</span>
-    </a>
+    <div class="dash-head-actions">
+      <span class="dash-live-pill" title={tr('Automatically refreshes every 60 seconds', 'Refresh otomatis setiap 60 detik')}>
+        <span class="dash-live-dot" class:is-busy={refreshing}></span>
+        <span>
+          {refreshing
+            ? tr('Updating…', 'Memperbarui…')
+            : lastUpdatedAt
+              ? tr(`Live · ${formatClock(lastUpdatedAt)}`, `Live · ${formatClock(lastUpdatedAt)}`)
+              : tr('Live · 1m', 'Live · 1m')}
+        </span>
+      </span>
+      <button
+        type="button"
+        class="btn btn--secondary btn--sm"
+        disabled={refreshing || loading}
+        onclick={() => void load({ silent: Boolean(stats) })}
+      >
+        <Icon name="refresh" size={14} />
+        <span>{tr('Refresh', 'Muat ulang')}</span>
+      </button>
+      <a
+        class="btn btn--primary only-desktop"
+        href="/app/admin/key?dialog=tambah"
+        onclick={(e) => linkClick(e, '/app/admin/key?dialog=tambah')}
+      >
+        <Icon name="add" size={15} />
+        <span>{tr('New API Key', 'Tambah API Key')}</span>
+      </a>
+    </div>
   </div>
 
   <Subnav kind="admin" active="ringkasan" />
@@ -58,41 +204,376 @@
   {/if}
 
   {#if loading || !stats}
-    <div class="loading-shell">Memuat ringkasan server...</div>
+    <div class="loading-shell">{tr('Loading server overview...', 'Memuat ringkasan server...')}</div>
   {:else}
+    {#if pb}
+      <div class="dash-period-bar">
+        <div class="set-tabs" role="tablist" aria-label={tr('Playback statistics period', 'Periode statistik pemutaran')}>
+          {#each [
+            ['day', tr('Today', 'Hari ini')],
+            ['week', tr('7 Days', '7 Hari')],
+            ['month', tr('30 Days', '30 Hari')],
+            ['year', tr('12 Months', '12 Bulan')],
+            ['all', tr('All Time', 'Semua')],
+          ] as [id, label]}
+            <button
+              type="button"
+              role="tab"
+              class="set-tab"
+              class:is-active={period === id}
+              aria-selected={period === id}
+              onclick={() => selectPeriod(id as PeriodId)}
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
+        <span class="t-label-sm muted">
+          {tr('Auto-refresh every 1 minute', 'Refresh otomatis tiap 1 menit')}
+        </span>
+      </div>
+
+      <!-- Live & Global Playback KPIs -->
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="kpi__head">
+            <span class="kpi__label">{tr('Active Now', 'Aktif Live')}</span>
+            <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="monitoring" size={16} /></span>
+          </div>
+          <span class="kpi__value">{rp(pb.live.active_users)}</span>
+          <div class="kpi__delta">
+            <span class="success-ink">{rp(pb.live.active_streams)} {tr('active streams', 'stream aktif')}</span>
+            <span class="muted">· {tr('last 5 min', '5 mnt terakhir')}</span>
+          </div>
+        </div>
+
+        <div class="kpi">
+          <div class="kpi__head">
+            <span class="kpi__label">{tr('Total Plays', 'Total Putar')}</span>
+            <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="query_stats" size={16} /></span>
+          </div>
+          <span class="kpi__value">{rp(pb.total_plays)}</span>
+          <div class="kpi__delta">
+            <span class="muted">
+              {rp(pb.global_plays)} {tr('global', 'global')} · {rp(pb.vault_plays)} {tr('vault', 'vault')}
+            </span>
+          </div>
+        </div>
+
+        <div class="kpi">
+          <div class="kpi__head">
+            <span class="kpi__label">{tr('Listen Time', 'Waktu Dengar')}</span>
+            <span class="icon-tile icon-tile--sm"><Icon name="schedule" size={16} /></span>
+          </div>
+          <span class="kpi__value">{formatListenTime(pb.total_listen_ms)}</span>
+          <div class="kpi__delta">
+            <span class="muted">
+              {formatHoursDecimal(pb.total_listen_ms)} · {tr('today', 'hari ini')} {formatListenTime(pb.today_listen_ms)}
+            </span>
+          </div>
+        </div>
+
+        <div class="kpi">
+          <div class="kpi__head">
+            <span class="kpi__label">{tr('Audio Quality', 'Kualitas Audio')}</span>
+            <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="high_quality" size={16} /></span>
+          </div>
+          <span class="kpi__value">{pb.hires_pct}% Hi-Res</span>
+          <div class="kpi__delta">
+            <span class="tertiary-ink">{pb.lossless_pct}% {tr('lossless', 'lossless')}</span>
+            {#if pb.peak_hour >= 0}
+              <span class="muted">· {tr('peak', 'puncak')} {String(pb.peak_hour).padStart(2, '0')}:00</span>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <!-- Secondary insight strip -->
+      <div class="dash-mini-stats">
+        <div>
+          <span class="t-label-sm muted">{tr('Listeners', 'Pendengar')}</span>
+          <strong class="cell-key">{rp(pb.unique_listeners)}</strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">{tr('Unique Tracks', 'Lagu Unik')}</span>
+          <strong class="cell-key">{rp(pb.unique_tracks)}</strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">{tr('Unique Artists', 'Artis Unik')}</span>
+          <strong class="cell-key">{rp(pb.unique_artists)}</strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">{tr('Unique Albums', 'Album Unik')}</span>
+          <strong class="cell-key">{rp(pb.unique_albums)}</strong>
+        </div>
+        <div>
+          <span class="t-label-sm muted">{tr('Combined Today', 'Gabungan Hari Ini')}</span>
+          <strong class="cell-key">{rp(pb.combined_today)}</strong>
+        </div>
+      </div>
+
+      <!-- Live Listeners + Client Sources -->
+      <div class="grid-12">
+        <section class="card col-7" aria-labelledby="live-listeners-title">
+          <div class="card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg" id="live-listeners-title">{tr('Live Active Listeners', 'Pendengar Aktif Live')}</h2>
+              <p class="t-label-sm muted">
+                {tr('Users active in the last 5 minutes. Private Vault titles owned by other accounts remain hidden.', 'Pengguna aktif dalam 5 menit terakhir. Judul Vault pribadi milik akun lain tetap disembunyikan.')}
+              </p>
+            </div>
+            <span class="t-label-sm muted" style="font-family:var(--font-mono);">
+              {pb.live.active_users} {tr('online', 'aktif')}
+            </span>
+          </div>
+
+          {#if pb.live.active_listeners.length > 0}
+            <div class="dash-scroll-box">
+              <ul class="stack gap-12">
+                {#each pb.live.active_listeners as lst (lst.user_id)}
+                  <li class="dash-listener-row">
+                    <div class="dash-listener-main">
+                      <span class="dash-live-dot" class:is-idle={!lst.active_stream}></span>
+                      <div class="dash-listener-info">
+                        <strong>{lst.display_name || lst.username}</strong>
+                        <span class="t-label-sm muted">
+                          {#if lst.track_title}
+                            {lst.track_title}{lst.track_artist ? ` · ${lst.track_artist}` : ''}
+                          {:else}
+                            {tr('Private Vault track', 'Track Vault Pribadi')}
+                          {/if}
+                        </span>
+                      </div>
+                    </div>
+                    <div class="dash-listener-meta">
+                      <Badge label={formatSourceName(lst.source_client)} tone={lst.active_stream ? 'success' : 'neutral'} small />
+                      <span class="t-label-sm muted nowrap">
+                        {lst.active_stream ? tr('Streaming', 'Memutar') : formatRelativeTime(lst.last_active_at)}
+                      </span>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {:else}
+            <EmptyState
+              icon="headphones"
+              title={tr('No active listeners right now', 'Belum ada pendengar aktif saat ini')}
+              text={tr('Active streams from Desktop, Android, Web, and OpenSubsonic appear here automatically.', 'Stream aktif dari Desktop, Android, Web, dan OpenSubsonic akan muncul otomatis di sini.')}
+              compact
+            />
+          {/if}
+        </section>
+
+        <section class="card col-5" aria-labelledby="sources-title">
+          <div class="card__head">
+            <div class="card__text">
+              <h2 class="t-title-lg" id="sources-title">{tr('Client Sources', 'Sumber Klien')}</h2>
+              <p class="t-label-sm muted">
+                {tr('Native players, OpenSubsonic, and addon combined.', 'Player native, OpenSubsonic, dan addon digabung.')}
+              </p>
+            </div>
+          </div>
+
+          {#if pb.sources.length > 0}
+            <ul class="stack gap-16">
+              {#each pb.sources as src (src.source)}
+                <li class="ip-row">
+                  <div class="ip-row__head">
+                    <span class="t-body-md" style="font-weight:600;">{formatSourceName(src.source)}</span>
+                    <span class="ip-row__value">
+                      {rp(src.plays)} {tr('plays', 'putar')}
+                      {#if src.listen_ms > 0} · {formatListenTime(src.listen_ms)}{/if}
+                    </span>
+                  </div>
+                  <div class="track track--thick">
+                    <span
+                      class="track__fill track__fill--{src.source === 'addon' ? 'tertiary' : 'primary'}"
+                      style={`width:${Math.max(4, Math.round(src.ratio * 100))}%`}
+                    ></span>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <EmptyState
+              icon="devices"
+              title={tr('No playback recorded yet', 'Belum ada data pemutaran')}
+              text={tr('Client source breakdown will appear once tracks are played.', 'Rincian sumber klien akan muncul setelah ada lagu yang diputar.')}
+              compact
+            />
+          {/if}
+        </section>
+      </div>
+
+      <!-- Native + OpenSubsonic Global Playback Chart -->
+      {#if pb.series && pb.series.length > 0}
+        <div class="grid-12">
+          <section class="card col-12" aria-labelledby="pb-chart-title">
+            <div class="card__head">
+              <div class="card__text">
+                <h2 class="t-title-lg" id="pb-chart-title">{tr('Global Playback Activity', 'Aktivitas Pemutaran Global')}</h2>
+                <p class="t-label-sm muted">
+                  {tr('Recorded plays and listening time across all accounts.', 'Total pemutaran dan durasi dengar di seluruh akun.')}
+                </p>
+              </div>
+              {#if pbHasSeries}
+                <span class="t-label-sm muted" style="font-family:var(--font-mono);">
+                  {tr('Peak', 'Puncak')} {rp(pbSeriesMax)} {tr('plays', 'putar')}
+                </span>
+              {/if}
+            </div>
+
+            {#if pbHasSeries}
+              <div class="chart chart--compact" role="img" aria-label={tr('Global playback chart', 'Grafik pemutaran global')}>
+                {#each pb.series as pt (pt.key)}
+                  {@const barPct = pbSeriesMax > 0 ? Math.round((pt.plays / pbSeriesMax) * 100) : 0}
+                  <div class="chart__col" title={`${pt.label}: ${rp(pt.plays)} plays · ${formatListenTime(pt.listen_ms)}`}>
+                    <span class="chart__value">{pt.plays > 0 ? rk(pt.plays) : ''}</span>
+                    <div class="chart__bar-slot">
+                      <span
+                        class="chart__bar chart__bar--{pt.plays > 0 ? 'primary' : 'muted'}"
+                        style={`--bar-h:${barPct}%`}
+                      ></span>
+                    </div>
+                    <span class="chart__day">{pt.label}</span>
+                  </div>
+                {/each}
+              </div>
+            {:else}
+              <EmptyState
+                icon="bar_chart"
+                title={tr('No playback in this period', 'Belum ada pemutaran pada periode ini')}
+                text={tr('Try selecting a wider range such as 30 Days or All Time.', 'Coba pilih rentang waktu yang lebih panjang seperti 30 Hari atau Semua.')}
+                compact
+              />
+            {/if}
+          </section>
+        </div>
+      {/if}
+
+      <!-- Top Songs, Top Artists, Top Albums -->
+      <div class="dash-rankings-grid">
+        <section class="card" aria-labelledby="top-songs-title">
+          <div class="card__head">
+            <h2 class="t-title-lg" id="top-songs-title">{tr('Top Songs', 'Lagu Teratas')}</h2>
+            <span class="t-label-sm muted">{pb.top_songs.length}</span>
+          </div>
+          {#if pb.top_songs.length > 0}
+            <ol class="dash-rank-list">
+              {#each pb.top_songs as song, idx (song.id)}
+                <li class="dash-rank-item">
+                  <span class="dash-rank-idx">{idx + 1}</span>
+                  <div class="dash-rank-body">
+                    <div class="dash-rank-title">{song.title}</div>
+                    <div class="t-label-sm muted truncate">{song.artist} · {song.album || tr('Single', 'Single')}</div>
+                    <div class="track track--thin">
+                      <span class="track__fill track__fill--primary" style={`width:${Math.max(4, Math.round((song.plays / topSongMax) * 100))}%`}></span>
+                    </div>
+                  </div>
+                  <div class="dash-rank-meta">
+                    <span class="t-label-sm cell-key">{rp(song.plays)}</span>
+                    <span class="dash-qual-tag">{formatQualityBadge(song.codec, song.bit_depth, song.sample_rate)}</span>
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          {:else}
+            <EmptyState icon="music_note" title={tr('No songs yet', 'Belum ada lagu')} text={tr('Played tracks will be ranked here.', 'Lagu yang diputar akan dirangkum di sini.')} compact />
+          {/if}
+        </section>
+
+        <section class="card" aria-labelledby="top-artists-title">
+          <div class="card__head">
+            <h2 class="t-title-lg" id="top-artists-title">{tr('Top Artists', 'Artis Teratas')}</h2>
+            <span class="t-label-sm muted">{pb.top_artists.length}</span>
+          </div>
+          {#if pb.top_artists.length > 0}
+            <ol class="dash-rank-list">
+              {#each pb.top_artists as art, idx (art.artist)}
+                <li class="dash-rank-item">
+                  <span class="dash-rank-idx">{idx + 1}</span>
+                  <div class="dash-rank-body">
+                    <div class="dash-rank-title">{art.artist}</div>
+                    <div class="track track--thin">
+                      <span class="track__fill track__fill--tertiary" style={`width:${Math.max(4, Math.round(art.ratio * 100))}%`}></span>
+                    </div>
+                  </div>
+                  <div class="dash-rank-meta">
+                    <span class="t-label-sm cell-key">{rp(art.plays)} {tr('plays', 'putar')}</span>
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          {:else}
+            <EmptyState icon="person" title={tr('No artists yet', 'Belum ada artis')} text={tr('Most played artists appear here.', 'Artis yang paling sering diputar muncul di sini.')} compact />
+          {/if}
+        </section>
+
+        <section class="card" aria-labelledby="top-albums-title">
+          <div class="card__head">
+            <h2 class="t-title-lg" id="top-albums-title">{tr('Top Albums', 'Album Teratas')}</h2>
+            <span class="t-label-sm muted">{pb.top_albums.length}</span>
+          </div>
+          {#if pb.top_albums.length > 0}
+            <ol class="dash-rank-list">
+              {#each pb.top_albums as alb, idx (`${alb.artist}-${alb.album}`)}
+                <li class="dash-rank-item">
+                  <span class="dash-rank-idx">{idx + 1}</span>
+                  <div class="dash-rank-body">
+                    <div class="dash-rank-title">{alb.album}</div>
+                    <div class="t-label-sm muted truncate">{alb.artist} · {formatListenTime(alb.listen_ms)}</div>
+                    <div class="track track--thin">
+                      <span class="track__fill track__fill--primary" style={`width:${Math.max(4, Math.round(alb.ratio * 100))}%`}></span>
+                    </div>
+                  </div>
+                  <div class="dash-rank-meta">
+                    <span class="t-label-sm cell-key">{rp(alb.plays)}</span>
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          {:else}
+            <EmptyState icon="album" title={tr('No albums yet', 'Belum ada album')} text={tr('Most played albums appear here.', 'Album yang paling sering diputar muncul di sini.')} compact />
+          {/if}
+        </section>
+      </div>
+    {/if}
+
+    <!-- Addon / API Key / Daily Budget KPIs -->
     <div class="kpi-row">
       <div class="kpi">
         <div class="kpi__head">
           <span class="kpi__label">
-            <span class="only-desktop">Total API Key</span>
-            <span class="only-mobile">Total Key</span>
+            <span class="only-desktop">{tr('Total API Keys', 'Total API Key')}</span>
+            <span class="only-mobile">{tr('Total Keys', 'Total Key')}</span>
           </span>
           <span class="icon-tile icon-tile--sm"><Icon name="vpn_key" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(stats.keys.total)}</span>
         <div class="kpi__delta">
-          <span class="success-ink">{rp(stats.keys.active)} aktif</span>
-          <span class="muted">· {rp(stats.keys.revoked)} dicabut</span>
+          <span class="success-ink">{rp(stats.keys.active)} {tr('active', 'aktif')}</span>
+          <span class="muted">· {rp(stats.keys.revoked)} {tr('revoked', 'dicabut')}</span>
           {#if stats.keys.expired > 0}
-            <span class="warning-ink only-desktop">· {rp(stats.keys.expired)} kedaluwarsa</span>
+            <span class="warning-ink only-desktop">· {rp(stats.keys.expired)} {tr('expired', 'kedaluwarsa')}</span>
           {/if}
         </div>
       </div>
 
       <div class="kpi only-desktop">
         <div class="kpi__head">
-          <span class="kpi__label">Track Hari Ini</span>
+          <span class="kpi__label">{tr('Addon Tracks Today', 'Track Addon Hari Ini')}</span>
           <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="query_stats" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(stats.today.tracks)}</span>
         <div class="kpi__delta">
-          <span class="muted">{rp(stats.today.unique_ips)} alamat IP unik</span>
+          <span class="muted">{rp(stats.today.unique_ips)} {tr('unique IP addresses', 'alamat IP unik')}</span>
         </div>
       </div>
 
       <div class="kpi kpi--wide">
         <div class="kpi__head">
-          <span class="kpi__label">Budget Hari Ini</span>
+          <span class="kpi__label">{tr('Daily Budget', 'Budget Hari Ini')}</span>
           <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="speed" size={16} /></span>
         </div>
         <span class="kpi__value">
@@ -101,7 +582,7 @@
         <div
           class="track"
           role="progressbar"
-          aria-label="Budget hari ini"
+          aria-label={tr('Daily budget', 'Budget hari ini')}
           aria-valuenow={stats.today.budget_pct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -109,8 +590,8 @@
           <span class="track__fill track__fill--tertiary" style="width:{stats.today.budget_pct}%"></span>
         </div>
         <div class="kpi__delta">
-          <span class="tertiary-ink">{stats.today.budget_pct}% terpakai</span>
-          <span class="muted">· pulih 00:00 WIB</span>
+          <span class="tertiary-ink">{stats.today.budget_pct}% {tr('used', 'terpakai')}</span>
+          <span class="muted">· {tr('resets 00:00 WIB', 'reset 00:00 WIB')}</span>
         </div>
       </div>
     </div>
@@ -123,11 +604,11 @@
       <section class="card col-7" aria-labelledby="chart-title">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="chart-title">Pemutaran 7 hari</h2>
+            <h2 class="t-title-lg" id="chart-title">{tr('Addon 7-Day Traffic', 'Trafik Addon 7 Hari')}</h2>
           </div>
           {#if stats.has_traffic}
             <span class="t-label-sm muted" style="font-family:var(--font-mono);">
-              Puncak {rp(stats.peak)}
+              {tr('Peak', 'Puncak')} {rp(stats.peak)}
             </span>
           {/if}
         </div>
@@ -136,7 +617,10 @@
           <div
             class="chart"
             role="img"
-            aria-label={`Grafik track per hari selama 7 hari terakhir, puncak ${rp(stats.peak)} track`}
+            aria-label={tr(
+              `Addon tracks played per day over the last 7 days, peak ${rp(stats.peak)} tracks`,
+              `Grafik track addon per hari selama 7 hari terakhir, puncak ${rp(stats.peak)} track`,
+            )}
           >
             {#each stats.series as pt}
               <div class="chart__col">
@@ -154,8 +638,8 @@
         {:else}
           <EmptyState
             icon="bar_chart"
-            title="Belum ada track hari ini"
-            text="Grafik dan daftar IP muncul setelah addon dipakai."
+            title={tr('No addon tracks today', 'Belum ada track addon hari ini')}
+            text={tr('Charts and active IP stats appear once the addon starts streaming.', 'Grafik dan daftar IP akan muncul setelah addon mulai digunakan.')}
             compact
           />
         {/if}
@@ -164,9 +648,9 @@
       <section class="card col-5" aria-labelledby="topip-title">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="topip-title">Klien aktif</h2>
+            <h2 class="t-title-lg" id="topip-title">{tr('Active Addon Clients', 'Klien Addon Aktif')}</h2>
             <p class="t-label-sm muted only-desktop">
-              Batas {rp(stats.limits.tracks_per_ip)} track / IP / hari
+              {tr(`Limit ${rp(stats.limits.tracks_per_ip)} tracks / IP / day`, `Batas ${rp(stats.limits.tracks_per_ip)} track / IP / hari`)}
             </p>
           </div>
           <span class="accent-ink only-desktop"><Icon name="monitoring" size={18} /></span>
@@ -177,13 +661,13 @@
             {#each stats.top_ips as ip (ip.full)}
               <li class="ip-row">
                 <div class="ip-row__head">
-                  <span class="ip-row__id" title={`Hash IP: ${ip.full}`}>{ip.id}</span>
+                  <span class="ip-row__id" title={`IP Hash: ${ip.full}`}>{ip.id}</span>
                   <span class="ip-row__value">{rp(ip.tracks)} / {rp(ip.cap)}</span>
                 </div>
                 <div
                   class="track track--thick"
                   role="progressbar"
-                  aria-label={`Pemakaian track alamat ${ip.id}`}
+                  aria-label={tr(`Track usage for ${ip.id}`, `Pemakaian track alamat ${ip.id}`)}
                   aria-valuenow={ip.pct}
                   aria-valuemin={0}
                   aria-valuemax={100}
@@ -194,13 +678,13 @@
             {/each}
           </ul>
           <p class="t-label-sm faint">
-            Alamat ditampilkan sebagai hash — IP mentah tidak pernah disimpan.
+            {tr('Addresses are displayed as hashes — raw IP addresses are never stored.', 'Alamat ditampilkan sebagai hash — IP mentah tidak pernah disimpan.')}
           </p>
         {:else}
           <EmptyState
             icon="bar_chart"
-            title="Belum ada track hari ini"
-            text="Grafik dan daftar IP muncul setelah addon dipakai."
+            title={tr('No addon tracks today', 'Belum ada track addon hari ini')}
+            text={tr('Charts and active IP stats appear once the addon starts streaming.', 'Grafik dan daftar IP akan muncul setelah addon mulai digunakan.')}
             compact
           />
         {/if}
@@ -211,29 +695,33 @@
       <section class="card col-12" aria-labelledby="events-title">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg" id="events-title">Aktivitas terakhir</h2>
+            <h2 class="t-title-lg" id="events-title">{tr('Recent Activity', 'Aktivitas Terakhir')}</h2>
           </div>
-          <span class="t-label-sm muted" style="font-family:var(--font-mono);">{events.length} event</span>
+          <span class="t-label-sm muted" style="font-family:var(--font-mono);">
+            {events.length} {tr(events.length === 1 ? 'event' : 'events', 'event')}
+          </span>
         </div>
 
         {#if events.length > 0}
-          <ul class="stack">
-            {#each events as ev (ev.id)}
-              <li class="event-row">
-                <div class="event-row__main">
-                  <Badge label={ev.kind} tone={ev.tone} small />
-                  {#if ev.detail}<span class="t-body-md">{ev.detail}</span>{/if}
-                  {#if ev.actor}<span class="t-label-sm muted">oleh {ev.actor}</span>{/if}
-                </div>
-                <span class="t-label-sm muted nowrap">{ev.at} WIB</span>
-              </li>
-            {/each}
-          </ul>
+          <div class="event-scroll-wrap" role="region" aria-label={tr('Recent activity log', 'Log aktivitas terakhir')}>
+            <ul class="stack">
+              {#each events as ev (ev.id)}
+                <li class="event-row">
+                  <div class="event-row__main">
+                    <Badge label={ev.kind} tone={ev.tone} small />
+                    {#if ev.detail}<span class="t-body-md">{ev.detail}</span>{/if}
+                    {#if ev.actor}<span class="t-label-sm muted">{tr('by', 'oleh')} {ev.actor}</span>{/if}
+                  </div>
+                  <span class="t-label-sm muted nowrap">{ev.at} WIB</span>
+                </li>
+              {/each}
+            </ul>
+          </div>
         {:else}
           <EmptyState
             icon="inbox"
-            title="Belum ada aktivitas"
-            text="Event muncul setelah key atau akun dibuat, diubah, atau dicabut."
+            title={tr('No recent activity', 'Belum ada aktivitas')}
+            text={tr('Events appear when API keys or accounts are created, updated, or revoked.', 'Event akan muncul saat API key atau akun dibuat, diubah, atau dicabut.')}
             compact
           />
         {/if}

@@ -11,6 +11,7 @@
   import { linkClick, navigate } from '../lib/router.svelte';
   import { rp, gb } from '../lib/format';
   import { showToast } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -108,7 +109,7 @@
     usernameCheckReason = '';
     if (!val) {
       usernameCheckState = 'invalid';
-      usernameCheckReason = 'Username wajib diisi.';
+      usernameCheckReason = tr('Username is required.', 'Username wajib diisi.');
       return;
     }
     if (session.user && val === session.user.username) {
@@ -122,20 +123,20 @@
         if (gen !== usernameCheckGen) return;
         if (!res.valid) {
           usernameCheckState = 'invalid';
-          usernameCheckReason = res.reason || 'Format username tidak valid.';
+          usernameCheckReason = res.reason || tr('Invalid username format.', 'Format username tidak valid.');
         } else if (res.unchanged) {
           usernameCheckState = 'unchanged';
         } else if (res.available) {
           usernameCheckState = 'available';
         } else {
           usernameCheckState = 'taken';
-          usernameCheckReason = res.reason || 'Username sudah dipakai.';
+          usernameCheckReason = res.reason || tr('Username is already taken.', 'Username sudah dipakai.');
         }
       } catch (err) {
         if (gen !== usernameCheckGen) return;
         usernameCheckState = 'error';
         usernameCheckReason =
-          err instanceof ApiError ? err.detail || err.message : 'Gagal memeriksa ketersediaan username.';
+          err instanceof ApiError ? err.detail || err.message : tr('Failed to check username availability.', 'Gagal memeriksa ketersediaan username.');
       }
     }, 350);
   }
@@ -158,9 +159,9 @@
       profileUsernamePassword = '';
       usernameCheckState = 'unchanged';
       usernameCheckReason = '';
-      showToast(`Username berhasil diubah menjadi ${res.user.username}.`, 'success');
+      showToast(tr(`Username changed to ${res.user.username}.`, `Username berhasil diubah menjadi ${res.user.username}.`), 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengubah username.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to change username.', 'Gagal mengubah username.'), 'error');
     } finally {
       savingUsername = false;
     }
@@ -193,7 +194,7 @@
     if (resetBusy) return;
     const target = resetEmail.trim();
     if (!target || !target.includes('@')) {
-      resetError = 'Masukkan alamat email yang valid.';
+      resetError = tr('Enter a valid email address.', 'Masukkan alamat email yang valid.');
       return;
     }
     const gen = ++resetGen;
@@ -203,11 +204,11 @@
     try {
       const res = await api.requestPasswordReset(target);
       if (gen !== resetGen) return;
-      resetInfo = res.message || 'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.';
+      resetInfo = res.message || tr('If this email is registered and verified, a reset code has been sent.', 'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.');
       resetMode = 'confirm';
     } catch (err) {
       if (gen !== resetGen) return;
-      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode reset.';
+      resetError = err instanceof ApiError ? err.detail || err.message : tr('Failed to send reset code.', 'Gagal mengirim kode reset.');
     } finally {
       if (gen === resetGen) resetBusy = false;
     }
@@ -217,15 +218,15 @@
     event.preventDefault();
     if (resetBusy) return;
     if (resetCode.trim().length !== 6) {
-      resetError = 'Masukkan kode reset 6 digit.';
+      resetError = tr('Enter the 6-digit reset code.', 'Masukkan kode reset 6 digit.');
       return;
     }
     if (resetNewPassword.length < 8) {
-      resetError = 'Kata sandi baru minimal 8 karakter.';
+      resetError = tr('New password must be at least 8 characters.', 'Kata sandi baru minimal 8 karakter.');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      resetError = 'Konfirmasi kata sandi tidak cocok.';
+      resetError = tr('Password confirmation does not match.', 'Konfirmasi kata sandi tidak cocok.');
       return;
     }
     const gen = ++resetGen;
@@ -239,11 +240,11 @@
       });
       if (gen !== resetGen) return;
       await signOut();
-      showToast('Kata sandi berhasil direset. Silakan masuk kembali dengan kata sandi baru.', 'success');
+      showToast(tr('Password reset successfully. Please sign in with your new password.', 'Kata sandi berhasil direset. Silakan masuk kembali dengan kata sandi baru.'), 'success');
       navigate('/masuk', { replace: true });
     } catch (err) {
       if (gen !== resetGen) return;
-      resetError = err instanceof ApiError ? err.detail || err.message : 'Kode reset tidak valid atau kedaluwarsa.';
+      resetError = err instanceof ApiError ? err.detail || err.message : tr('Reset code is invalid or expired.', 'Kode reset tidak valid atau kedaluwarsa.');
     } finally {
       if (gen === resetGen) resetBusy = false;
     }
@@ -255,7 +256,7 @@
     savingProfile = true;
     try {
       if (needsEmailReauth && !profileEmailPassword) {
-        showToast('Masukkan kata sandi saat ini untuk mengubah atau menghapus email terverifikasi.', 'warning');
+        showToast(tr('Enter your current password to change or remove a verified email.', 'Masukkan kata sandi saat ini untuk mengubah atau menghapus email terverifikasi.'), 'warning');
         return;
       }
       const res = await api.updateProfile({
@@ -269,12 +270,12 @@
       if (res.verification_sent && res.pending_email) {
         profileEmail = res.user.email ?? '';
         emailOtpCode = '';
-        showToast(`Kode verifikasi dikirim ke ${res.pending_email}.`, 'info');
+        showToast(tr(`Verification code sent to ${res.pending_email}.`, `Kode verifikasi dikirim ke ${res.pending_email}.`), 'info');
       } else {
-        showToast('Profil disimpan.', 'success');
+        showToast(tr('Profile saved.', 'Profil disimpan.'), 'success');
       }
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan profil.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to save profile.', 'Gagal menyimpan profil.'), 'error');
     } finally {
       savingProfile = false;
     }
@@ -286,9 +287,9 @@
     try {
       const res = await api.requestEmailBind(target?.trim() || undefined);
       updateSessionUser(res.user);
-      showToast(`Kode verifikasi dikirim ke ${res.pending_email}.`, 'info');
+      showToast(tr(`Verification code sent to ${res.pending_email}.`, `Kode verifikasi dikirim ke ${res.pending_email}.`), 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode verifikasi.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to send verification code.', 'Gagal mengirim kode verifikasi.'), 'error');
     } finally {
       emailBusy = false;
     }
@@ -298,7 +299,7 @@
     if (emailBusy) return;
     const code = emailOtpCode.trim();
     if (code.length !== 6) {
-      showToast('Masukkan kode verifikasi 6 digit.', 'warning');
+      showToast(tr('Enter the 6-digit verification code.', 'Masukkan kode verifikasi 6 digit.'), 'warning');
       return;
     }
     emailBusy = true;
@@ -307,9 +308,9 @@
       updateSessionUser(res.user);
       profileEmail = res.user.email ?? '';
       emailOtpCode = '';
-      showToast('Email berhasil diverifikasi.', 'success');
+      showToast(tr('Email verified successfully.', 'Email berhasil diverifikasi.'), 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Kode verifikasi salah atau kedaluwarsa.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Verification code is invalid or expired.', 'Kode verifikasi salah atau kedaluwarsa.'), 'error');
     } finally {
       emailBusy = false;
     }
@@ -322,9 +323,9 @@
       const res = await api.cancelPendingEmail();
       updateSessionUser(res.user);
       emailOtpCode = '';
-      showToast('Permintaan perubahan email dibatalkan.', 'info');
+      showToast(tr('Email change request cancelled.', 'Permintaan perubahan email dibatalkan.'), 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan email tertunda.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to cancel pending email.', 'Gagal membatalkan email tertunda.'), 'error');
     } finally {
       emailBusy = false;
     }
@@ -336,9 +337,9 @@
     try {
       const res = await api.requestPasswordChangeCode();
       pwCodeSentTo = res.email_masked || session.user?.email || '';
-      showToast(`Kode konfirmasi dikirim ke ${pwCodeSentTo}.`, 'info');
+      showToast(tr(`Confirmation code sent to ${pwCodeSentTo}.`, `Kode konfirmasi dikirim ke ${pwCodeSentTo}.`), 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode konfirmasi.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to send confirmation code.', 'Gagal mengirim kode konfirmasi.'), 'error');
     } finally {
       pwCodeBusy = false;
     }
@@ -350,16 +351,16 @@
     input.value = '';
     if (!file) return;
     if (file.size > 1024 * 1024) {
-      showToast('Ukuran avatar maksimal 1 MB.', 'warning');
+      showToast(tr('Maximum avatar size is 1 MB.', 'Ukuran avatar maksimal 1 MB.'), 'warning');
       return;
     }
     avatarBusy = true;
     try {
       const res = await api.uploadAvatar(file);
       updateSessionUser(res.user);
-      showToast('Avatar diperbarui.', 'success');
+      showToast(tr('Avatar updated.', 'Avatar diperbarui.'), 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengunggah avatar.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to upload avatar.', 'Gagal mengunggah avatar.'), 'error');
     } finally {
       avatarBusy = false;
     }
@@ -370,9 +371,9 @@
     try {
       const res = await api.deleteAvatar();
       updateSessionUser(res.user);
-      showToast('Avatar dihapus.', 'info');
+      showToast(tr('Avatar removed.', 'Avatar dihapus.'), 'info');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus avatar.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to remove avatar.', 'Gagal menghapus avatar.'), 'error');
     } finally {
       avatarBusy = false;
     }
@@ -382,19 +383,19 @@
     event.preventDefault();
     if (savingPassword) return;
     if (!currentPassword || !newPassword) {
-      showToast('Kata sandi saat ini dan baru wajib diisi.', 'warning');
+      showToast(tr('Current and new passwords are required.', 'Kata sandi saat ini dan baru wajib diisi.'), 'warning');
       return;
     }
     if (newPassword.length < 8) {
-      showToast('Kata sandi baru minimal 8 karakter.', 'warning');
+      showToast(tr('New password must be at least 8 characters.', 'Kata sandi baru minimal 8 karakter.'), 'warning');
       return;
     }
     if (newPassword !== confirmPassword) {
-      showToast('Konfirmasi kata sandi baru tidak cocok.', 'warning');
+      showToast(tr('New password confirmation does not match.', 'Konfirmasi kata sandi baru tidak cocok.'), 'warning');
       return;
     }
     if (requiresPwOtp && pwOtpCode.trim().length !== 6) {
-      showToast('Masukkan kode konfirmasi 6 digit dari email Anda.', 'warning');
+      showToast(tr('Enter the 6-digit confirmation code from your email.', 'Masukkan kode konfirmasi 6 digit dari email Anda.'), 'warning');
       return;
     }
     savingPassword = true;
@@ -410,9 +411,9 @@
       confirmPassword = '';
       pwOtpCode = '';
       pwCodeSentTo = '';
-      showToast('Kata sandi berhasil diganti.', 'success');
+      showToast(tr('Password changed successfully.', 'Kata sandi berhasil diganti.'), 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengganti kata sandi.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to change password.', 'Gagal mengganti kata sandi.'), 'error');
     } finally {
       savingPassword = false;
     }
@@ -431,7 +432,7 @@
         active_count: data.keys.filter((k) => k.status === 'aktif').length,
       };
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : 'Gagal memuat ringkasan akun.';
+      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load account summary.', 'Gagal memuat ringkasan akun.');
     } finally {
       loading = false;
     }
@@ -450,23 +451,23 @@
 <AppShell nav="saya" active="saya">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Halo, {session.user?.display || session.user?.username} <TierBadge tier={session.user?.tier} /></h1>
+      <h1 class="t-display-lg">{tr('Hello,', 'Halo,')} {session.user?.display || session.user?.username} <TierBadge tier={session.user?.tier} /></h1>
       <p class="t-body-lg muted">
-        Key dan pemakaian hari ini untuk akun
+        {tr("Today's keys and usage for account", 'Key dan pemakaian hari ini untuk akun')}
         <span class="cell-key">{session.user?.username}</span>
         {#if session.user?.id}
-          · <span class="cell-key" title="User ID permanen">ID {session.user.id}</span>
+          · <span class="cell-key" title={tr('Permanent User ID', 'User ID permanen')}>ID {session.user.id}</span>
         {/if}.
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <a class="btn btn--primary" href="/app/paket" onclick={(e) => linkClick(e, '/app/paket')}>
         <Icon name="verified_user" size={15} />
-        <span>Paket &amp; Donasi</span>
+        <span>{tr('Plans & Donation', 'Paket & Donasi')}</span>
       </a>
       <button type="button" class="btn btn--secondary" onclick={handleLogout}>
         <Icon name="logout" size={15} />
-        <span>Keluar</span>
+        <span>{tr('Sign Out', 'Keluar')}</span>
       </button>
       <a
         class="btn btn--primary"
@@ -474,7 +475,7 @@
         onclick={(e) => linkClick(e, '/app/saya/key')}
       >
         <Icon name="add" size={15} />
-        <span>Buat key</span>
+        <span>{tr('Create Key', 'Buat key')}</span>
       </a>
     </div>
   </div>
@@ -485,8 +486,8 @@
     <section class="card" aria-labelledby="profil-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="profil-title">Profil akun</h2>
-          <p class="t-body-md muted">Foto, nama tampilan, bio, dan email.</p>
+          <h2 class="t-title-lg" id="profil-title">{tr('Account Profile', 'Profil akun')}</h2>
+          <p class="t-body-md muted">{tr('Photo, display name, bio, and email.', 'Foto, nama tampilan, bio, dan email.')}</p>
         </div>
       </div>
       <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">
@@ -500,12 +501,12 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <label class="btn btn--secondary btn--sm">
             <Icon name="upload" size={14} />
-            <span>{avatarBusy ? 'Memproses...' : 'Ganti avatar'}</span>
+            <span>{avatarBusy ? tr('Processing...', 'Memproses...') : tr('Change Avatar', 'Ganti avatar')}</span>
             <input type="file" accept="image/jpeg,image/png,image/webp" style="display:none" disabled={avatarBusy} onchange={uploadAvatar} />
           </label>
           {#if session.user?.avatar_url}
             <button type="button" class="btn btn--ghost btn--sm" disabled={avatarBusy} onclick={removeAvatar}>
-              Hapus avatar
+              {tr('Remove Avatar', 'Hapus avatar')}
             </button>
           {/if}
         </div>
@@ -519,15 +520,15 @@
                 <span class="t-label-sm muted" style="font-family:var(--font-mono, monospace);">ID: {session.user.id}</span>
               {/if}
               {#if usernameCheckState === 'checking'}
-                <Badge label="Mengecek..." tone="neutral" />
+                <Badge label={tr('Checking...', 'Mengecek...')} tone="neutral" />
               {:else if usernameCheckState === 'available'}
-                <Badge label="Tersedia" tone="success" />
+                <Badge label={tr('Available', 'Tersedia')} tone="success" />
               {:else if usernameCheckState === 'taken'}
-                <Badge label="Sudah dipakai" tone="error" />
+                <Badge label={tr('Already taken', 'Sudah dipakai')} tone="error" />
               {:else if usernameCheckState === 'invalid'}
-                <Badge label="Tidak valid" tone="error" />
+                <Badge label={tr('Invalid', 'Tidak valid')} tone="error" />
               {:else if usernameCheckState === 'unchanged' && usernameChanged}
-                <Badge label="Siap diubah" tone="success" />
+                <Badge label={tr('Ready to update', 'Siap diubah')} tone="success" />
               {/if}
             </div>
           </div>
@@ -545,12 +546,12 @@
           {#if usernameCheckReason}
             <p class="t-label-sm" style="margin:4px 0 0;color:var(--error);">{usernameCheckReason}</p>
           {:else}
-            <p class="t-label-sm muted" style="margin:4px 0 0;">User ID acak di atas bersifat permanen sehingga username dapat diubah kapan saja.</p>
+            <p class="t-label-sm muted" style="margin:4px 0 0;">{tr('Your User ID above is permanent, so your username can be changed at any time.', 'User ID acak di atas bersifat permanen sehingga username dapat diubah kapan saja.')}</p>
           {/if}
         </div>
         {#if usernameChanged}
           <div class="field">
-            <label class="field__label" for="profile-username-pw">Kata sandi saat ini</label>
+            <label class="field__label" for="profile-username-pw">{tr('Current password', 'Kata sandi saat ini')}</label>
             <div class="input-wrap">
               <input
                 class="input"
@@ -558,19 +559,19 @@
                 type="password"
                 bind:value={profileUsernamePassword}
                 autocomplete="current-password"
-                placeholder="Konfirmasi kata sandi untuk mengganti username"
+                placeholder={tr('Confirm password to change username', 'Konfirmasi kata sandi untuk mengganti username')}
                 required
               />
             </div>
           </div>
           <button type="submit" class="btn btn--secondary btn--sm" disabled={!canSaveUsername}>
-            <span>{savingUsername ? 'Menyimpan...' : 'Simpan username'}</span>
+            <span>{savingUsername ? tr('Saving...', 'Menyimpan...') : tr('Save Username', 'Simpan username')}</span>
           </button>
         {/if}
       </form>
       <form class="auth__form" onsubmit={saveProfile} novalidate>
         <div class="field">
-          <label class="field__label" for="profile-display">Nama tampilan</label>
+          <label class="field__label" for="profile-display">{tr('Display Name', 'Nama tampilan')}</label>
           <div class="input-wrap">
             <input class="input" id="profile-display" type="text" bind:value={profileName} maxlength="60" required />
           </div>
@@ -579,11 +580,11 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <label class="field__label" for="profile-email">Email</label>
             {#if session.user?.pending_email}
-              <Badge label="Menunggu verifikasi" tone="warning" />
+              <Badge label={tr('Pending verification', 'Menunggu verifikasi')} tone="warning" />
             {:else if session.user?.email_verified}
-              <Badge label="Terverifikasi" tone="success" />
+              <Badge label={tr('Verified', 'Terverifikasi')} tone="success" />
             {:else if session.user?.email}
-              <Badge label="Belum terverifikasi" tone="warning" />
+              <Badge label={tr('Unverified', 'Belum terverifikasi')} tone="warning" />
             {/if}
           </div>
           <div class="input-wrap">
@@ -591,7 +592,7 @@
           </div>
           {#if needsEmailReauth}
             <div class="field" style="margin-top:8px;">
-              <label class="field__label" for="profile-email-pw">Kata sandi saat ini</label>
+              <label class="field__label" for="profile-email-pw">{tr('Current password', 'Kata sandi saat ini')}</label>
               <div class="input-wrap">
                 <input
                   class="input"
@@ -599,7 +600,7 @@
                   type="password"
                   bind:value={profileEmailPassword}
                   autocomplete="current-password"
-                  placeholder="Wajib untuk ubah/hapus email terverifikasi"
+                  placeholder={tr('Required to update or remove a verified email', 'Wajib untuk ubah/hapus email terverifikasi')}
                   required
                 />
               </div>
@@ -607,18 +608,18 @@
           {/if}
           {#if !emailConfigured}
             <p class="t-label-sm muted" style="margin:4px 0 0;">
-              Server email (SMTP) belum dikonfigurasi sehingga penautan email baru belum aktif.
+              {tr('Email delivery (SMTP) is not configured yet, so binding new emails is currently disabled.', 'Server email (SMTP) belum dikonfigurasi sehingga penautan email baru belum aktif.')}
             </p>
           {:else if session.user?.email && !session.user?.email_verified && !session.user?.pending_email}
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;">
-              <span class="t-label-sm muted">Verifikasi email ini agar reset kata sandi aktif.</span>
+              <span class="t-label-sm muted">{tr('Verify this email to enable password resets.', 'Verifikasi email ini agar reset kata sandi aktif.')}</span>
               <button
                 type="button"
                 class="btn btn--secondary btn--sm"
                 disabled={emailBusy}
                 onclick={() => sendEmailVerification(session.user?.email)}
               >
-                {emailBusy ? 'Mengirim...' : 'Kirim kode'}
+                {emailBusy ? tr('Sending...', 'Mengirim...') : tr('Send Code', 'Kirim kode')}
               </button>
             </div>
           {/if}
@@ -626,7 +627,7 @@
         {#if session.user?.pending_email}
           <div style="padding:12px;border-radius:12px;border:1px solid var(--border);background:var(--surface-low);display:flex;flex-direction:column;gap:8px;">
             <p class="t-body-md" style="margin:0;">
-              Masukkan kode 6 digit yang dikirim ke <strong>{session.user.pending_email}</strong>:
+              {tr('Enter the 6-digit code sent to', 'Masukkan kode 6 digit yang dikirim ke')} <strong>{session.user.pending_email}</strong>:
             </p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <div class="input-wrap" style="flex:1;min-width:140px;">
@@ -640,13 +641,13 @@
                 />
               </div>
               <button type="button" class="btn btn--primary btn--sm" disabled={emailBusy} onclick={confirmPendingEmail}>
-                Konfirmasi
+                {tr('Confirm', 'Konfirmasi')}
               </button>
               <button type="button" class="btn btn--secondary btn--sm" disabled={emailBusy} onclick={() => sendEmailVerification(session.user?.pending_email)}>
-                Kirim ulang
+                {tr('Resend', 'Kirim ulang')}
               </button>
               <button type="button" class="btn btn--ghost btn--sm" disabled={emailBusy} onclick={cancelPendingEmail}>
-                Batal
+                {tr('Cancel', 'Batal')}
               </button>
             </div>
           </div>
@@ -668,7 +669,7 @@
           </div>
         </div>
         <button type="submit" class="btn btn--primary btn--sm" disabled={savingProfile}>
-          <span>{savingProfile ? 'Menyimpan...' : 'Simpan profil'}</span>
+          <span>{savingProfile ? tr('Saving...', 'Menyimpan...') : tr('Save Profile', 'Simpan profil')}</span>
         </button>
       </form>
     </section>
@@ -677,15 +678,15 @@
       <div class="card__head">
         <div class="card__text">
           <h2 class="t-title-lg" id="password-title">
-            {resetMode === 'closed' ? 'Ganti kata sandi' : 'Reset kata sandi'}
+            {resetMode === 'closed' ? tr('Change Password', 'Ganti kata sandi') : tr('Reset Password', 'Reset kata sandi')}
           </h2>
           <p class="t-body-md muted">
             {#if resetMode === 'request'}
-              Masukkan email terverifikasi untuk menerima kode reset 6 digit.
+              {tr('Enter your verified email to receive a 6-digit reset code.', 'Masukkan email terverifikasi untuk menerima kode reset 6 digit.')}
             {:else if resetMode === 'confirm'}
-              Masukkan kode 6 digit dari email dan buat kata sandi baru.
+              {tr('Enter the 6-digit code from your email and choose a new password.', 'Masukkan kode 6 digit dari email dan buat kata sandi baru.')}
             {:else}
-              Wajib memasukkan kata sandi saat ini.
+              {tr('Requires your current password.', 'Wajib memasukkan kata sandi saat ini.')}
             {/if}
           </p>
         </div>
@@ -694,17 +695,17 @@
         <form class="auth__form" onsubmit={submitInlineResetRequest} novalidate>
           {#if resetError}<Alert kind="error" text={resetError} />{/if}
           <div class="field">
-            <label class="field__label" for="prof-reset-email">Email terverifikasi</label>
+            <label class="field__label" for="prof-reset-email">{tr('Verified email', 'Email terverifikasi')}</label>
             <div class="input-wrap">
               <input class="input" id="prof-reset-email" type="email" bind:value={resetEmail} maxlength="160" required />
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="submit" class="btn btn--primary btn--sm" disabled={resetBusy}>
-              <span>{resetBusy ? 'Mengirim...' : 'Kirim kode reset'}</span>
+              <span>{resetBusy ? tr('Sending...', 'Mengirim...') : tr('Send Reset Code', 'Kirim kode reset')}</span>
             </button>
             <button type="button" class="btn btn--ghost btn--sm" onclick={closeInlineReset}>
-              Batal
+              {tr('Cancel', 'Batal')}
             </button>
           </div>
         </form>
@@ -713,51 +714,51 @@
           {#if resetInfo}<Alert kind="success" text={resetInfo} />{/if}
           {#if resetError}<Alert kind="error" text={resetError} />{/if}
           <div class="field">
-            <label class="field__label" for="prof-reset-code">Kode reset 6 digit</label>
+            <label class="field__label" for="prof-reset-code">{tr('6-digit reset code', 'Kode reset 6 digit')}</label>
             <div class="input-wrap">
               <input class="input" id="prof-reset-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" bind:value={resetCode} required />
             </div>
           </div>
           <div class="field">
-            <label class="field__label" for="prof-reset-new">Kata sandi baru</label>
+            <label class="field__label" for="prof-reset-new">{tr('New password', 'Kata sandi baru')}</label>
             <div class="input-wrap">
               <input class="input" id="prof-reset-new" type="password" autocomplete="new-password" bind:value={resetNewPassword} required />
             </div>
           </div>
           <div class="field">
-            <label class="field__label" for="prof-reset-cfm">Ulangi kata sandi baru</label>
+            <label class="field__label" for="prof-reset-cfm">{tr('Confirm new password', 'Ulangi kata sandi baru')}</label>
             <div class="input-wrap">
               <input class="input" id="prof-reset-cfm" type="password" autocomplete="new-password" bind:value={resetConfirmPassword} required />
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="submit" class="btn btn--primary btn--sm" disabled={resetBusy}>
-              <span>{resetBusy ? 'Memproses...' : 'Reset kata sandi'}</span>
+              <span>{resetBusy ? tr('Processing...', 'Memproses...') : tr('Reset Password', 'Reset kata sandi')}</span>
             </button>
             <button type="button" class="btn btn--secondary btn--sm" disabled={resetBusy} onclick={openInlineReset}>
-              Kirim ulang
+              {tr('Resend', 'Kirim ulang')}
             </button>
             <button type="button" class="btn btn--ghost btn--sm" onclick={closeInlineReset}>
-              Batal
+              {tr('Cancel', 'Batal')}
             </button>
           </div>
         </form>
       {:else}
         <form class="auth__form" onsubmit={changePassword} novalidate>
           <div class="field">
-            <label class="field__label" for="pw-current">Kata sandi saat ini</label>
+            <label class="field__label" for="pw-current">{tr('Current password', 'Kata sandi saat ini')}</label>
             <div class="input-wrap">
               <input class="input" id="pw-current" type="password" bind:value={currentPassword} autocomplete="current-password" required />
             </div>
           </div>
           <div class="field">
-            <label class="field__label" for="pw-new">Kata sandi baru</label>
+            <label class="field__label" for="pw-new">{tr('New password', 'Kata sandi baru')}</label>
             <div class="input-wrap">
               <input class="input" id="pw-new" type="password" bind:value={newPassword} autocomplete="new-password" required />
             </div>
           </div>
           <div class="field">
-            <label class="field__label" for="pw-confirm">Ulangi kata sandi baru</label>
+            <label class="field__label" for="pw-confirm">{tr('Confirm new password', 'Ulangi kata sandi baru')}</label>
             <div class="input-wrap">
               <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
             </div>
@@ -765,14 +766,14 @@
           {#if requiresPwOtp}
             <div class="field">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <label class="field__label" for="pw-otp">Kode konfirmasi email</label>
+                <label class="field__label" for="pw-otp">{tr('Email confirmation code', 'Kode konfirmasi email')}</label>
                 <button
                   type="button"
                   class="btn btn--secondary btn--sm"
                   disabled={pwCodeBusy}
                   onclick={sendPasswordChangeCode}
                 >
-                  {pwCodeBusy ? 'Mengirim...' : 'Kirim kode ke email'}
+                  {pwCodeBusy ? tr('Sending...', 'Mengirim...') : tr('Send Code to Email', 'Kirim kode ke email')}
                 </button>
               </div>
               <div class="input-wrap">
@@ -782,23 +783,23 @@
                   type="text"
                   inputmode="numeric"
                   maxlength="6"
-                  placeholder="6 digit kode OTP"
+                  placeholder={tr('6-digit OTP code', '6 digit kode OTP')}
                   bind:value={pwOtpCode}
                   required
                 />
               </div>
               {#if pwCodeSentTo}
-                <p class="t-label-sm muted" style="margin:4px 0 0;">Kode terkirim ke {pwCodeSentTo} (berlaku 10 menit).</p>
+                <p class="t-label-sm muted" style="margin:4px 0 0;">{tr(`Code sent to ${pwCodeSentTo} (valid for 10 minutes).`, `Kode terkirim ke ${pwCodeSentTo} (berlaku 10 menit).`)}</p>
               {/if}
             </div>
           {/if}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <button type="submit" class="btn btn--primary btn--sm" disabled={savingPassword}>
-              <span>{savingPassword ? 'Memproses...' : 'Ganti kata sandi'}</span>
+              <span>{savingPassword ? tr('Processing...', 'Memproses...') : tr('Change Password', 'Ganti kata sandi')}</span>
             </button>
             {#if emailConfigured}
               <button type="button" class="btn btn--ghost btn--sm" onclick={openInlineReset}>
-                Lupa kata sandi?
+                {tr('Forgot password?', 'Lupa kata sandi?')}
               </button>
             {/if}
           </div>
@@ -812,33 +813,33 @@
   {/if}
 
   {#if loading}
-    <div class="loading-shell">Memuat ringkasan akun...</div>
+    <div class="loading-shell">{tr('Loading account summary...', 'Memuat ringkasan akun...')}</div>
   {:else}
     <div class="kpi-row kpi-row--4">
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Key aktif</span>
+          <span class="kpi__label">{tr('Active Keys', 'Key aktif')}</span>
           <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="vpn_key" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(usage.active_count)}</span>
       </div>
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Total key</span>
+          <span class="kpi__label">{tr('Total Keys', 'Total key')}</span>
           <span class="icon-tile icon-tile--sm"><Icon name="key" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(usage.key_count)}</span>
       </div>
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Track hari ini</span>
+          <span class="kpi__label">{tr('Tracks Today', 'Track hari ini')}</span>
           <span class="icon-tile icon-tile--sm"><Icon name="graphic_eq" size={16} /></span>
         </div>
         <span class="kpi__value">{rp(usage.tracks_today)}</span>
       </div>
       <div class="kpi">
         <div class="kpi__head">
-          <span class="kpi__label">Data hari ini</span>
+          <span class="kpi__label">{tr('Data Today', 'Data hari ini')}</span>
           <span class="icon-tile icon-tile--sm"><Icon name="bar_chart" size={16} /></span>
         </div>
         <span class="kpi__value">{gb(usage.bytes_today)} GB</span>
@@ -848,9 +849,9 @@
     <section class="card" class:card--flush={keys.length > 0} aria-labelledby="saya-key-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="saya-key-title">Key saya</h2>
+          <h2 class="t-title-lg" id="saya-key-title">{tr('My Keys', 'Key saya')}</h2>
           <p class="t-body-md muted">
-            {rp(usage.active_count)} aktif dari {rp(usage.key_count)} key · pemakaian dihitung per akun, reset 00.00 WIB.
+            {tr(`${rp(usage.active_count)} active of ${rp(usage.key_count)} keys · usage is tracked per account and resets at 00:00 WIB.`, `${rp(usage.active_count)} aktif dari ${rp(usage.key_count)} key · pemakaian dihitung per akun, reset 00.00 WIB.`)}
           </p>
         </div>
         <a
@@ -858,20 +859,20 @@
           href="/app/saya/key"
           onclick={(e) => linkClick(e, '/app/saya/key')}
         >
-          Kelola
+          {tr('Manage', 'Kelola')}
         </a>
       </div>
 
       {#if keys.length > 0}
         <table class="keys-table">
-          <caption>Key milik {session.user?.display}</caption>
+          <caption>{tr(`Keys belonging to ${session.user?.display}`, `Key milik ${session.user?.display}`)}</caption>
           <thead>
             <tr>
-              <th scope="col">Nama Addon</th>
+              <th scope="col">{tr('Addon Name', 'Nama Addon')}</th>
               <th scope="col">Key</th>
               <th scope="col">Status</th>
-              <th scope="col">Kedaluwarsa</th>
-              <th scope="col">Aksi</th>
+              <th scope="col">{tr('Expires', 'Kedaluwarsa')}</th>
+              <th scope="col">{tr('Action', 'Aksi')}</th>
             </tr>
           </thead>
           <tbody>
@@ -887,7 +888,7 @@
                     href="/app/saya/key"
                     onclick={(e) => linkClick(e, '/app/saya/key')}
                   >
-                    Kelola
+                    {tr('Manage', 'Kelola')}
                   </a>
                 </td>
               </tr>
@@ -905,7 +906,7 @@
               <span class="key-card__key">{k.masked}</span>
               <div class="key-card__foot">
                 <span class="key-card__meta">
-                  <span class="t-label-sm muted">Berlaku sampai {k.expires_label}</span>
+                  <span class="t-label-sm muted">{tr(`Valid until ${k.expires_label}`, `Berlaku sampai ${k.expires_label}`)}</span>
                   <span class="t-label-sm muted">{k.quota_text}</span>
                 </span>
                 <span class="key-card__actions">
@@ -914,7 +915,7 @@
                     href="/app/saya/key"
                     onclick={(e) => linkClick(e, '/app/saya/key')}
                   >
-                    Kelola
+                    {tr('Manage', 'Kelola')}
                   </a>
                 </span>
               </div>
@@ -924,9 +925,9 @@
       {:else}
         <EmptyState
           icon="inbox"
-          title="Belum ada key"
-          text="Buat key pertama untuk memasang addon di pemutar eksternal. Kode key tampil sekali saat dibuat."
-          actionLabel="Buat key"
+          title={tr('No keys yet', 'Belum ada key')}
+          text={tr('Create your first key to install the addon in an external player. The key value is shown once upon creation.', 'Buat key pertama untuk memasang addon di pemutar eksternal. Kode key tampil sekali saat dibuat.')}
+          actionLabel={tr('Create Key', 'Buat key')}
           actionIcon="add"
           onAction={() => navigate('/app/saya/key')}
         />

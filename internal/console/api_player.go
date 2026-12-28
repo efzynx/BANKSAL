@@ -373,19 +373,19 @@ func (c *countingResponseWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func writeStreamLimitDenied(w http.ResponseWriter, reason string, retryAfter int) {
+func writeStreamLimitDenied(w http.ResponseWriter, r *http.Request, reason string, retryAfter int) {
 	if retryAfter <= 0 {
 		retryAfter = playerSlotRetryAfter
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	detail := "batas pemutaran tercapai"
+	detail := trReq(r, "playback limit reached", "batas pemutaran tercapai")
 	switch reason {
 	case limits.ReasonDailyTracks:
-		detail = "kuota lagu harian katalog Global sudah tercapai (reset 00:00 WIB)"
+		detail = trReq(r, "daily Global catalog track quota reached (resets at 00:00 WIB)", "kuota lagu harian katalog Global sudah tercapai (reset 00:00 WIB)")
 	case limits.ReasonDailyBudget:
-		detail = "batas bandwidth harian katalog Global sudah tercapai (reset 00:00 WIB)"
+		detail = trReq(r, "daily Global catalog bandwidth limit reached (resets at 00:00 WIB)", "batas bandwidth harian katalog Global sudah tercapai (reset 00:00 WIB)")
 	case "rate-limit":
-		detail = "terlalu banyak stream bersamaan untuk akun ini"
+		detail = trReq(r, "too many concurrent streams for this account", "terlalu banyak stream bersamaan untuk akun ini")
 	}
 	writeJSON(w, http.StatusTooManyRequests, apiError{Error: reason, Detail: detail})
 }
@@ -451,22 +451,24 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !s.streamAllowedFor(r, u, t) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: trReq(r, "Catalog streaming is not available on your account tier.", "Streaming katalog tidak tersedia untuk tier akun Anda.")})
 		return
 	}
 
 	actor := limits.UserActorKey(u.ID)
 	exempt := limits.TrackExemptTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
-		writeStreamLimitDenied(w, reason, retry)
+		writeStreamLimitDenied(w, r, reason, retry)
 		return
 	}
 	release, slotOK := s.lim.AcquireUserMedia(actor, exempt, t.ID)
 	if !slotOK {
-		writeStreamLimitDenied(w, "rate-limit", playerSlotRetryAfter)
+		writeStreamLimitDenied(w, r, "rate-limit", playerSlotRetryAfter)
 		return
 	}
 	defer release()
+	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	defer endLive()
 
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
@@ -507,6 +509,7 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 	if booked := s.lim.BookUser(actor, exempt, t.ID); (direct || workerServed) && booked && t.SizeBytes > 0 {
 		s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 	}
+	s.live.record(u, inferClientSource(r, ""), t)
 
 	container := apiContainerOf(t.Codec)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -543,32 +546,34 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !s.streamAllowedFor(r, u, t) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: "Streaming katalog tidak tersedia untuk tier akun Anda."})
+		writeJSON(w, http.StatusForbidden, apiError{Error: "tier_stream_disabled", Detail: trReq(r, "Catalog streaming is not available on your account tier.", "Streaming katalog tidak tersedia untuk tier akun Anda.")})
 		return
 	}
 	denyReason := s.downloadDenyReason(r, u, t)
 	if r.URL.Query().Get("download") == "1" && denyReason != "" {
-		writeDownloadDenied(w, denyReason)
+		writeDownloadDenied(w, r, denyReason)
 		return
 	}
 	if denyReason != "" && strings.TrimSpace(r.Header.Get("Range")) == "" {
 		// Tanpa Range berarti permintaan unduh penuh, bukan streaming bertahap.
-		writeDownloadDenied(w, denyReason)
+		writeDownloadDenied(w, r, denyReason)
 		return
 	}
 
 	actor := limits.UserActorKey(u.ID)
 	exempt := limits.TrackExemptTier(store.ResolveTier(s.db, s.settings(), u.Tier), u, t, hasAdminAccess(r, u))
 	if reason, retry := s.lim.VerdictUser(actor, exempt, t.ID); reason != "" {
-		writeStreamLimitDenied(w, reason, retry)
+		writeStreamLimitDenied(w, r, reason, retry)
 		return
 	}
 	release, slotOK := s.lim.AcquireUserMedia(actor, exempt, t.ID)
 	if !slotOK {
-		writeStreamLimitDenied(w, "rate-limit", playerSlotRetryAfter)
+		writeStreamLimitDenied(w, r, "rate-limit", playerSlotRetryAfter)
 		return
 	}
 	defer release()
+	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	defer endLive()
 
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
@@ -1034,7 +1039,8 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	if err := store.RecordPlay(s.db, u.ID, strings.TrimSpace(body.TrackID), body.DurationPlayedMS, body.SourceClient); err != nil {
+	trackID := strings.TrimSpace(body.TrackID)
+	if err := store.RecordPlay(s.db, u.ID, trackID, body.DurationPlayedMS, body.SourceClient); err != nil {
 		if errors.Is(err, store.ErrTrackNotFound) {
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 			return
@@ -1042,6 +1048,9 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to record history"})
 		return
+	}
+	if trk, err := store.GetTrackVisible(s.db, trackID, u.ID); err == nil {
+		s.live.record(u, inferClientSource(r, body.SourceClient), trk)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true})
 }
@@ -1075,7 +1084,7 @@ func (s *server) handleAPISubsonicTokenCreate(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "encryption unavailable",
-			Detail: "Server belum mengatur BANKSAL_ENCRYPTION_KEY untuk menyimpan token OpenSubsonic.",
+			Detail: trReq(r, "The server has not configured BANKSAL_ENCRYPTION_KEY for storing OpenSubsonic tokens.", "Server belum mengatur BANKSAL_ENCRYPTION_KEY untuk menyimpan token OpenSubsonic."),
 		})
 		return
 	}
@@ -1163,7 +1172,7 @@ func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _
 	if parsedScope.HasScope("admin") {
 		writeJSON(w, http.StatusForbidden, apiError{
 			Error:  "admin_token_disabled",
-			Detail: "Pembuatan token API dengan scope admin telah dinonaktifkan. Kelola server melalui web console.",
+			Detail: trReq(r, "Creating API tokens with the admin scope is disabled. Manage the server through the web console.", "Pembuatan token API dengan scope admin telah dinonaktifkan. Kelola server melalui web console."),
 		})
 		return
 	}
@@ -1172,12 +1181,12 @@ func (s *server) handleAPITokensCreate(w http.ResponseWriter, r *http.Request, _
 	if tok := apiTokenFromContext(r.Context()); tok != nil && normScopes != "account" {
 		writeJSON(w, http.StatusForbidden, apiError{
 			Error:  "insufficient scope",
-			Detail: "Token player hanya dapat melakukan step-up ke scope account.",
+			Detail: trReq(r, "Player tokens can only step up to the account scope.", "Token player hanya dapat melakukan step-up ke scope account."),
 		})
 		return
 	}
 	if parsedScope.HasScope("account") {
-		if !s.verifyCurrentPasswordWithLimit(w, u, body.Password) {
+		if !s.verifyCurrentPasswordWithLimit(w, r, u, body.Password) {
 			return
 		}
 	}
@@ -1248,17 +1257,17 @@ const (
 	downloadDenyTierUpgrade     = limits.DownloadDenyTierUpgrade
 )
 
-func writeDownloadDenied(w http.ResponseWriter, reason string) {
+func writeDownloadDenied(w http.ResponseWriter, r *http.Request, reason string) {
 	if reason == downloadDenyOwnerStreamOnly {
 		writeJSON(w, http.StatusForbidden, apiError{
 			Error:  "stream_only",
-			Detail: "Pemilik lagu hanya mengizinkan streaming (unduhan dinonaktifkan).",
+			Detail: trReq(r, "The track owner allows streaming only (downloads are disabled).", "Pemilik lagu hanya mengizinkan streaming (unduhan dinonaktifkan)."),
 		})
 		return
 	}
 	writeJSON(w, http.StatusForbidden, apiError{
 		Error:  "tier_download_disabled",
-		Detail: "Fitur unduh offline tidak tersedia untuk tier akun Anda. Silakan upgrade tier untuk mengunduh lagu.",
+		Detail: trReq(r, "Offline downloads are not available on your account tier. Upgrade your tier to download tracks.", "Fitur unduh offline tidak tersedia untuk tier akun Anda. Silakan upgrade tier untuk mengunduh lagu."),
 	})
 }
 
