@@ -14,7 +14,14 @@ import (
 const (
 	liveListenerTTL = 5 * time.Minute
 	liveMaxEntries  = 512
+	liveHistoryMax  = 60
 )
+
+type liveHistoryPoint struct {
+	AtUnix        int64 `json:"at_unix"`
+	ActiveUsers   int   `json:"active_users"`
+	ActiveStreams int64 `json:"active_streams"`
+}
 
 type liveEntry struct {
 	stat      store.ActiveListenerStat
@@ -28,6 +35,7 @@ type liveTracker struct {
 	nowFn         func() time.Time
 	activeStreams atomic.Int64
 	entries       map[int64]*liveEntry
+	history       []liveHistoryPoint
 }
 
 func newLiveTracker(nowFn func() time.Time) *liveTracker {
@@ -115,12 +123,39 @@ func (lt *liveTracker) touchLocked(u *store.User, source string, t *store.Track)
 	return e
 }
 
+func (lt *liveTracker) recordSampleLocked(nowUnix int64, users int, streams int64, keepPeak bool) {
+	bucket := (nowUnix / 60) * 60
+	if n := len(lt.history); n > 0 && lt.history[n-1].AtUnix == bucket {
+		if keepPeak {
+			if users > lt.history[n-1].ActiveUsers {
+				lt.history[n-1].ActiveUsers = users
+			}
+			if streams > lt.history[n-1].ActiveStreams {
+				lt.history[n-1].ActiveStreams = streams
+			}
+		} else {
+			lt.history[n-1].ActiveUsers = users
+			lt.history[n-1].ActiveStreams = streams
+		}
+		return
+	}
+	lt.history = append(lt.history, liveHistoryPoint{
+		AtUnix:        bucket,
+		ActiveUsers:   users,
+		ActiveStreams: streams,
+	})
+	if len(lt.history) > liveHistoryMax {
+		lt.history = lt.history[len(lt.history)-liveHistoryMax:]
+	}
+}
+
 func (lt *liveTracker) record(u *store.User, source string, t *store.Track) {
 	if lt == nil || u == nil {
 		return
 	}
 	lt.mu.Lock()
 	lt.touchLocked(u, source, t)
+	lt.recordSampleLocked(lt.nowFn().Unix(), len(lt.entries), lt.activeStreams.Load(), true)
 	lt.mu.Unlock()
 }
 
@@ -133,6 +168,7 @@ func (lt *liveTracker) beginStream(u *store.User, source string, t *store.Track)
 	e := lt.touchLocked(u, source, t)
 	e.streams++
 	e.stat.ActiveStream = true
+	lt.recordSampleLocked(lt.nowFn().Unix(), len(lt.entries), lt.activeStreams.Load(), true)
 	lt.mu.Unlock()
 
 	var once sync.Once
@@ -147,9 +183,28 @@ func (lt *liveTracker) beginStream(u *store.User, source string, t *store.Track)
 				cur.stat.ActiveStream = cur.streams > 0
 				cur.stat.LastActiveAt = lt.nowFn().Unix()
 			}
+			lt.recordSampleLocked(lt.nowFn().Unix(), len(lt.entries), lt.activeStreams.Load(), true)
 			lt.mu.Unlock()
 		})
 	}
+}
+
+func (lt *liveTracker) recordAndHistory(activeUsers int, activeStreams int64) []liveHistoryPoint {
+	if lt == nil {
+		return nil
+	}
+	nowUnix := lt.nowFn().Unix()
+	cutoff := ((nowUnix / 60) * 60) - int64(liveHistoryMax-1)*60
+	lt.mu.Lock()
+	lt.recordSampleLocked(nowUnix, activeUsers, activeStreams, true)
+	out := make([]liveHistoryPoint, 0, len(lt.history))
+	for _, pt := range lt.history {
+		if pt.AtUnix >= cutoff {
+			out = append(out, pt)
+		}
+	}
+	lt.mu.Unlock()
+	return out
 }
 
 func (lt *liveTracker) snapshot(viewerID int64) (int64, []store.ActiveListenerStat) {

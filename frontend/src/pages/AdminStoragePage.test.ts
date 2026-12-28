@@ -816,4 +816,125 @@ describe('AdminStoragePage', () => {
     expect(screen.getByText('80,0 MB')).toBeInTheDocument();
     expect(screen.getByText('2 tracks · user buckets')).toBeInTheDocument();
   });
+
+  it('filters mobile folder cards immediately, ignores stale cleared searches, and paginates active search', async () => {
+    const user = userEvent.setup();
+    let resolveDelayed: ((res: Response) => void) | null = null;
+    const requestedUrls: string[] = [];
+
+    const initialPayload = {
+      available: true,
+      bucket: 'bank-musik',
+      prefix: '',
+      status: '',
+      next: '',
+      truncated: false,
+      count_sudah: 0,
+      count_belum: 1,
+      segments: [],
+      folders: [
+        { name: 'Beatles', path: 'Beatles/' },
+        { name: 'Tulus', path: 'Tulus/' },
+      ],
+      objects: [
+        {
+          key: 'root.flac',
+          name: 'root.flac',
+          size: '5.0 MB',
+          size_bytes: 5242880,
+          modified: '28 Dec 2026',
+          download_url: '',
+          track_id: '',
+        },
+      ],
+    };
+
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith('/api/v1/storage/jobs')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ job: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('q=stale')) {
+        return new Promise<Response>((resolve, reject) => {
+          resolveDelayed = resolve;
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      }
+      if (url.includes('q=beatles') && !url.includes('after=')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...initialPayload,
+              next: 'v1:200:',
+              truncated: true,
+              folders: [{ name: 'Beatles', path: 'Beatles/' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(initialPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    render(AdminStoragePage);
+    expect(await screen.findAllByText('root.flac')).toHaveLength(2);
+
+    const searchInput = screen.getByRole('searchbox', { name: /Filter title, artist, or album/i });
+    await user.type(searchInput, 'beatles');
+
+    // Mobile cards filter immediately before the debounced network request runs.
+    const mobileList = document.querySelector('ul.keys-cards');
+    expect(mobileList).toBeInTheDocument();
+    expect(mobileList?.textContent).toContain('Beatles');
+    expect(mobileList?.textContent).not.toContain('Tulus');
+
+    // Wait for debounced search to complete and verify Next page keeps both q and after.
+    const nextBtn = await screen.findByRole('button', { name: 'Next page' });
+    await user.click(nextBtn);
+    expect(requestedUrls.some((u) => u.includes('q=beatles') && u.includes('after=v1%3A200%3A'))).toBe(true);
+
+    // Clearing while a search request is in flight must abort/ignore the stale response.
+    await user.clear(searchInput);
+    await new Promise((r) => setTimeout(r, 420));
+    await user.type(searchInput, 'stale');
+    await new Promise((r) => setTimeout(r, 420));
+    expect(resolveDelayed).not.toBeNull();
+    await user.clear(searchInput);
+    resolveDelayed!(
+      new Response(
+        JSON.stringify({
+          ...initialPayload,
+          folders: [],
+          objects: [
+            {
+              key: 'wrong-stale.flac',
+              name: 'wrong-stale.flac',
+              size: '1.0 MB',
+              size_bytes: 1048576,
+              modified: '28 Dec 2026',
+              download_url: '',
+              track_id: '',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText('wrong-stale.flac')).not.toBeInTheDocument();
+    expect(screen.getAllByText('root.flac').length).toBeGreaterThanOrEqual(1);
+  });
 });

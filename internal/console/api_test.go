@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -1104,6 +1105,7 @@ func (apiMemReader) Close() error { return nil }
 type apiFakeBucket struct {
 	mu       sync.Mutex
 	page     storage.ListPage
+	listFn   func(context.Context, string, string, string, int) (storage.ListPage, error)
 	objects  map[string][]byte
 	writable bool
 	// gate opsional: bila non-nil, Open menunggu hingga channel ditutup.
@@ -1184,7 +1186,10 @@ func (f *apiFakeBucket) Copy(_ context.Context, srcKey, dstKey string) error {
 	f.objects[dstKey] = cp
 	return nil
 }
-func (f *apiFakeBucket) List(context.Context, string, string, string, int) (storage.ListPage, error) {
+func (f *apiFakeBucket) List(ctx context.Context, prefix, delim, token string, max int) (storage.ListPage, error) {
+	if f.listFn != nil {
+		return f.listFn(ctx, prefix, delim, token, max)
+	}
 	return f.page, nil
 }
 
@@ -1278,6 +1283,145 @@ func TestAPIStorageListAndAuth(t *testing.T) {
 	}
 	if !got.Available || got.CountSudah != 1 || got.CountBelum != 1 || len(got.Objects) != 1 || got.Objects[0].Key != "belum.flac" || got.Objects[0].SizeBytes != 2048 {
 		t.Fatalf("hasil storage tidak cocok: %+v", got)
+	}
+
+	// Search by indexed title/artist/album works across folders.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?q=artis", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET storage search = %d %s", resp.StatusCode, body)
+	}
+	var searchGot struct {
+		Folders []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"folders"`
+		Objects []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &searchGot); err != nil {
+		t.Fatalf("decode storage search: %v", err)
+	}
+	if len(searchGot.Folders) != 0 || len(searchGot.Objects) != 1 || searchGot.Objects[0].Key != "sudah.flac" {
+		t.Fatalf("hasil storage search tidak cocok: %+v", searchGot)
+	}
+}
+
+func TestAPIStorageSearchPrefixFolderAndCursor(t *testing.T) {
+	objs := make([]storage.ObjectInfo, 0, 206)
+	objs = append(objs,
+		storage.ObjectInfo{Key: "Tulus/01.flac", Size: 1024},
+		storage.ObjectInfo{Key: "Tulus/Monokrom/02.flac", Size: 2048},
+	)
+	for i := 0; i < 205; i++ {
+		objs = append(objs, storage.ObjectInfo{
+			Key:  fmt.Sprintf("Batch/song-%03d.flac", i),
+			Size: 512,
+		})
+	}
+	bucket := &apiFakeBucket{
+		listFn: func(_ context.Context, prefix, _ string, _ string, _ int) (storage.ListPage, error) {
+			var out []storage.ObjectInfo
+			for _, o := range objs {
+				if strings.HasPrefix(o.Key, prefix) {
+					out = append(out, o)
+				}
+			}
+			return storage.ListPage{Objects: out}, nil
+		},
+	}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.LibraryMode = config.LibraryLocal
+		c.R2AccountID = "acc"
+		c.R2AccessKeyID = "AK"
+		c.R2SecretAccessKey = "SK"
+		c.R2Bucket = "bank-musik"
+	}, bucket)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Searching a folder's own name at root returns both its folder row and descendant files.
+	resp, body := owner.do(http.MethodGet, "/api/v1/storage?q=tulus", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET root search = %d %s", resp.StatusCode, body)
+	}
+	var rootRes struct {
+		Folders []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"folders"`
+		Objects []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &rootRes); err != nil {
+		t.Fatalf("decode root search: %v", err)
+	}
+	if len(rootRes.Folders) != 1 || rootRes.Folders[0].Path != "Tulus/" {
+		t.Fatalf("expected Tulus/ folder row, got %+v", rootRes.Folders)
+	}
+	if len(rootRes.Objects) != 2 {
+		t.Fatalf("expected 2 Tulus objects, got %+v", rootRes.Objects)
+	}
+
+	// Searching the current folder prefix must not match children whose relative names lack the query.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?prefix=Tulus/&q=tulus", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET prefixed search = %d %s", resp.StatusCode, body)
+	}
+	var pfxRes struct {
+		Objects []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &pfxRes); err != nil {
+		t.Fatalf("decode prefixed search: %v", err)
+	}
+	if len(pfxRes.Objects) != 0 {
+		t.Fatalf("expected 0 objects when query matches only prefix, got %+v", pfxRes.Objects)
+	}
+
+	// Resuming across maxMatches=200 within one page must not drop or duplicate items.
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?q=song-", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET search page 1 = %d %s", resp.StatusCode, body)
+	}
+	var p1 struct {
+		Next      string `json:"next"`
+		Truncated bool   `json:"truncated"`
+		Objects   []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &p1); err != nil {
+		t.Fatalf("decode search page 1: %v", err)
+	}
+	if !p1.Truncated || p1.Next == "" || len(p1.Objects) != 200 {
+		t.Fatalf("expected truncated 200-item page with cursor, got truncated=%v next=%q len=%d", p1.Truncated, p1.Next, len(p1.Objects))
+	}
+	resp, body = owner.do(http.MethodGet, "/api/v1/storage?q=song-&after="+url.QueryEscape(p1.Next), nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET search page 2 = %d %s", resp.StatusCode, body)
+	}
+	var p2 struct {
+		Next      string `json:"next"`
+		Truncated bool   `json:"truncated"`
+		Objects   []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(body), &p2); err != nil {
+		t.Fatalf("decode search page 2: %v", err)
+	}
+	if p2.Truncated || p2.Next != "" || len(p2.Objects) != 5 {
+		t.Fatalf("expected remaining 5 objects with no cursor, got truncated=%v next=%q len=%d", p2.Truncated, p2.Next, len(p2.Objects))
+	}
+	seen := make(map[string]struct{}, 205)
+	for _, o := range append(p1.Objects, p2.Objects...) {
+		seen[o.Key] = struct{}{}
+	}
+	if len(seen) != 205 {
+		t.Fatalf("expected 205 unique search results across cursor pages, got %d", len(seen))
 	}
 }
 

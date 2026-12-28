@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +89,7 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		status = ""
 	}
 
-	vm, err := s.storagePage(r.Context(), q.Get("prefix"), q.Get("after"), status)
+	vm, err := s.storagePageSearch(r.Context(), q.Get("prefix"), q.Get("after"), status, q.Get("q"))
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage list failed", Detail: err.Error()})
@@ -1115,6 +1117,201 @@ type storageVM struct {
 }
 
 func (s *server) storagePage(ctx context.Context, prefix, token, status string) (*storageVM, error) {
+	return s.storagePageSearch(ctx, prefix, token, status, "")
+}
+
+const searchCursorPrefix = "v1:"
+
+func encodeSearchCursor(pageToken string, skip int) string {
+	if skip <= 0 {
+		return pageToken
+	}
+	return searchCursorPrefix + strconv.Itoa(skip) + ":" + pageToken
+}
+
+func decodeSearchCursor(token string) (pageToken string, skip int) {
+	if !strings.HasPrefix(token, searchCursorPrefix) {
+		return token, 0
+	}
+	rest := strings.TrimPrefix(token, searchCursorPrefix)
+	idx := strings.IndexByte(rest, ':')
+	if idx <= 0 {
+		return "", 0
+	}
+	n, err := strconv.Atoi(rest[:idx])
+	if err != nil || n < 0 {
+		return "", 0
+	}
+	return rest[idx+1:], n
+}
+
+func (s *server) storagePageSearch(ctx context.Context, prefix, token, status, query string) (*storageVM, error) {
+	queryLower := strings.ToLower(strings.TrimSpace(query))
+	if queryLower == "" {
+		return s.storagePageBrowse(ctx, prefix, token, status)
+	}
+	vm := &storageVM{Prefix: prefix, Available: false, Status: status}
+	if s.blob == nil || !s.cfg.R2Configured() {
+		vm.Reason = "Storage explorer is only available when R2 is configured. " +
+			"In disk mode, files are read directly from this machine without object keys."
+		return vm, nil
+	}
+	browser, ok := s.blob.(storage.Browser)
+	if !ok {
+		vm.Reason = "The active storage backend does not support browsing (not R2)."
+		return vm, nil
+	}
+
+	prefix = strings.TrimPrefix(strings.TrimSpace(prefix), "/")
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	vm.Available = true
+	vm.Prefix = prefix
+	vm.Bucket = s.cfg.R2Bucket
+	parts := strings.Split(strings.Trim(prefix, "/"), "/")
+	cur := ""
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		cur += p + "/"
+		vm.Segments = append(vm.Segments, storageCrumb{Name: p, Path: cur})
+	}
+
+	// Recursive scan capped at 5000 objects / 200 matches per request with resumable cursor.
+	const (
+		maxScan    = 5000
+		maxMatches = 200
+	)
+	pageToken, skipInPage := decodeSearchCursor(strings.TrimSpace(token))
+	scanned := 0
+	seenFolders := make(map[string]struct{})
+	defer func() {
+		sort.Slice(vm.Folders, func(i, j int) bool {
+			return strings.ToLower(vm.Folders[i].Name) < strings.ToLower(vm.Folders[j].Name)
+		})
+	}()
+	for {
+		page, err := browser.List(ctx, prefix, "", pageToken, 500)
+		if err != nil {
+			return vm, err
+		}
+		rawObjs := make([]storage.ObjectInfo, 0, len(page.Objects))
+		paths := make([]string, 0, len(page.Objects))
+		for _, o := range page.Objects {
+			if o.Key == "" {
+				continue
+			}
+			rawObjs = append(rawObjs, o)
+			paths = append(paths, o.Key)
+		}
+		if skipInPage >= len(rawObjs) {
+			skipInPage = 0
+			if page.Next == "" {
+				break
+			}
+			pageToken = page.Next
+			continue
+		}
+		indexed, err := store.TracksMetaByPath(s.db, paths[skipInPage:])
+		if err != nil {
+			return vm, err
+		}
+		for i := skipInPage; i < len(rawObjs); i++ {
+			o := rawObjs[i]
+			scanned++
+			name := strings.TrimPrefix(o.Key, prefix)
+			if slash := strings.IndexByte(name, '/'); slash > 0 {
+				subName := name[:slash]
+				if strings.Contains(strings.ToLower(subName), queryLower) {
+					subPath := prefix + subName + "/"
+					if _, exists := seenFolders[subPath]; !exists {
+						seenFolders[subPath] = struct{}{}
+						vm.Folders = append(vm.Folders, storageFolderVM{Name: subName, Path: subPath})
+					}
+				}
+			}
+			tr := indexed[o.Key]
+			trackID := tr.ID
+			title, artist, album := tr.Title, tr.Artist, tr.Album
+			searchTitle, searchArtist, searchAlbum := title, artist, album
+			metaSource := "tag"
+			if trackID == "" {
+				title, artist, album = inferMetaFromKey(o.Key)
+				searchTitle, searchArtist, searchAlbum = inferMetaFromKey(name)
+				if artist != "" || album != "" {
+					metaSource = "inferred"
+				} else {
+					metaSource = ""
+				}
+			}
+			// Match only against relative name and non-prefix metadata so searching the current prefix does not return every child object.
+			matched := strings.Contains(strings.ToLower(name), queryLower) ||
+				strings.Contains(strings.ToLower(searchTitle), queryLower) ||
+				strings.Contains(strings.ToLower(searchArtist), queryLower) ||
+				strings.Contains(strings.ToLower(searchAlbum), queryLower)
+			if !matched {
+				continue
+			}
+			include := true
+			switch status {
+			case "belum":
+				include = trackID == ""
+			case "sudah":
+				include = trackID != ""
+			}
+			if include && len(vm.Objects) >= maxMatches {
+				vm.Truncated = true
+				vm.Next = encodeSearchCursor(pageToken, i)
+				return vm, nil
+			}
+			if trackID != "" {
+				vm.CountSudah++
+			} else {
+				vm.CountBelum++
+			}
+			if !include {
+				continue
+			}
+			item := storageObjectVM{
+				Key:        o.Key,
+				Name:       name,
+				Size:       humanBytes(o.Size),
+				SizeBytes:  o.Size,
+				Modified:   objectTime(o.LastModified),
+				TrackID:    trackID,
+				Title:      title,
+				Artist:     artist,
+				Album:      album,
+				MetaSource: metaSource,
+			}
+			if trackID != "" {
+				item.CoverHash = tr.CoverHash
+				item.Codec = tr.Codec
+				item.SampleRate = tr.SampleRate
+				item.BitDepth = tr.BitDepth
+				item.Duration = tr.DurationSeconds()
+			}
+			if u, ok, err := s.blob.Presign(ctx, o.Key, 5*time.Minute); err == nil && ok {
+				item.DownloadURL = u
+			}
+			vm.Objects = append(vm.Objects, item)
+		}
+		skipInPage = 0
+		if page.Next == "" || scanned >= maxScan {
+			if page.Next != "" {
+				vm.Truncated = true
+				vm.Next = page.Next
+			}
+			break
+		}
+		pageToken = page.Next
+	}
+	return vm, nil
+}
+
+func (s *server) storagePageBrowse(ctx context.Context, prefix, token, status string) (*storageVM, error) {
 	vm := &storageVM{Prefix: prefix, Available: false, Status: status}
 	if s.blob == nil || !s.cfg.R2Configured() {
 		vm.Reason = "Storage explorer is only available when R2 is configured. " +

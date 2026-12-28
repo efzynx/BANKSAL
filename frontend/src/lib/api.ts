@@ -347,6 +347,11 @@ export interface ApiGlobalPlaybackStats {
       track_artist?: string;
       active_stream: boolean;
     }>;
+    history?: Array<{
+      at_unix: number;
+      active_users: number;
+      active_streams: number;
+    }>;
     window_seconds: number;
     updated_at: number;
   };
@@ -755,7 +760,7 @@ export async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  opts?: { skipUnauthorizedHook?: boolean },
+  opts?: { skipUnauthorizedHook?: boolean; signal?: AbortSignal },
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -779,8 +784,12 @@ export async function request<T>(
       credentials: 'include',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: opts?.signal,
     });
-  } catch {
+  } catch (err) {
+    if (opts?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
+    }
     throw new ApiError({
       status: 0,
       code: 'network_error',
@@ -1060,13 +1069,19 @@ export const api = {
   getEvents: (limit = 50) =>
     request<{ events: ApiEvent[] }>('GET', `/api/v1/events?limit=${limit}`),
 
-  listStorage: (params?: { prefix?: string; status?: string; after?: string }) => {
+  listStorage: (
+    params?: { prefix?: string; status?: string; after?: string; q?: string },
+    opts?: { signal?: AbortSignal },
+  ) => {
     const sp = new URLSearchParams();
     if (params?.prefix) sp.set('prefix', params.prefix);
     if (params?.status) sp.set('status', params.status);
     if (params?.after) sp.set('after', params.after);
+    if (params?.q) sp.set('q', params.q);
     const qs = sp.toString();
-    return request<ApiStorageResponse>('GET', `/api/v1/storage${qs ? `?${qs}` : ''}`);
+    return request<ApiStorageResponse>('GET', `/api/v1/storage${qs ? `?${qs}` : ''}`, undefined, {
+      signal: opts?.signal,
+    });
   },
 
   startStorageIndex: (input: { keys?: string[]; mode?: 'belum'; prefix?: string }) =>

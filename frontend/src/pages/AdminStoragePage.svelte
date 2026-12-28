@@ -47,6 +47,11 @@
   let statusFilter = $state<'' | 'belum' | 'sudah'>('');
   let afterToken = $state('');
   let data = $state<ApiStorageResponse | null>(null);
+  let loadSeq = 0;
+  let activeLoadAbort: AbortController | null = null;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastQueriedSearch = '';
+  let pendingSearchQuery: string | null = null;
 
   let selected = $state<string[]>([]);
   let searchQuery = $state('');
@@ -58,17 +63,32 @@
   let organizePreview = $state<ApiOrganizePreviewResponse | null>(null);
   let loadingOrganize = $state(false);
 
+  let filteredFolders = $derived.by(() => {
+    const list = data?.folders ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    const pfx = data?.prefix ?? '';
+    return list.filter((f) => {
+      const relPath = pfx && f.path.startsWith(pfx) ? f.path.slice(pfx.length) : f.path;
+      return f.name.toLowerCase().includes(q) || relPath.toLowerCase().includes(q);
+    });
+  });
+
   let filteredObjects = $derived.by(() => {
     const list = data?.objects ?? [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return list;
-    return list.filter(
-      (o) =>
-        o.name.toLowerCase().includes(q) ||
+    const pfx = data?.prefix ?? '';
+    return list.filter((o) => {
+      const relKey = pfx && o.key.startsWith(pfx) ? o.key.slice(pfx.length) : o.key;
+      if (relKey.toLowerCase().includes(q) || o.name.toLowerCase().includes(q)) return true;
+      if (o.meta_source === 'inferred') return false;
+      return (
         (o.title ?? '').toLowerCase().includes(q) ||
         (o.artist ?? '').toLowerCase().includes(q) ||
-        (o.album ?? '').toLowerCase().includes(q),
-    );
+        (o.album ?? '').toLowerCase().includes(q)
+      );
+    });
   });
 
   let allObjectKeys = $derived(filteredObjects.map((o) => o.key));
@@ -113,20 +133,33 @@
     nextPrefix = prefix,
     nextStatus = statusFilter,
     nextAfter = afterToken,
-    opts?: { preserveSelection?: boolean },
+    opts?: { preserveSelection?: boolean; q?: string },
   ) {
+    activeLoadAbort?.abort();
+    const controller = new AbortController();
+    activeLoadAbort = controller;
+    const mySeq = ++loadSeq;
+    const qVal = (opts?.q ?? searchQuery).trim();
+    pendingSearchQuery = qVal;
     loading = true;
     errorMsg = '';
     try {
-      const res = await api.listStorage({
-        prefix: nextPrefix || undefined,
-        status: nextStatus || undefined,
-        after: nextAfter || undefined,
-      });
+      const res = await api.listStorage(
+        {
+          prefix: nextPrefix || undefined,
+          status: nextStatus || undefined,
+          after: nextAfter || undefined,
+          q: qVal || undefined,
+        },
+        { signal: controller.signal },
+      );
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
+      if (opts?.q !== undefined && qVal !== searchQuery.trim()) return;
       data = res;
       prefix = res.prefix;
       statusFilter = res.status;
       afterToken = nextAfter;
+      lastQueriedSearch = qVal;
       if (opts?.preserveSelection) {
         const visible = new Set(res.objects.map((o) => o.key));
         selected = selected.filter((k) => visible.has(k));
@@ -134,10 +167,38 @@
         selected = [];
       }
     } catch (err) {
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
       errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load storage contents.', 'Gagal memuat isi storage.');
     } finally {
-      loading = false;
+      if (mySeq === loadSeq) {
+        activeLoadAbort = null;
+        pendingSearchQuery = null;
+        loading = false;
+      }
     }
+  }
+
+  function scheduleSearch(val: string) {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    const trimmed = val.trim();
+    if (pendingSearchQuery === trimmed) return;
+    if (trimmed === lastQueriedSearch) {
+      if (pendingSearchQuery !== null) {
+        activeLoadAbort?.abort();
+        activeLoadAbort = null;
+        pendingSearchQuery = null;
+        loadSeq++;
+        loading = false;
+      }
+      return;
+    }
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void load(prefix, statusFilter, '', { q: trimmed });
+    }, 350);
   }
 
   // Gunakan onMount (bukan $effect) agar pembaruan polling storageJob.active
@@ -152,6 +213,8 @@
       void load(prefix, statusFilter, afterToken, { preserveSelection: true });
     });
     return () => {
+      if (searchTimer) clearTimeout(searchTimer);
+      activeLoadAbort?.abort();
       unsubJob();
       unsubUpload();
     };
@@ -709,9 +772,10 @@
         <input
           type="search"
           class="storage-search__input"
-          placeholder={tr('Filter title, artist, or album...', 'Filter judul, artis, atau album...')}
+          placeholder={tr('Search title, artist, or album...', 'Cari judul, artis, atau album...')}
           aria-label={tr('Filter title, artist, or album', 'Filter judul, artis, atau album')}
           bind:value={searchQuery}
+          oninput={(e) => scheduleSearch((e.currentTarget as HTMLInputElement).value)}
         />
       </div>
     </div>
@@ -733,7 +797,7 @@
         <span class="pill">{tr(`${filteredObjects.length} objects`, `${filteredObjects.length} objek`)}</span>
       </div>
 
-      {#if data.folders.length > 0 || filteredObjects.length > 0}
+      {#if filteredFolders.length > 0 || filteredObjects.length > 0}
         <table class="keys-table">
           <caption>{tr(`Contents of ${data.prefix || 'bucket'}`, `Isi ${data.prefix || 'bucket'}`)}</caption>
           <thead>
@@ -756,7 +820,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each data.folders as f (f.path)}
+            {#each filteredFolders as f (f.path)}
               <tr>
                 <td class="storage-select-col"></td>
                 <td>
@@ -895,7 +959,7 @@
         </table>
 
         <ul class="keys-cards">
-          {#each data.folders as f (f.path)}
+          {#each filteredFolders as f (f.path)}
             <li class="key-card">
               <div class="key-card__head">
                 <button

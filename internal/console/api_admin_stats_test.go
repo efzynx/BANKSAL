@@ -393,3 +393,57 @@ func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
 		t.Fatalf("day must not double-count quota usage_ip: %+v", day)
 	}
 }
+
+func TestAPIStatsFailedStreamSetupDoesNotInflateLiveHistory(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	missingStorage := "nonexistent-byo-id"
+	now := time.Now().Unix()
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "broken-byo-1",
+		Path:        "broken/track.flac",
+		Title:       "Broken Storage Track",
+		Artist:      "Tester",
+		Album:       "Errors",
+		DurationMS:  120_000,
+		Codec:       "flac",
+		SampleRate:  44_100,
+		BitDepth:    16,
+		SizeBytes:   1_000_000,
+		ContentHash: "h-broken-byo-1",
+		Scope:       store.TrackScopeGlobal,
+		StorageID:   &missingStorage,
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert broken track: %v", err)
+	}
+
+	resp, _ := owner.do(http.MethodGet, "/api/v1/library/tracks/broken-byo-1/stream", nil, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on broken storage, got %d", resp.StatusCode)
+	}
+	resp, body := owner.do(http.MethodGet, "/api/v1/stats?period=day&tz=Asia/Jakarta", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET stats = %d %s", resp.StatusCode, body)
+	}
+	var out struct {
+		Playback struct {
+			Live struct {
+				History []struct {
+					ActiveStreams int64 `json:"active_streams"`
+				} `json:"history"`
+			} `json:"live"`
+		} `json:"playback"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	for _, pt := range out.Playback.Live.History {
+		if pt.ActiveStreams != 0 {
+			t.Fatalf("failed 503 stream setup must not inflate live history: %+v", out.Playback.Live.History)
+		}
+	}
+}

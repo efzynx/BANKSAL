@@ -73,16 +73,6 @@
     }
   }
 
-  function formatRelativeTime(unixSec: number): string {
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
-    if (diff < 30) return tr('just now', 'baru saja');
-    if (diff < 60) return tr(`${diff}s ago`, `${diff} dtk lalu`);
-    const m = Math.floor(diff / 60);
-    if (m < 60) return tr(`${m}m ago`, `${m} mnt lalu`);
-    const h = Math.floor(m / 60);
-    return tr(`${h}h ago`, `${h} jam lalu`);
-  }
-
   function formatClock(unixMs: number): string {
     return new Date(unixMs).toLocaleTimeString(dateLocale(), {
       hour: '2-digit',
@@ -158,6 +148,62 @@
   );
   let pbHasSeries = $derived(pbSeriesMax > 0);
   let topSongMax = $derived(pb?.top_songs?.[0]?.plays ?? 1);
+
+  let livePoints = $derived.by(() => {
+    const raw = pb?.live.history ?? [];
+    if (raw.length > 0) return raw;
+    if (!pb) return [];
+    return [
+      {
+        at_unix: pb.live.updated_at,
+        active_users: pb.live.active_users,
+        active_streams: pb.live.active_streams,
+      },
+    ];
+  });
+
+  let liveChart = $derived.by(() => {
+    const pts = livePoints;
+    const W = 560;
+    const H = 160;
+    const padX = 16;
+    const padTop = 18;
+    const padBot = 24;
+    const innerW = W - padX * 2;
+    const innerH = H - padTop - padBot;
+    const maxVal = Math.max(
+      1,
+      ...pts.map((pt) => Math.max(pt.active_users, pt.active_streams)),
+    );
+    const peakUsers = pts.reduce((m, pt) => Math.max(m, pt.active_users), 0);
+    const peakStreams = pts.reduce((m, pt) => Math.max(m, pt.active_streams), 0);
+    const spanSec = 59 * 60;
+    const latestPointUnix = pts[pts.length - 1]?.at_unix ?? 0;
+    const windowEnd = Math.max(pb?.live.updated_at ?? 0, latestPointUnix);
+    const windowStart = windowEnd - spanSec;
+    const coords = pts.map((pt) => {
+      const clamped = Math.min(windowEnd, Math.max(windowStart, pt.at_unix));
+      const x = windowEnd > windowStart ? padX + ((clamped - windowStart) / spanSec) * innerW : W / 2;
+      const yUsers = padTop + innerH - (pt.active_users / maxVal) * innerH;
+      const yStreams = padTop + innerH - (pt.active_streams / maxVal) * innerH;
+      return { ...pt, x, yUsers, yStreams };
+    });
+    const usersLine =
+      coords.length <= 1
+        ? ''
+        : coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yUsers.toFixed(1)}`).join(' ');
+    const usersArea =
+      coords.length <= 1
+        ? ''
+        : `${usersLine} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`;
+    const streamsLine =
+      coords.length <= 1
+        ? ''
+        : coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yStreams.toFixed(1)}`).join(' ');
+    const firstLabel = windowStart > 0 ? formatClock(windowStart * 1000).slice(0, 5) : '';
+    const lastLabel = windowEnd > 0 ? formatClock(windowEnd * 1000).slice(0, 5) : '';
+    return { W, H, padX, padTop, innerH, maxVal, peakUsers, peakStreams, coords, usersLine, usersArea, streamsLine, firstLabel, lastLabel };
+  });
 </script>
 
 <AppShell nav="admin" active="ringkasan">
@@ -314,57 +360,55 @@
         </div>
       </div>
 
-      <!-- Live Listeners + Client Sources -->
+      <!-- Live Listeners Trend + Client Sources -->
       <div class="grid-12">
         <section class="card col-7" aria-labelledby="live-listeners-title">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg" id="live-listeners-title">{tr('Live Active Listeners', 'Pendengar Aktif Live')}</h2>
+              <h2 class="t-title-lg" id="live-listeners-title">{tr('Live Listener Trend', 'Tren Pendengar Live')}</h2>
               <p class="t-label-sm muted">
-                {tr('Users active in the last 5 minutes. Private Vault titles owned by other accounts remain hidden.', 'Pengguna aktif dalam 5 menit terakhir. Judul Vault pribadi milik akun lain tetap disembunyikan.')}
+                {tr('Realtime listener and active stream count sampled over the last 60 minutes.', 'Grafik realtime jumlah pendengar dan stream aktif selama 60 menit terakhir.')}
               </p>
             </div>
             <span class="t-label-sm muted" style="font-family:var(--font-mono);">
-              {pb.live.active_users} {tr('online', 'aktif')}
+              {pb.live.active_users} {tr('online', 'aktif')} · {pb.live.active_streams} {tr('streams', 'stream')}
             </span>
           </div>
 
-          {#if pb.live.active_listeners.length > 0}
-            <div class="dash-scroll-box">
-              <ul class="stack gap-12">
-                {#each pb.live.active_listeners as lst (lst.user_id)}
-                  <li class="dash-listener-row">
-                    <div class="dash-listener-main">
-                      <span class="dash-live-dot" class:is-idle={!lst.active_stream}></span>
-                      <div class="dash-listener-info">
-                        <strong>{lst.display_name || lst.username}</strong>
-                        <span class="t-label-sm muted">
-                          {#if lst.track_title}
-                            {lst.track_title}{lst.track_artist ? ` · ${lst.track_artist}` : ''}
-                          {:else}
-                            {tr('Private Vault track', 'Track Vault Pribadi')}
-                          {/if}
-                        </span>
-                      </div>
-                    </div>
-                    <div class="dash-listener-meta">
-                      <Badge label={formatSourceName(lst.source_client)} tone={lst.active_stream ? 'success' : 'neutral'} small />
-                      <span class="t-label-sm muted nowrap">
-                        {lst.active_stream ? tr('Streaming', 'Memutar') : formatRelativeTime(lst.last_active_at)}
-                      </span>
-                    </div>
-                  </li>
-                {/each}
-              </ul>
+          <div class="live-chart-meta">
+            <div class="live-legend">
+              <span class="live-legend__item"><span class="live-legend__swatch is-users"></span>{tr('Active Listeners', 'Pendengar Aktif')} ({tr('peak', 'puncak')} {rp(liveChart.peakUsers)})</span>
+              <span class="live-legend__item"><span class="live-legend__swatch is-streams"></span>{tr('Active Streams', 'Stream Aktif')} ({tr('peak', 'puncak')} {rp(liveChart.peakStreams)})</span>
             </div>
-          {:else}
-            <EmptyState
-              icon="headphones"
-              title={tr('No active listeners right now', 'Belum ada pendengar aktif saat ini')}
-              text={tr('Active streams from Desktop, Android, Web, and OpenSubsonic appear here automatically.', 'Stream aktif dari Desktop, Android, Web, dan OpenSubsonic akan muncul otomatis di sini.')}
-              compact
-            />
-          {/if}
+            <span class="t-label-sm muted">{tr('Max scale:', 'Skala maks:')} {rp(liveChart.maxVal)}</span>
+          </div>
+
+          <div class="live-chart-wrap" role="img" aria-label={tr('Realtime active listeners line chart', 'Grafik garis pendengar aktif realtime')}>
+            <svg viewBox={`0 0 ${liveChart.W} ${liveChart.H}`} preserveAspectRatio="none" class="live-chart-svg">
+              <defs>
+                <linearGradient id="liveUsersFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1={liveChart.padX} y1={liveChart.padTop} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop} class="live-grid-line" />
+              <line x1={liveChart.padX} y1={liveChart.padTop + liveChart.innerH / 2} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop + liveChart.innerH / 2} class="live-grid-line" />
+              <line x1={liveChart.padX} y1={liveChart.padTop + liveChart.innerH} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop + liveChart.innerH} class="live-grid-line" />
+              {#if liveChart.usersArea}<path d={liveChart.usersArea} fill="url(#liveUsersFill)" />{/if}
+              {#if liveChart.streamsLine}<path d={liveChart.streamsLine} fill="none" class="live-line-streams" />{/if}
+              {#if liveChart.usersLine}<path d={liveChart.usersLine} fill="none" class="live-line-users" />{/if}
+              {#each liveChart.coords as pt (pt.at_unix)}
+                <circle cx={pt.x} cy={pt.yUsers} r="3" class="live-dot-users">
+                  <title>{`${formatClock(pt.at_unix * 1000)} · ${rp(pt.active_users)} ${tr('listeners', 'pendengar')} · ${rp(pt.active_streams)} ${tr('streams', 'stream')}`}</title>
+                </circle>
+              {/each}
+            </svg>
+            <div class="live-chart-axis t-label-sm muted">
+              <span>{liveChart.firstLabel}</span>
+              <span>{tr('60 min window', 'Jendela 60 mnt')}</span>
+              <span>{liveChart.lastLabel}</span>
+            </div>
+          </div>
         </section>
 
         <section class="card col-5" aria-labelledby="sources-title">
