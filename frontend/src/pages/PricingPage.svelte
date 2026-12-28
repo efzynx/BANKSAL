@@ -501,7 +501,7 @@
     {@render pricingContent()}
   </AppShell>
 {:else}
-  <main id="main" style="max-width:1040px;margin:0 auto;padding:32px 20px;">
+  <main id="main" style="width:100%;max-width:none;padding:clamp(20px,2.5vw,32px) clamp(16px,2.5vw,32px);">
     {@render pricingContent()}
   </main>
 {/if}

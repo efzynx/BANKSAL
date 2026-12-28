@@ -125,8 +125,8 @@
   --radius-panel: 18px;
   --radius-control: 12px;
   --radius-pill: 999px;
-  --gutter: 24px;
-  --content: 1240px;
+  --gutter: clamp(16px, 2vw, 28px);
+  --content: 100%;
 
   /* elevation */
   --shadow-card: light-dark(
