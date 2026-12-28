@@ -55,6 +55,11 @@
     navigate('/app/saya');
   }
 
+  function goSettings() {
+    onClose();
+    navigate('/app/saya/pengaturan');
+  }
+
   function goAddAccount() {
     onClose();
     const back = `${window.location.pathname}${window.location.search || ''}`;
@@ -268,7 +273,16 @@
         onclick={goProfile}
       >
         <Icon name="person" size={15} />
-        <span>{tr('Profile & Account', 'Buka Profil & Akun')}</span>
+        <span>{tr('Dashboard & Account', 'Dashboard & Akun')}</span>
+      </button>
+      <button
+        type="button"
+        class="btn btn--secondary btn--block acct-cta"
+        disabled={busyId !== null}
+        onclick={goSettings}
+      >
+        <Icon name="tune" size={15} />
+        <span>{tr('Settings', 'Pengaturan')}</span>
       </button>
     </div>
 

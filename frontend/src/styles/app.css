@@ -874,8 +874,18 @@ button.pill:hover {
   color: var(--soft);
   pointer-events: none;
 }
-.input-wrap .input {
+.input-wrap:has(.icon) .input {
   padding-left: 38px;
+}
+.input-wrap:has(.input-wrap__action) .input {
+  padding-right: 46px;
+}
+textarea.input {
+  height: auto;
+  min-height: 92px;
+  padding: 12px 14px;
+  line-height: 1.5;
+  resize: vertical;
 }
 .input-wrap__action {
   position: absolute;

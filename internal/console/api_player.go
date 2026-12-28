@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -503,7 +504,9 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	}
 
-	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	liveSrc := inferClientSource(r, "")
+	credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+	endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 	defer endLive()
 	// Edge Worker and direct R2 bypass VPS byte counting, so charge SizeBytes once per issuance to preserve daily budgets.
 	if booked := s.lim.BookUser(actor, exempt, t.ID); (direct || workerServed) && booked && t.SizeBytes > 0 {
@@ -582,7 +585,9 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	proxy := r.URL.Query().Get("proxy") == "1" || denyReason != ""
 	if !proxy {
 		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
-			endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+			liveSrc := inferClientSource(r, "")
+			credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+			endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 			defer endLive()
 			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
 				s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
@@ -609,7 +614,9 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 			}
 			defer rc.Close()
 
-			endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+			liveSrc := inferClientSource(r, "")
+			credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+			endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 			defer endLive()
 			s.lim.BookUser(actor, exempt, t.ID)
 			w.Header().Set("Content-Type", contentType)
@@ -637,7 +644,9 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 	defer f.Close()
 
-	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	liveSrc := inferClientSource(r, "")
+	credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+	endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
 	defer endLive()
 	s.lim.BookUser(actor, exempt, t.ID)
 	w.Header().Set("Content-Type", contentType)
@@ -1057,9 +1066,218 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if trk, err := store.GetTrackVisible(s.db, trackID, u.ID); err == nil {
-		s.live.record(u, inferClientSource(r, srcClient), trk)
+		liveSrc := inferClientSource(r, srcClient)
+		credKind, credID, credLabel, credHint := liveCredFromRequest(r, liveSrc)
+		s.live.recordDevice(u, liveSrc, credKind, credID, credLabel, credHint, trk)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true})
+}
+
+// handleAPIMeOverview returns the signed-in user's own dashboard summary:
+// listening stats, tier/subscription status, Vault quota, active devices across
+// native players, web, OpenSubsonic, and BitChord addon keys, plus active credentials.
+func (s *server) handleAPIMeOverview(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
+	now := s.now()
+	nowUnix := now.Unix()
+	period := store.NormalizeStatsPeriod(r.URL.Query().Get("period"))
+	tzOffset := clampInt(atoiDefault(r.URL.Query().Get("tz_offset"), 0), -720, 840)
+	loc := store.ResolveStatsLocation(r.URL.Query().Get("tz"), tzOffset)
+
+	stats, err := store.GetUserListeningStatsForPeriodInLocation(s.db, u.ID, 6, period, loc, now)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to compute stats"})
+		return
+	}
+
+	keys, err := store.KeysByUser(s.db, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list keys"})
+		return
+	}
+	bytesToday, tracksToday, err := store.UsageTodayForUser(s.db, u.ID, wibDay(now))
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load usage"})
+		return
+	}
+	tokens, err := store.ListAPITokens(s.db, u.ID)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to list tokens"})
+		return
+	}
+
+	cutoff := nowUnix - int64(liveListenerTTL/time.Second)
+	dbDevices, err := store.GetUserRecentDevices(s.db, u.ID, cutoff)
+	if err != nil {
+		slogError(r, err)
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load devices"})
+		return
+	}
+	memDevices := s.live.userDevices(u.ID)
+
+	type devKey struct {
+		src  string
+		kind string
+		id   string
+	}
+	mergedDevs := make(map[devKey]store.ActiveDeviceStat, len(dbDevices)+len(memDevices))
+	for _, d := range dbDevices {
+		dk := devKey{src: d.SourceClient, kind: d.CredentialKind, id: d.CredentialID}
+		if d.SourceClient != "addon" {
+			dk.kind = "group"
+			dk.id = ""
+		}
+		mergedDevs[dk] = d
+	}
+	for _, d := range memDevices {
+		dk := devKey{src: d.SourceClient, kind: d.CredentialKind, id: d.CredentialID}
+		if d.SourceClient != "addon" {
+			// Match in-memory device with recent play_history fallback for the same source.
+			groupKey := devKey{src: d.SourceClient, kind: "group", id: ""}
+			if prev, ok := mergedDevs[groupKey]; ok {
+				if d.TrackTitle == "" && prev.TrackTitle != "" {
+					d.TrackTitle = prev.TrackTitle
+					d.TrackArtist = prev.TrackArtist
+				}
+				delete(mergedDevs, groupKey)
+			}
+		}
+		if prev, ok := mergedDevs[dk]; ok {
+			d.ActiveStream = d.ActiveStream || prev.ActiveStream
+			if d.LastActiveAt < prev.LastActiveAt {
+				d.LastActiveAt = prev.LastActiveAt
+			}
+			if d.TrackTitle == "" && prev.TrackTitle != "" {
+				d.TrackTitle = prev.TrackTitle
+				d.TrackArtist = prev.TrackArtist
+			}
+		}
+		mergedDevs[dk] = d
+	}
+	activeDevices := make([]store.ActiveDeviceStat, 0, len(mergedDevs))
+	for _, d := range mergedDevs {
+		activeDevices = append(activeDevices, d)
+	}
+	sort.Slice(activeDevices, func(i, j int) bool {
+		if activeDevices[i].ActiveStream != activeDevices[j].ActiveStream {
+			return activeDevices[i].ActiveStream
+		}
+		return activeDevices[i].LastActiveAt > activeDevices[j].LastActiveAt
+	})
+
+	apiKeysOut := make([]apiKey, 0, len(keys))
+	activeKeysCount := 0
+	for _, k := range keys {
+		if store.StatusOf(k, nowUnix) == store.Aktif {
+			activeKeysCount++
+		}
+		apiKeysOut = append(apiKeysOut, s.toAPIKeyReq(r, k))
+	}
+
+	type activeTokenDTO struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Scopes     string `json:"scopes"`
+		CreatedAt  int64  `json:"created_at"`
+		ExpiresAt  *int64 `json:"expires_at,omitempty"`
+		LastUsedAt *int64 `json:"last_used_at,omitempty"`
+	}
+	activeTokens := make([]activeTokenDTO, 0, len(tokens))
+	revokedTokensCount := 0
+	for _, t := range tokens {
+		if t.RevokedAt != nil {
+			revokedTokensCount++
+			continue
+		}
+		if t.ExpiresAt != nil && *t.ExpiresAt <= nowUnix {
+			continue
+		}
+		activeTokens = append(activeTokens, activeTokenDTO{
+			ID:         t.ID,
+			Name:       t.Name,
+			Scopes:     t.Scopes,
+			CreatedAt:  t.CreatedAt,
+			ExpiresAt:  t.ExpiresAt,
+			LastUsedAt: t.LastUsedAt,
+		})
+	}
+
+	td := store.ResolveTier(s.db, s.settings(), u.Tier)
+	var subOut map[string]any
+	if sub, serr := store.SubscriptionByUser(s.db, u.ID); serr == nil && sub != nil {
+		subOut = map[string]any{
+			"tier_slug":          sub.TierSlug,
+			"status":             sub.Status,
+			"billing_period":     sub.BillingPeriod,
+			"current_period_end": sub.CurrentPeriodEnd,
+			"grace_until":        sub.GraceUntil,
+			"days_left":          daysBetween(now, sub.CurrentPeriodEnd),
+		}
+	}
+
+	topArtists := make([]map[string]any, len(stats.TopArtists))
+	for i, a := range stats.TopArtists {
+		topArtists[i] = map[string]any{
+			"artist": a.Artist,
+			"plays":  a.Plays,
+			"ratio":  a.Ratio,
+		}
+	}
+	topSongs := make([]map[string]any, len(stats.TopSongs))
+	for i, it := range stats.TopSongs {
+		topSongs[i] = map[string]any{
+			"id":     it.Track.ID,
+			"title":  it.Track.Title,
+			"artist": it.Track.Artist,
+			"album":  it.Track.Album,
+			"plays":  it.Plays,
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tier": map[string]any{
+			"slug":        string(u.Tier),
+			"name":        td.Name,
+			"badge_color": td.BadgeColor,
+			"source":      u.TierSource,
+			"byo_active":  u.BYOActive(nowUnix),
+		},
+		"subscription": subOut,
+		"vault": map[string]any{
+			"used_bytes":  u.StorageUsedBytes,
+			"quota_bytes": u.StorageQuotaBytes,
+			"unlimited":   u.IsOwner() || td.VaultUnlimited,
+			"byo_active":  u.BYOActive(nowUnix),
+		},
+		"usage": map[string]any{
+			"tracks_today": tracksToday,
+			"bytes_today":  bytesToday,
+			"key_count":    len(keys),
+			"active_keys":  activeKeysCount,
+		},
+		"stats": map[string]any{
+			"period":           string(stats.Period),
+			"total_plays":      stats.TotalPlays,
+			"unique_tracks":    stats.UniqueTracks,
+			"unique_artists":   stats.UniqueArtists,
+			"total_listen_ms":  stats.TotalListenMS,
+			"hires_pct":        stats.HiResPct,
+			"top_album":        stats.TopAlbum,
+			"top_album_artist": stats.TopAlbumArtist,
+			"top_album_plays":  stats.TopAlbumPlays,
+			"top_artists":      topArtists,
+			"top_songs":        topSongs,
+		},
+		"active_devices":       activeDevices,
+		"active_tokens":        activeTokens,
+		"active_tokens_count":  len(activeTokens),
+		"revoked_tokens_count": revokedTokensCount,
+		"keys":                 apiKeysOut,
+		"updated_at":           nowUnix,
+	})
 }
 
 // ---- Subsonic App Password & Native Player Bearer Tokens ------------------

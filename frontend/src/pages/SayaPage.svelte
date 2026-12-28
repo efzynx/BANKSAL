@@ -5,23 +5,13 @@
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import Alert from '../components/Alert.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
-  import { api, apiAssetUrl, ApiError, type ApiKey, type ApiUserUsage } from '../lib/api';
+  import { api, apiAssetUrl, ApiError } from '../lib/api';
   import { session, signOut, updateSessionUser, setSessionCsrf } from '../lib/session.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
-  import { rp, gb } from '../lib/format';
   import { showToast } from '../lib/toast.svelte';
   import { tr } from '../lib/i18n.svelte';
 
-  let loading = $state(true);
   let errorMsg = $state('');
-  let keys = $state<ApiKey[]>([]);
-  let usage = $state<ApiUserUsage>({
-    tracks_today: 0,
-    bytes_today: 0,
-    key_count: 0,
-    active_count: 0,
-  });
 
   // Profil akun
   let profileInit = false;
@@ -46,7 +36,14 @@
   let pwOtpCode = $state('');
   let pwCodeBusy = $state(false);
   let pwCodeSentTo = $state('');
+  let showUsernamePw = $state(false);
+  let showEmailPw = $state(false);
   let savingPassword = $state(false);
+  let showCurrentPw = $state(false);
+  let showNewPw = $state(false);
+  let showConfirmPw = $state(false);
+  let showResetNewPw = $state(false);
+  let showResetConfirmPw = $state(false);
   // Reset kata sandi inline di halaman profil
   let resetMode = $state<'closed' | 'request' | 'confirm'>('closed');
   let resetEmail = $state('');
@@ -419,68 +416,37 @@
     }
   }
 
-  async function load() {
-    loading = true;
-    errorMsg = '';
-    try {
-      const data = await api.listKeys({ scope: 'mine' });
-      keys = data.keys;
-      usage = data.usage ?? {
-        tracks_today: 0,
-        bytes_today: 0,
-        key_count: data.keys.length,
-        active_count: data.keys.filter((k) => k.status === 'aktif').length,
-      };
-    } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load account summary.', 'Gagal memuat ringkasan akun.');
-    } finally {
-      loading = false;
-    }
-  }
-
-  $effect(() => {
-    void load();
-  });
-
   async function handleLogout() {
     await signOut();
     navigate('/masuk', { replace: true });
   }
 </script>
 
-<AppShell nav="saya" active="saya">
+<AppShell nav="saya" active="saya_profil">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">{tr('Hello,', 'Halo,')} {session.user?.display || session.user?.username} <TierBadge tier={session.user?.tier} /></h1>
+      <h1 class="t-display-lg">{tr('Profile & Security', 'Profil & Keamanan')} <TierBadge tier={session.user?.tier} /></h1>
       <p class="t-body-lg muted">
-        {tr("Today's keys and usage for account", 'Key dan pemakaian hari ini untuk akun')}
-        <span class="cell-key">{session.user?.username}</span>
+        {tr('Manage account identity, verified email, and password for', 'Kelola identitas akun, email terverifikasi, dan kata sandi untuk')}
+        <span class="cell-key">@{session.user?.username}</span>
         {#if session.user?.id}
           · <span class="cell-key" title={tr('Permanent User ID', 'User ID permanen')}>ID {session.user.id}</span>
         {/if}.
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--primary" href="/app/paket" onclick={(e) => linkClick(e, '/app/paket')}>
-        <Icon name="verified_user" size={15} />
-        <span>{tr('Plans & Donation', 'Paket & Donasi')}</span>
+      <a class="btn btn--secondary" href="/app/saya/pengaturan" onclick={(e) => linkClick(e, '/app/saya/pengaturan')}>
+        <Icon name="tune" size={15} />
+        <span>{tr('Settings', 'Pengaturan')}</span>
       </a>
-      <button type="button" class="btn btn--secondary" onclick={handleLogout}>
+      <button type="button" class="btn btn--ghost" onclick={handleLogout}>
         <Icon name="logout" size={15} />
         <span>{tr('Sign Out', 'Keluar')}</span>
       </button>
-      <a
-        class="btn btn--primary"
-        href="/app/saya/key"
-        onclick={(e) => linkClick(e, '/app/saya/key')}
-      >
-        <Icon name="add" size={15} />
-        <span>{tr('Create Key', 'Buat key')}</span>
-      </a>
     </div>
   </div>
 
-  <Subnav kind="member" active="saya" />
+  <Subnav kind="member" active="saya_profil" />
 
   <div class="portal-split" style="margin-bottom:16px;">
     <section class="card" aria-labelledby="profil-title">
@@ -532,17 +498,18 @@
               {/if}
             </div>
           </div>
-          <div class="input-wrap">
-            <input
-              class="input"
-              id="profile-username"
-              type="text"
-              maxlength="32"
-              bind:value={profileUsername}
-              oninput={onUsernameInput}
-              autocomplete="username"
-            />
-          </div>
+          <input
+            class="input"
+            id="profile-username"
+            type="text"
+            maxlength="32"
+            bind:value={profileUsername}
+            oninput={onUsernameInput}
+            autocomplete="username"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
           {#if usernameCheckReason}
             <p class="t-label-sm" style="margin:4px 0 0;color:var(--error);">{usernameCheckReason}</p>
           {:else}
@@ -556,12 +523,15 @@
               <input
                 class="input"
                 id="profile-username-pw"
-                type="password"
+                type={showUsernamePw ? 'text' : 'password'}
                 bind:value={profileUsernamePassword}
                 autocomplete="current-password"
                 placeholder={tr('Confirm password to change username', 'Konfirmasi kata sandi untuk mengganti username')}
                 required
               />
+              <button type="button" class="input-wrap__action" aria-pressed={showUsernamePw} aria-label={showUsernamePw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showUsernamePw = !showUsernamePw)}>
+                <Icon name={showUsernamePw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           <button type="submit" class="btn btn--secondary btn--sm" disabled={!canSaveUsername}>
@@ -572,9 +542,7 @@
       <form class="auth__form" onsubmit={saveProfile} novalidate>
         <div class="field">
           <label class="field__label" for="profile-display">{tr('Display Name', 'Nama tampilan')}</label>
-          <div class="input-wrap">
-            <input class="input" id="profile-display" type="text" bind:value={profileName} maxlength="60" required />
-          </div>
+          <input class="input" id="profile-display" type="text" bind:value={profileName} maxlength="60" required />
         </div>
         <div class="field">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -587,9 +555,17 @@
               <Badge label={tr('Unverified', 'Belum terverifikasi')} tone="warning" />
             {/if}
           </div>
-          <div class="input-wrap">
-            <input class="input" id="profile-email" type="email" bind:value={profileEmail} maxlength="160" />
-          </div>
+          <input
+            class="input"
+            id="profile-email"
+            type="email"
+            bind:value={profileEmail}
+            maxlength="160"
+            autocomplete="email"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
           {#if needsEmailReauth}
             <div class="field" style="margin-top:8px;">
               <label class="field__label" for="profile-email-pw">{tr('Current password', 'Kata sandi saat ini')}</label>
@@ -597,12 +573,15 @@
                 <input
                   class="input"
                   id="profile-email-pw"
-                  type="password"
+                  type={showEmailPw ? 'text' : 'password'}
                   bind:value={profileEmailPassword}
                   autocomplete="current-password"
                   placeholder={tr('Required to update or remove a verified email', 'Wajib untuk ubah/hapus email terverifikasi')}
                   required
                 />
+                <button type="button" class="input-wrap__action" aria-pressed={showEmailPw} aria-label={showEmailPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showEmailPw = !showEmailPw)}>
+                  <Icon name={showEmailPw ? 'visibility_off' : 'visibility'} size={16} />
+                </button>
               </div>
             </div>
           {/if}
@@ -630,16 +609,16 @@
               {tr('Enter the 6-digit code sent to', 'Masukkan kode 6 digit yang dikirim ke')} <strong>{session.user.pending_email}</strong>:
             </p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <div class="input-wrap" style="flex:1;min-width:140px;">
-                <input
-                  class="input"
-                  type="text"
-                  inputmode="numeric"
-                  maxlength="6"
-                  placeholder="123456"
-                  bind:value={emailOtpCode}
-                />
-              </div>
+              <input
+                class="input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                placeholder="123456"
+                bind:value={emailOtpCode}
+                style="flex:1;min-width:140px;"
+              />
               <button type="button" class="btn btn--primary btn--sm" disabled={emailBusy} onclick={confirmPendingEmail}>
                 {tr('Confirm', 'Konfirmasi')}
               </button>
@@ -657,16 +636,13 @@
             <label class="field__label" for="profile-bio">Bio</label>
             <span class="t-label-sm muted">{profileBio.length} / 300</span>
           </div>
-          <div class="input-wrap" style="align-items:flex-start;padding-top:10px;padding-bottom:10px;">
-            <textarea
-              class="input"
-              id="profile-bio"
-              rows="4"
-              bind:value={profileBio}
-              maxlength="300"
-              style="resize:vertical;min-height:84px;line-height:1.45;"
-            ></textarea>
-          </div>
+          <textarea
+            class="input"
+            id="profile-bio"
+            rows="4"
+            bind:value={profileBio}
+            maxlength="300"
+          ></textarea>
         </div>
         <button type="submit" class="btn btn--primary btn--sm" disabled={savingProfile}>
           <span>{savingProfile ? tr('Saving...', 'Menyimpan...') : tr('Save Profile', 'Simpan profil')}</span>
@@ -696,9 +672,7 @@
           {#if resetError}<Alert kind="error" text={resetError} />{/if}
           <div class="field">
             <label class="field__label" for="prof-reset-email">{tr('Verified email', 'Email terverifikasi')}</label>
-            <div class="input-wrap">
-              <input class="input" id="prof-reset-email" type="email" bind:value={resetEmail} maxlength="160" required />
-            </div>
+            <input class="input" id="prof-reset-email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" bind:value={resetEmail} maxlength="160" required />
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="submit" class="btn btn--primary btn--sm" disabled={resetBusy}>
@@ -715,20 +689,24 @@
           {#if resetError}<Alert kind="error" text={resetError} />{/if}
           <div class="field">
             <label class="field__label" for="prof-reset-code">{tr('6-digit reset code', 'Kode reset 6 digit')}</label>
-            <div class="input-wrap">
-              <input class="input" id="prof-reset-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" bind:value={resetCode} required />
-            </div>
+            <input class="input" id="prof-reset-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" bind:value={resetCode} required />
           </div>
           <div class="field">
             <label class="field__label" for="prof-reset-new">{tr('New password', 'Kata sandi baru')}</label>
             <div class="input-wrap">
-              <input class="input" id="prof-reset-new" type="password" autocomplete="new-password" bind:value={resetNewPassword} required />
+              <input class="input" id="prof-reset-new" type={showResetNewPw ? 'text' : 'password'} autocomplete="new-password" bind:value={resetNewPassword} required />
+              <button type="button" class="input-wrap__action" aria-pressed={showResetNewPw} aria-label={showResetNewPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showResetNewPw = !showResetNewPw)}>
+                <Icon name={showResetNewPw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           <div class="field">
             <label class="field__label" for="prof-reset-cfm">{tr('Confirm new password', 'Ulangi kata sandi baru')}</label>
             <div class="input-wrap">
-              <input class="input" id="prof-reset-cfm" type="password" autocomplete="new-password" bind:value={resetConfirmPassword} required />
+              <input class="input" id="prof-reset-cfm" type={showResetConfirmPw ? 'text' : 'password'} autocomplete="new-password" bind:value={resetConfirmPassword} required />
+              <button type="button" class="input-wrap__action" aria-pressed={showResetConfirmPw} aria-label={showResetConfirmPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showResetConfirmPw = !showResetConfirmPw)}>
+                <Icon name={showResetConfirmPw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -748,19 +726,28 @@
           <div class="field">
             <label class="field__label" for="pw-current">{tr('Current password', 'Kata sandi saat ini')}</label>
             <div class="input-wrap">
-              <input class="input" id="pw-current" type="password" bind:value={currentPassword} autocomplete="current-password" required />
+              <input class="input" id="pw-current" type={showCurrentPw ? 'text' : 'password'} bind:value={currentPassword} autocomplete="current-password" required />
+              <button type="button" class="input-wrap__action" aria-pressed={showCurrentPw} aria-label={showCurrentPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showCurrentPw = !showCurrentPw)}>
+                <Icon name={showCurrentPw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           <div class="field">
             <label class="field__label" for="pw-new">{tr('New password', 'Kata sandi baru')}</label>
             <div class="input-wrap">
-              <input class="input" id="pw-new" type="password" bind:value={newPassword} autocomplete="new-password" required />
+              <input class="input" id="pw-new" type={showNewPw ? 'text' : 'password'} bind:value={newPassword} autocomplete="new-password" required />
+              <button type="button" class="input-wrap__action" aria-pressed={showNewPw} aria-label={showNewPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showNewPw = !showNewPw)}>
+                <Icon name={showNewPw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           <div class="field">
             <label class="field__label" for="pw-confirm">{tr('Confirm new password', 'Ulangi kata sandi baru')}</label>
             <div class="input-wrap">
-              <input class="input" id="pw-confirm" type="password" bind:value={confirmPassword} autocomplete="new-password" required />
+              <input class="input" id="pw-confirm" type={showConfirmPw ? 'text' : 'password'} bind:value={confirmPassword} autocomplete="new-password" required />
+              <button type="button" class="input-wrap__action" aria-pressed={showConfirmPw} aria-label={showConfirmPw ? tr('Hide password', 'Sembunyikan sandi') : tr('Show password', 'Tampilkan sandi')} onclick={() => (showConfirmPw = !showConfirmPw)}>
+                <Icon name={showConfirmPw ? 'visibility_off' : 'visibility'} size={16} />
+              </button>
             </div>
           </div>
           {#if requiresPwOtp}
@@ -776,18 +763,17 @@
                   {pwCodeBusy ? tr('Sending...', 'Mengirim...') : tr('Send Code to Email', 'Kirim kode ke email')}
                 </button>
               </div>
-              <div class="input-wrap">
-                <input
-                  class="input"
-                  id="pw-otp"
-                  type="text"
-                  inputmode="numeric"
-                  maxlength="6"
-                  placeholder={tr('6-digit OTP code', '6 digit kode OTP')}
-                  bind:value={pwOtpCode}
-                  required
-                />
-              </div>
+              <input
+                class="input"
+                id="pw-otp"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                maxlength="6"
+                placeholder={tr('6-digit OTP code', '6 digit kode OTP')}
+                bind:value={pwOtpCode}
+                required
+              />
               {#if pwCodeSentTo}
                 <p class="t-label-sm muted" style="margin:4px 0 0;">{tr(`Code sent to ${pwCodeSentTo} (valid for 10 minutes).`, `Kode terkirim ke ${pwCodeSentTo} (berlaku 10 menit).`)}</p>
               {/if}
@@ -810,128 +796,5 @@
 
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />
-  {/if}
-
-  {#if loading}
-    <div class="loading-shell">{tr('Loading account summary...', 'Memuat ringkasan akun...')}</div>
-  {:else}
-    <div class="kpi-row kpi-row--4">
-      <div class="kpi">
-        <div class="kpi__head">
-          <span class="kpi__label">{tr('Active Keys', 'Key aktif')}</span>
-          <span class="icon-tile icon-tile--sm icon-tile--success"><Icon name="vpn_key" size={16} /></span>
-        </div>
-        <span class="kpi__value">{rp(usage.active_count)}</span>
-      </div>
-      <div class="kpi">
-        <div class="kpi__head">
-          <span class="kpi__label">{tr('Total Keys', 'Total key')}</span>
-          <span class="icon-tile icon-tile--sm"><Icon name="key" size={16} /></span>
-        </div>
-        <span class="kpi__value">{rp(usage.key_count)}</span>
-      </div>
-      <div class="kpi">
-        <div class="kpi__head">
-          <span class="kpi__label">{tr('Tracks Today', 'Track hari ini')}</span>
-          <span class="icon-tile icon-tile--sm"><Icon name="graphic_eq" size={16} /></span>
-        </div>
-        <span class="kpi__value">{rp(usage.tracks_today)}</span>
-      </div>
-      <div class="kpi">
-        <div class="kpi__head">
-          <span class="kpi__label">{tr('Data Today', 'Data hari ini')}</span>
-          <span class="icon-tile icon-tile--sm"><Icon name="bar_chart" size={16} /></span>
-        </div>
-        <span class="kpi__value">{gb(usage.bytes_today)} GB</span>
-      </div>
-    </div>
-
-    <section class="card" class:card--flush={keys.length > 0} aria-labelledby="saya-key-title">
-      <div class="card__head">
-        <div class="card__text">
-          <h2 class="t-title-lg" id="saya-key-title">{tr('My Keys', 'Key saya')}</h2>
-          <p class="t-body-md muted">
-            {tr(`${rp(usage.active_count)} active of ${rp(usage.key_count)} keys · usage is tracked per account and resets at 00:00 WIB.`, `${rp(usage.active_count)} aktif dari ${rp(usage.key_count)} key · pemakaian dihitung per akun, reset 00.00 WIB.`)}
-          </p>
-        </div>
-        <a
-          class="btn btn--secondary btn--sm"
-          href="/app/saya/key"
-          onclick={(e) => linkClick(e, '/app/saya/key')}
-        >
-          {tr('Manage', 'Kelola')}
-        </a>
-      </div>
-
-      {#if keys.length > 0}
-        <table class="keys-table">
-          <caption>{tr(`Keys belonging to ${session.user?.display}`, `Key milik ${session.user?.display}`)}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{tr('Addon Name', 'Nama Addon')}</th>
-              <th scope="col">Key</th>
-              <th scope="col">Status</th>
-              <th scope="col">{tr('Expires', 'Kedaluwarsa')}</th>
-              <th scope="col">{tr('Action', 'Aksi')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each keys as k (k.id)}
-              <tr>
-                <td><span class="cell-name">{k.name}</span></td>
-                <td><span class="cell-key">{k.masked}</span></td>
-                <td><Badge label={k.status_label} tone={k.tone} /></td>
-                <td><span class="t-body-md">{k.expires_label}</span></td>
-                <td>
-                  <a
-                    class="t-label-sm accent-ink"
-                    href="/app/saya/key"
-                    onclick={(e) => linkClick(e, '/app/saya/key')}
-                  >
-                    {tr('Manage', 'Kelola')}
-                  </a>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-
-        <ul class="keys-cards">
-          {#each keys as k (k.id)}
-            <li class="key-card">
-              <div class="key-card__head">
-                <span class="key-card__name">{k.name}</span>
-                <Badge label={k.status_label} tone={k.tone} small />
-              </div>
-              <span class="key-card__key">{k.masked}</span>
-              <div class="key-card__foot">
-                <span class="key-card__meta">
-                  <span class="t-label-sm muted">{tr(`Valid until ${k.expires_label}`, `Berlaku sampai ${k.expires_label}`)}</span>
-                  <span class="t-label-sm muted">{k.quota_text}</span>
-                </span>
-                <span class="key-card__actions">
-                  <a
-                    class="btn btn--secondary btn--sm"
-                    href="/app/saya/key"
-                    onclick={(e) => linkClick(e, '/app/saya/key')}
-                  >
-                    {tr('Manage', 'Kelola')}
-                  </a>
-                </span>
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <EmptyState
-          icon="inbox"
-          title={tr('No keys yet', 'Belum ada key')}
-          text={tr('Create your first key to install the addon in an external player. The key value is shown once upon creation.', 'Buat key pertama untuk memasang addon di pemutar eksternal. Kode key tampil sekali saat dibuat.')}
-          actionLabel={tr('Create Key', 'Buat key')}
-          actionIcon="add"
-          onAction={() => navigate('/app/saya/key')}
-        />
-      {/if}
-    </section>
   {/if}
 </AppShell>

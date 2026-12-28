@@ -7,15 +7,23 @@
   import EmptyState from '../components/EmptyState.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import KeyCredentialsModal from '../components/KeyCredentialsModal.svelte';
-  import { api, ApiError, type ApiKey, type ApiLimits } from '../lib/api';
+  import { api, ApiError, type ApiKey, type ApiLimits, type ApiUserUsage } from '../lib/api';
   import { session } from '../lib/session.svelte';
   import { showToast } from '../lib/toast.svelte';
-  import { rp } from '../lib/format';
+  import { gb, rp } from '../lib/format';
   import { tr } from '../lib/i18n.svelte';
+
+  type KeyFilter = 'all' | 'aktif' | 'dicabut';
 
   let loading = $state(true);
   let errorMsg = $state('');
   let keys = $state<ApiKey[]>([]);
+  let usage = $state<ApiUserUsage>({
+    tracks_today: 0,
+    bytes_today: 0,
+    key_count: 0,
+    active_count: 0,
+  });
   let limits = $state<ApiLimits>({
     days: 30,
     tracks_per_ip: 120,
@@ -27,14 +35,38 @@
   });
 
   let nameInput = $state('');
+  let expiryChoice = $state<'never' | '7' | '30' | '90' | '365'>('never');
   let nameError = $state('');
   let creating = $state(false);
+  let filter = $state<KeyFilter>('all');
 
   let issued = $state<{ plain: string; name: string; days: number } | null>(null);
   let revokeTarget = $state<ApiKey | null>(null);
   let revoking = $state(false);
 
   let activeCount = $derived(keys.filter((k) => k.status === 'aktif').length);
+  let filteredKeys = $derived.by(() => {
+    if (filter === 'aktif') return keys.filter((k) => k.status === 'aktif');
+    if (filter === 'dicabut') return keys.filter((k) => k.revoked);
+    return keys;
+  });
+
+  let expiryOptions = $derived.by(() => {
+    const max = limits.days || 30;
+    const opts: Array<{ value: 'never' | '7' | '30' | '90' | '365'; label: string }> = [
+      { value: 'never', label: tr('Never expire (recommended)', 'Tanpa kedaluwarsa (disarankan)') },
+    ];
+    for (const d of [7, 30, 90, 365] as const) {
+      if (d <= max) {
+        const label =
+          d === 365
+            ? tr('1 year', '1 tahun')
+            : tr(`${d} days`, `${d} hari`);
+        opts.push({ value: String(d) as '7' | '30' | '90' | '365', label });
+      }
+    }
+    return opts;
+  });
 
   async function load() {
     loading = true;
@@ -43,8 +75,9 @@
       const data = await api.listKeys({ scope: 'mine' });
       keys = data.keys;
       limits = data.limits;
+      if (data.usage) usage = data.usage;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load API keys.', 'Gagal memuat daftar key.');
+      errorMsg = err instanceof ApiError ? err.message : tr('Failed to load BitChord addon keys.', 'Gagal memuat daftar key addon BitChord.');
     } finally {
       loading = false;
     }
@@ -60,26 +93,35 @@
 
     const trimmed = nameInput.trim();
     if (!trimmed) {
-      nameError = tr('Addon name is required.', 'Nama addon wajib diisi.');
+      nameError = tr('Addon label is required.', 'Label addon wajib diisi.');
       return;
     }
     if ([...trimmed].length > 40) {
-      nameError = tr('Addon name must be 40 characters or fewer.', 'Nama addon maksimal 40 karakter.');
+      nameError = tr('Addon label must be 40 characters or fewer.', 'Label addon maksimal 40 karakter.');
       return;
     }
 
     nameError = '';
     creating = true;
     try {
-      const res = await api.createKey({ name: trimmed });
+      const payload =
+        expiryChoice === 'never'
+          ? { name: trimmed, never_expire: true }
+          : { name: trimmed, never_expire: false, days: Number(expiryChoice) };
+      const res = await api.createKey(payload);
       nameInput = '';
       keys = [res.key, ...keys];
-      issued = { plain: res.plain, name: res.key.name, days: res.key.days_total || limits.days };
+      usage = {
+        ...usage,
+        key_count: keys.length,
+        active_count: keys.filter((k) => k.status === 'aktif').length,
+      };
+      issued = { plain: res.plain, name: res.key.name, days: res.key.days_total || 0 };
     } catch (err) {
       if (err instanceof ApiError) {
         nameError = err.detail || err.message;
       } else {
-        nameError = tr('Failed to issue API key.', 'Gagal menerbitkan key.');
+        nameError = tr('Failed to issue BitChord addon key.', 'Gagal menerbitkan key addon BitChord.');
       }
     } finally {
       creating = false;
@@ -93,12 +135,25 @@
     try {
       const res = await api.revokeKey(target.id);
       keys = keys.map((k) => (k.id === target.id ? res.key : k));
+      usage = {
+        ...usage,
+        active_count: keys.filter((k) => k.status === 'aktif').length,
+      };
       revokeTarget = null;
-      showToast(tr('API key revoked.', 'API key dicabut.'), 'success');
+      showToast(tr('BitChord addon key revoked.', 'Key addon BitChord dicabut.'), 'success');
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : tr('Unable to revoke API key.', 'Key tidak bisa dicabut.'), 'error');
     } finally {
       revoking = false;
+    }
+  }
+
+  async function copyKeyHint(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(tr('Key identifier copied.', 'Penanda key disalin.'), 'success');
+    } catch {
+      showToast(tr('Clipboard unavailable.', 'Clipboard tidak tersedia.'), 'error');
     }
   }
 </script>
@@ -106,196 +161,386 @@
 <AppShell nav="saya" active="saya_key">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">{tr('My API Keys', 'API Key Saya')}</h1>
+      <h1 class="t-display-lg">{tr('BitChord Addon Keys', 'API Key Addon BitChord')}</h1>
       <p class="t-body-lg muted">
-        {tr(`Keys listed here belong to account @${session.user?.username}.`, `Key di halaman ini hanya milik akun @${session.user?.username}.`)}
+        {tr(
+          `Manage bks_live_* keys strictly for account @${session.user?.username}.`,
+          `Kelola key bks_live_* khusus untuk akun @${session.user?.username}.`,
+        )}
       </p>
     </div>
   </div>
 
   <Subnav kind="member" active="saya_key" />
 
+  <div class="keys-notice" role="note">
+    <span class="icon-tile icon-tile--sm"><Icon name="info" size={16} /></span>
+    <div>
+      <strong>{tr('For BitChord Addon Only', 'Khusus Addon BitChord')}</strong>
+      <p class="t-body-md muted" style="margin:2px 0 0;">
+        {tr(
+          'These API keys (bks_live_*) are used ONLY to install the BitChord addon manifest URL. banksal-player desktop/Android uses automatic sign-in tokens, and Symfonium/Feishin/Amperfy use your OpenSubsonic App Password in Vault.',
+          'API key ini (bks_live_*) HANYA dipakai untuk URL manifest addon BitChord. banksal-player desktop/Android memakai token login otomatis, sedangkan Symfonium/Feishin/Amperfy memakai App Password OpenSubsonic di menu Vault.',
+        )}
+      </p>
+    </div>
+  </div>
+
   {#if errorMsg}
     <Alert kind="error" text={errorMsg} />
   {/if}
 
-  <section class="card card--roomy" id="buat-key" aria-labelledby="buat-key-title">
-    <div class="card__head">
-      <div class="card__title-group">
-        <span class="icon-tile"><Icon name="add" size={18} /></span>
-        <div class="card__text">
-          <h2 class="t-title-lg" id="buat-key-title">{tr('Create API Key', 'Buat API Key')}</h2>
-          <p class="t-body-md muted">
-            {tr('Keys are bound to this account and displayed only once upon creation.', 'Key langsung terikat ke akun ini dan kodenya tampil sekali setelah terbit.')}
-          </p>
+  <div class="portal-split" style="margin-bottom:20px;">
+    <section class="card card--roomy" id="buat-key" aria-labelledby="buat-key-title">
+      <div class="card__head">
+        <div class="card__title-group">
+          <span class="icon-tile"><Icon name="add" size={18} /></span>
+          <div class="card__text">
+            <h2 class="t-title-lg" id="buat-key-title">{tr('Issue Addon Key', 'Terbitkan Key Addon')}</h2>
+            <p class="t-body-md muted">
+              {tr('Shown once on creation. Quotas automatically follow your account tier.', 'Ditampilkan sekali saat terbit. Kuota otomatis mengikuti tier akun Anda.')}
+            </p>
+          </div>
         </div>
       </div>
-    </div>
 
-    <form class="stack gap-16" onsubmit={handleCreate} novalidate>
-      <div class="field">
-        <label class="field__label" for="key-nama">{tr('Addon Name', 'Nama Addon')}</label>
-        <input
-          class="input"
-          id="key-nama"
-          name="nama"
-          type="text"
-          bind:value={nameInput}
-          placeholder={tr('e.g. Laptop player', 'Contoh: Player di laptop')}
-          autocomplete="off"
-          maxlength={40}
-          required
-          aria-invalid={nameError ? 'true' : undefined}
-          aria-describedby={nameError ? 'key-nama-err' : 'key-nama-hint'}
-        />
-        {#if nameError}
-          <span class="field__error" id="key-nama-err" role="alert">{nameError}</span>
-        {/if}
-        <span class="field__hint" id="key-nama-hint">
-          {tr('Use a recognizable label to identify this client in your key list.', 'Nama ini yang muncul di tabel key, jadi pakai penanda yang Anda kenali.')}
-        </span>
-      </div>
-      <p class="t-label-sm muted">
-        {tr(
-          `Valid for ${limits.days} days according to server policy. Creation limit: ${rp(limits.keys_per_hour)} keys/hour.`,
-          `Masa berlaku ${limits.days} hari mengikuti setelan admin. Batas pembuatan ${rp(limits.keys_per_hour)} key per jam.`,
-        )}
-      </p>
-      <div class="form-actions">
-        <button type="submit" class="btn btn--primary" disabled={creating}>
-          <Icon name="check" size={15} />
-          <span>{creating ? tr('Issuing...', 'Menerbitkan...') : tr('Issue Key', 'Terbitkan Key')}</span>
-        </button>
-      </div>
-    </form>
-  </section>
+      <form class="stack gap-16" onsubmit={handleCreate} novalidate>
+        <div class="field">
+          <label class="field__label" for="key-nama">{tr('Addon Label', 'Label Addon')}</label>
+          <input
+            class="input"
+            id="key-nama"
+            name="nama"
+            type="text"
+            bind:value={nameInput}
+            placeholder={tr('e.g. BitChord Living Room', 'Contoh: BitChord Ruang Tamu')}
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+            maxlength={40}
+            required
+            aria-invalid={nameError ? 'true' : undefined}
+            aria-describedby={nameError ? 'key-nama-err' : 'key-nama-hint'}
+          />
+          {#if nameError}
+            <span class="field__error" id="key-nama-err" role="alert">{nameError}</span>
+          {/if}
+          <span class="field__hint" id="key-nama-hint">
+            {tr('Use a recognizable device or client label so you can revoke it easily if needed.', 'Gunakan label perangkat yang mudah dikenali agar mudah dicabut bila diperlukan.')}
+          </span>
+        </div>
 
-  <section class="card" class:card--flush={keys.length > 0} aria-labelledby="daftar-key-title">
+        <div class="field">
+          <label class="field__label" for="key-expiry">{tr('Key Expiration', 'Masa Aktif Key')}</label>
+          <select class="select" id="key-expiry" bind:value={expiryChoice}>
+            {#each expiryOptions as opt (opt.value)}
+              <option value={opt.value}>{opt.label}</option>
+            {/each}
+          </select>
+          <span class="field__hint">
+            {tr(
+              'When your tier changes or expires, key limits adjust automatically without replacing the addon URL.',
+              'Saat tier berubah atau habis, batas key otomatis ikut berubah tanpa perlu mengganti URL addon.',
+            )}
+          </span>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn--primary" disabled={creating}>
+            <Icon name="check" size={15} />
+            <span>{creating ? tr('Issuing...', 'Menerbitkan...') : tr('Issue BitChord Key', 'Terbitkan Key BitChord')}</span>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="policy-summary-title">
+      <div class="card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg" id="policy-summary-title">{tr('Usage & Policy', 'Pemakaian & Kebijakan')}</h2>
+          <p class="t-body-md muted">{tr('Daily counters reset at 00:00 WIB.', 'Hitungan harian direset pukul 00.00 WIB.')}</p>
+        </div>
+      </div>
+
+      <div class="keys-stat-grid">
+        <div class="keys-stat">
+          <span class="t-label-sm muted">{tr('Active Keys', 'Key Aktif')}</span>
+          <strong class="keys-stat__val">{rp(activeCount)}</strong>
+        </div>
+        <div class="keys-stat">
+          <span class="t-label-sm muted">{tr('Total Issued', 'Total Terbit')}</span>
+          <strong class="keys-stat__val">{rp(keys.length)}</strong>
+        </div>
+        <div class="keys-stat">
+          <span class="t-label-sm muted">{tr('Tracks Today', 'Track Hari Ini')}</span>
+          <strong class="keys-stat__val">{rp(usage.tracks_today)}</strong>
+        </div>
+        <div class="keys-stat">
+          <span class="t-label-sm muted">{tr('Data Today', 'Data Hari Ini')}</span>
+          <strong class="keys-stat__val">{gb(usage.bytes_today)} GB</strong>
+        </div>
+      </div>
+
+      <ul class="keys-policy-list t-body-md muted">
+        <li><Icon name="check" size={14} /> {tr(`Rate limit: ${rp(limits.keys_per_hour)} new keys per hour.`, `Batas pembuatan: ${rp(limits.keys_per_hour)} key baru per jam.`)}</li>
+        <li><Icon name="check" size={14} /> {tr('Never-expiring keys stay active until revoked manually.', 'Key tanpa kedaluwarsa aktif sampai Anda cabut manual.')}</li>
+        <li><Icon name="check" size={14} /> {tr('Personal Vault tracks are never exposed through BitChord addon keys.', 'Lagu Vault pribadi tidak pernah bisa diakses melalui addon BitChord.')}</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="daftar-key-title">
     <div class="card__head">
       <div class="card__text">
-        <h2 class="t-title-lg" id="daftar-key-title">{tr('Key List', 'Daftar key')}</h2>
+        <h2 class="t-title-lg" id="daftar-key-title">{tr('Issued Keys', 'Daftar Key')}</h2>
         <p class="t-body-md muted">
           {tr(
-            `${rp(activeCount)} active of ${rp(keys.length)} total. Full keys are shown once; only the hash and last 6 characters are stored.`,
-            `${rp(activeCount)} aktif dari ${rp(keys.length)} key. Kode lengkap hanya tampil sekali saat terbit; hanya sidik jari dan 6 karakter terakhir yang disimpan.`,
+            `${rp(activeCount)} active of ${rp(keys.length)} total. Only the hash and 6-character hint are stored.`,
+            `${rp(activeCount)} aktif dari ${rp(keys.length)} key. Hanya hash dan 6 karakter hint yang disimpan.`,
           )}
         </p>
+      </div>
+
+      <div class="keys-filter" role="group" aria-label={tr('Filter keys by status', 'Filter key berdasarkan status')}>
+        <button type="button" class="keys-filter__btn" class:is-active={filter === 'all'} onclick={() => (filter = 'all')}>
+          {tr('All', 'Semua')} ({keys.length})
+        </button>
+        <button type="button" class="keys-filter__btn" class:is-active={filter === 'aktif'} onclick={() => (filter = 'aktif')}>
+          {tr('Active', 'Aktif')} ({activeCount})
+        </button>
+        <button type="button" class="keys-filter__btn" class:is-active={filter === 'dicabut'} onclick={() => (filter = 'dicabut')}>
+          {tr('Revoked', 'Dicabut')} ({keys.filter((k) => k.revoked).length})
+        </button>
       </div>
     </div>
 
     {#if loading}
-      <div class="loading-shell">{tr('Loading API keys...', 'Memuat daftar key...')}</div>
-    {:else if keys.length > 0}
-      <table class="keys-table">
-        <caption>{tr(`Keys belonging to ${session.user?.display}`, `Key milik ${session.user?.display}`)}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{tr('Addon Name', 'Nama Addon')}</th>
-            <th scope="col">Key</th>
-            <th scope="col">{tr('Created', 'Dibuat')}</th>
-            <th scope="col">{tr('Expires', 'Kedaluwarsa')}</th>
-            <th scope="col">Status</th>
-            <th scope="col">{tr('Quota', 'Kuota')}</th>
-            <th scope="col">{tr('Action', 'Aksi')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each keys as k (k.id)}
-            <tr>
-              <td><span class="cell-name">{k.name}</span></td>
-              <td><span class="cell-key">{k.masked}</span></td>
-              <td><span class="t-body-md nowrap">{k.created}</span></td>
-              <td><span class="t-body-md nowrap">{k.expires_label}</span></td>
-              <td><Badge label={k.status_label} tone={k.tone} /></td>
-              <td><span class="t-label-sm muted">{k.quota_text}</span></td>
-              <td>
-                {#if k.revoked}
-                  <span class="t-label-sm muted">{tr('Revoked', 'Sudah dicabut')}</span>
-                {:else}
+      <div class="loading-shell">{tr('Loading BitChord addon keys...', 'Memuat key addon BitChord...')}</div>
+    {:else if filteredKeys.length > 0}
+      <div class="keys-redesign-grid">
+        {#each filteredKeys as k (k.id)}
+          <article class="kcard" class:is-revoked={k.revoked}>
+            <div class="kcard__head">
+              <div style="min-width:0;">
+                <h3 class="kcard__name">{k.name}</h3>
+                <div class="kcard__key-row">
+                  <code class="cell-key">{k.masked}</code>
                   <button
                     type="button"
-                    class="btn btn--secondary btn--sm"
-                    onclick={() => (revokeTarget = k)}
+                    class="icon-btn icon-btn--ghost"
+                    title={tr('Copy identifier', 'Salin penanda')}
+                    aria-label={tr(`Copy key identifier for ${k.name}`, `Salin penanda key ${k.name}`)}
+                    onclick={() => void copyKeyHint(k.copy_value)}
                   >
-                    <Icon name="key_off" size={15} />
-                    <span>{tr('Revoke', 'Cabut')}</span>
+                    <Icon name="content_copy" size={14} />
                   </button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-
-      <ul class="keys-cards">
-        {#each keys as k (k.id)}
-          <li class="key-card">
-            <div class="key-card__head">
-              <span class="key-card__name">{k.name}</span>
+                </div>
+              </div>
               <Badge label={k.status_label} tone={k.tone} small />
             </div>
-            <span class="key-card__key">{k.masked}</span>
-            <div class="key-card__meta">
-              <span class="t-label-sm muted">{tr('Created', 'Dibuat')} {k.created}</span>
-              <span class="t-label-sm muted">{tr('Valid until', 'Berlaku s/d')} {k.expires_label}</span>
-              <span class="t-label-sm muted">{k.quota_text}</span>
-            </div>
-            <div class="key-card__foot">
-              <span class="t-label-sm muted">
-                {#if k.revoked}
-                  {tr('No longer usable', 'Tidak bisa dipakai lagi')}
-                {:else if k.days_left > 0}
-                  {tr(`${k.days_left} days left`, `Sisa ${k.days_left} hari`)}
-                {:else}
-                  {tr('Expired', 'Kedaluwarsa')}
-                {/if}
-              </span>
-              <span class="key-card__actions">
-                {#if !k.revoked}
-                  <button
-                    type="button"
-                    class="btn btn--secondary btn--sm"
-                    onclick={() => (revokeTarget = k)}
-                  >
-                    <Icon name="key_off" size={15} />
-                    <span>{tr('Revoke', 'Cabut')}</span>
-                  </button>
-                {/if}
-              </span>
-            </div>
-          </li>
+
+            <dl class="kcard__meta">
+              <div>
+                <dt>{tr('Expires', 'Kedaluwarsa')}</dt>
+                <dd>
+                  {#if k.never_expire || k.expires_at === 0}
+                    {tr('Never', 'Selamanya')}
+                  {:else}
+                    {k.expires_label}
+                    {#if !k.revoked && k.days_left > 0}
+                      <span class="muted">({k.days_left}d)</span>
+                    {/if}
+                  {/if}
+                </dd>
+              </div>
+              <div>
+                <dt>{tr('Quota', 'Kuota')}</dt>
+                <dd>{k.quota_text}</dd>
+              </div>
+              <div>
+                <dt>{tr('Created', 'Dibuat')}</dt>
+                <dd>{k.created}</dd>
+              </div>
+            </dl>
+
+            <footer class="kcard__foot">
+              {#if k.revoked}
+                <span class="t-label-sm muted">{tr('No longer usable', 'Tidak dapat digunakan')}</span>
+              {:else}
+                <button type="button" class="btn btn--secondary btn--sm" onclick={() => (revokeTarget = k)}>
+                  <Icon name="key_off" size={14} />
+                  <span>{tr('Revoke Key', 'Cabut Key')}</span>
+                </button>
+              {/if}
+            </footer>
+          </article>
         {/each}
-      </ul>
+      </div>
     {:else}
       <EmptyState
         icon="inbox"
-        title={tr('No API keys yet', 'Belum ada key')}
-        text={tr('Create a key above to connect an external addon client.', 'Buat key di form atas untuk memasang addon di pemutar eksternal.')}
+        title={filter === 'all' ? tr('No BitChord addon keys yet', 'Belum ada key addon BitChord') : tr('No matching keys', 'Tidak ada key yang cocok')}
+        text={filter === 'all'
+          ? tr('Issue a key above when you want to add BANKSAL to BitChord.', 'Terbitkan key di atas saat Anda ingin memasang BANKSAL di BitChord.')
+          : tr('Switch the filter above to view all issued keys.', 'Ganti filter di atas untuk melihat seluruh key yang pernah dibuat.')}
       />
     {/if}
   </section>
 
   <KeyCredentialsModal
-    open={issued !== null}
+    open={Boolean(issued)}
     plain={issued?.plain ?? ''}
     name={issued?.name ?? ''}
-    days={issued?.days ?? limits.days}
+    days={issued?.days ?? 0}
     onClose={() => (issued = null)}
   />
 
   <ConfirmDialog
-    open={revokeTarget !== null}
-    title={tr('Revoke this API key?', 'Cabut API key ini?')}
-    message={tr('Clients using this key will immediately stop working. Members cannot undo this action.', 'Addon yang memakai key ini langsung berhenti. Tindakan ini tidak bisa dibatalkan oleh member.')}
-    details={revokeTarget
-      ? [
-          { label: tr('Addon Name', 'Nama Addon'), value: revokeTarget.name },
-          { label: 'Key', value: revokeTarget.masked },
-        ]
-      : []}
-    confirmLabel={tr('Revoke key', 'Ya, cabut key')}
+    open={Boolean(revokeTarget)}
+    title={tr('Revoke BitChord addon key?', 'Cabut key addon BitChord?')}
+    message={tr(
+      `The addon key "${revokeTarget?.name ?? ''}" will stop working immediately in BitChord. This action cannot be undone by members.`,
+      `Key addon "${revokeTarget?.name ?? ''}" akan langsung berhenti bekerja di BitChord. Tindakan ini tidak dapat dibatalkan oleh member.`,
+    )}
+    confirmLabel={tr('Revoke Key', 'Cabut Key')}
+    destructive
     busy={revoking}
     onConfirm={confirmRevoke}
-    onCancel={() => (revokeTarget = null)}
+    onCancel={() => {
+      if (!revoking) revokeTarget = null;
+    }}
   />
 </AppShell>
+
+<style>
+  .keys-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 16px;
+    border: 1px solid var(--accent-45);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    margin-bottom: 20px;
+  }
+  .keys-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .keys-stat {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--inset-90);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .keys-stat__val {
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .keys-policy-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .keys-policy-list li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .keys-filter {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--inset-90);
+    flex-wrap: wrap;
+  }
+  .keys-filter__btn {
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--soft);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .keys-filter__btn.is-active {
+    background: var(--accent);
+    color: var(--on-primary, #16130d);
+  }
+  .keys-redesign-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 14px;
+  }
+  .kcard {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: var(--inset-90);
+  }
+  .kcard.is-revoked {
+    opacity: 0.72;
+  }
+  .kcard__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .kcard__name {
+    margin: 0 0 4px;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink);
+    word-break: break-word;
+  }
+  .kcard__key-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .kcard__meta {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+  }
+  .kcard__meta dt {
+    font-size: 11px;
+    color: var(--soft);
+    margin-bottom: 2px;
+  }
+  .kcard__meta dd {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .kcard__foot {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+  }
+  @media (max-width: 520px) {
+    .kcard__meta {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

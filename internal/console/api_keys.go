@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/efzynx/banksal/internal/auth"
+	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -212,6 +214,7 @@ type apiKey struct {
 	ExpiresLabel string `json:"expires_label"`
 	DaysLeft     int    `json:"days_left"`
 	DaysTotal    int    `json:"days_total"`
+	NeverExpire  bool   `json:"never_expire"`
 	Unlimited    bool   `json:"unlimited"`
 	Revoked      bool   `json:"revoked"`
 	QuotaText    string `json:"quota_text"`
@@ -239,10 +242,82 @@ type apiKeysListResponse struct {
 	Usage  *apiUserUsage `json:"usage,omitempty"`
 }
 
+var monthEN = [...]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+
+func dateForLang(unix int64, lang string) string {
+	if unix <= 0 {
+		if lang == "en" {
+			return "Never"
+		}
+		return "Selamanya"
+	}
+	if lang == "en" {
+		t := time.Unix(unix, 0).In(config.WIB)
+		return fmt.Sprintf("%d %s %d", t.Day(), monthEN[int(t.Month())-1], t.Year())
+	}
+	return dateID(unix)
+}
+
+func statusLabelForLang(s store.Status, unlimited bool, lang string) string {
+	if lang != "en" {
+		return statusLabel(s, unlimited)
+	}
+	if unlimited {
+		return "Unlimited"
+	}
+	switch s {
+	case store.Aktif:
+		return "Active"
+	case store.Dicabut:
+		return "Revoked"
+	default:
+		return "Expired"
+	}
+}
+
+func quotaTextForLang(k *store.Key, lang string) string {
+	if lang != "en" {
+		return quotaText(k)
+	}
+	if k == nil {
+		return "—"
+	}
+	if k.Unlimited {
+		return "Unlimited"
+	}
+	parts := make([]string, 0, 3)
+	if k.DailyTracks != nil && *k.DailyTracks == store.KeyLimitUnlimited {
+		parts = append(parts, "tracks ∞")
+	} else if k.DailyTracks != nil && *k.DailyTracks > 0 {
+		parts = append(parts, rp(*k.DailyTracks)+" tracks")
+	}
+	if k.DailyMB != nil && *k.DailyMB == store.KeyLimitUnlimited {
+		parts = append(parts, "GB ∞")
+	} else if label := gbLabel(k.DailyMB); label != "" {
+		parts = append(parts, label+" GB")
+	}
+	if k.Slots != nil && *k.Slots == store.KeyLimitUnlimited {
+		parts = append(parts, "slots ∞")
+	}
+	if len(parts) == 0 {
+		return "Follows IP quota"
+	}
+	return strings.Join(parts, " · ") + " / day"
+}
+
 func (s *server) toAPIKey(k *store.Key) apiKey {
+	return s.toAPIKeyLang(k, "id")
+}
+
+func (s *server) toAPIKeyReq(r *http.Request, k *store.Key) apiKey {
+	return s.toAPIKeyLang(k, reqLang(r))
+}
+
+func (s *server) toAPIKeyLang(k *store.Key, lang string) apiKey {
 	now := s.now()
 	row := keyRow(k, now.Unix())
 	st := store.StatusOf(k, now.Unix())
+	never := k.ExpiresAt == 0
 	return apiKey{
 		ID:           row.ID,
 		Name:         row.Name,
@@ -250,17 +325,18 @@ func (s *server) toAPIKey(k *store.Key) apiKey {
 		Masked:       row.Masked,
 		CopyValue:    row.CopyValue,
 		Status:       string(st),
-		StatusLabel:  row.Status,
+		StatusLabel:  statusLabelForLang(st, k.Unlimited, lang),
 		Tone:         row.Tone,
 		CreatedAt:    k.CreatedAt,
-		Created:      row.Created,
+		Created:      dateForLang(k.CreatedAt, lang),
 		ExpiresAt:    row.ExpiresAt,
-		ExpiresLabel: row.ExpiresLabel,
+		ExpiresLabel: dateForLang(k.ExpiresAt, lang),
 		DaysLeft:     daysBetween(now, k.ExpiresAt),
 		DaysTotal:    row.DaysTotal,
+		NeverExpire:  never,
 		Unlimited:    row.Unlimited,
 		Revoked:      row.Revoked,
-		QuotaText:    row.QuotaText,
+		QuotaText:    quotaTextForLang(k, lang),
 		DailyTracks:  row.DailyTracks,
 		DailyMB:      row.DailyMB,
 		DailyGB:      row.DailyGB,
@@ -310,7 +386,7 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 				!strings.Contains(strings.ToLower(k.Hint), ql) {
 				continue
 			}
-			out = append(out, s.toAPIKey(k))
+			out = append(out, s.toAPIKeyReq(r, k))
 		}
 		writeJSON(w, http.StatusOK, apiKeysListResponse{
 			Keys:   out,
@@ -355,7 +431,7 @@ func (s *server) handleAPIKeysList(w http.ResponseWriter, r *http.Request, _ aut
 	}
 	out := make([]apiKey, 0, len(list))
 	for _, k := range list {
-		out = append(out, s.toAPIKey(k))
+		out = append(out, s.toAPIKeyReq(r, k))
 	}
 	writeJSON(w, http.StatusOK, apiKeysListResponse{
 		Keys:   out,
@@ -376,6 +452,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		Note        string   `json:"note"`
 		Tier        string   `json:"tier"`
 		Days        *int     `json:"days"`
+		NeverExpire *bool    `json:"never_expire"`
 		Unlimited   *bool    `json:"unlimited"`
 		DailyTracks *int     `json:"daily_tracks"`
 		DailyGB     *float64 `json:"daily_gb"`
@@ -455,7 +532,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 	}
 
 	if !hasAdminAccess(r, u) {
-		if body.Tier != "" || body.Unlimited != nil || body.Days != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
+		if body.Tier != "" || body.Unlimited != nil || body.DailyTracks != nil || body.DailyGB != nil || body.DailyMB != nil || body.Slots != nil {
 			writeJSON(w, http.StatusForbidden, apiError{Error: "forbidden", Detail: trReq(r, "Quota overrides are restricted to owners.", "Override kuota hanya untuk owner.")})
 			return
 		}
@@ -478,6 +555,11 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		// Otomatis terapkan batas numerik template sesuai tier akun member.
 		// Flag unlimited tetap khusus owner agar kuota per-IP & budget global server tetap berlaku.
 		applyTemplate(&opts, u.Tier, false)
+		if body.NeverExpire != nil && *body.NeverExpire {
+			opts.NeverExpire = true
+		} else if body.Days != nil {
+			opts.Days = *body.Days
+		}
 	} else {
 		if rawTier := store.NormalizeTierSlug(body.Tier); rawTier != "" {
 			td, terr := store.TierBySlug(s.db, rawTier)
@@ -490,7 +572,9 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		if body.Unlimited != nil {
 			opts.Unlimited = *body.Unlimited
 		}
-		if body.Days != nil {
+		if body.NeverExpire != nil && *body.NeverExpire {
+			opts.NeverExpire = true
+		} else if body.Days != nil {
 			opts.Days = *body.Days
 		}
 		if body.DailyTracks != nil {
@@ -549,7 +633,7 @@ func (s *server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request, _ a
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"key":   s.toAPIKey(k),
+		"key":   s.toAPIKeyReq(r, k),
 		"plain": created.Plain,
 	})
 }
@@ -591,7 +675,7 @@ func (s *server) handleAPIKeysRevoke(w http.ResponseWriter, r *http.Request, _ a
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKey(updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKeyReq(r, updated)})
 }
 
 // handleAPIKeysPatch mengubah atribut satu key (khusus owner).
@@ -606,6 +690,7 @@ func (s *server) handleAPIKeysPatch(w http.ResponseWriter, r *http.Request, _ au
 		Name        *string  `json:"name"`
 		Status      *string  `json:"status"`
 		Days        *int     `json:"days"`
+		NeverExpire *bool    `json:"never_expire"`
 		Unlimited   *bool    `json:"unlimited"`
 		DailyTracks *int     `json:"daily_tracks"`
 		DailyGB     *float64 `json:"daily_gb"`
@@ -647,6 +732,10 @@ func (s *server) handleAPIKeysPatch(w http.ResponseWriter, r *http.Request, _ au
 			return
 		}
 		patch.Status = &st
+	}
+	if body.NeverExpire != nil {
+		v := *body.NeverExpire
+		patch.NeverExpire = &v
 	}
 	if body.Days != nil {
 		v := *body.Days
@@ -701,7 +790,7 @@ func (s *server) handleAPIKeysPatch(w http.ResponseWriter, r *http.Request, _ au
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKey(updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKeyReq(r, updated)})
 }
 
 // handleAPIKeysRestore membatalkan pencabutan satu key (khusus owner).
@@ -726,7 +815,7 @@ func (s *server) handleAPIKeysRestore(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load key"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKey(updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"key": s.toAPIKeyReq(r, updated)})
 }
 
 // handleAPIKeysDelete menghapus satu key permanen beserta usage-nya (khusus owner).
