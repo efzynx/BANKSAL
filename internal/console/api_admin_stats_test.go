@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/store"
 )
 
@@ -195,5 +196,126 @@ func TestAPIStatsGlobalPlaybackAndVaultPrivacy(t *testing.T) {
 	}
 	if len(pb.Sources) != 3 {
 		t.Fatalf("expected 3 client sources, got %+v", pb.Sources)
+	}
+}
+
+func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	alice := newAPIClient(t, h)
+	resp, body := owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+		"username":     "alice2",
+		"display_name": "Alice 2",
+		"password":     "strong-pass-123",
+		"role":         "member",
+	}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create user alice2 = %d %s", resp.StatusCode, body)
+	}
+	alice.login("alice2", "strong-pass-123")
+
+	now := time.Now().Unix()
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "gl-src-1",
+		Path:        "global/src.flac",
+		Title:       "Source Check",
+		Artist:      "Tester",
+		Album:       "Suite",
+		DurationMS:  120_000,
+		Codec:       "flac",
+		SampleRate:  44_100,
+		BitDepth:    16,
+		SizeBytes:   4_000_000,
+		ContentHash: "h-gl-src-1",
+		Scope:       store.TrackScopeGlobal,
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert track: %v", err)
+	}
+
+	// "rust" must normalize to "native", "addon" must be sanitized to "other",
+	// and distinct users across aliases ("desktop" + "gpui") must both count.
+	for _, tc := range []struct {
+		c   *apiClient
+		src string
+	}{
+		{owner, "desktop"},
+		{alice, "gpui"},
+		{owner, "rust"},
+		{alice, "addon"},
+	} {
+		resp, body = tc.c.do(http.MethodPost, "/api/v1/history", map[string]any{
+			"track_id":           "gl-src-1",
+			"duration_played_ms": 60_000,
+			"source_client":      tc.src,
+		}, tc.c.csrfHeader())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("record %s play = %d %s", tc.src, resp.StatusCode, body)
+		}
+	}
+
+	// Seed daily addon quota usage; it must appear only on period=day.
+	dayKey := config.WIBDay(time.Now())
+	if _, err := h.db.Exec(
+		`INSERT INTO usage_ip (day, ip_hash, tracks, bytes) VALUES (?, 'ip-hash-1', 5, 1024)`,
+		dayKey,
+	); err != nil {
+		t.Fatalf("seed usage_ip: %v", err)
+	}
+
+	fetchSources := func(period string) map[string]struct {
+		Plays int64 `json:"plays"`
+		Users int64 `json:"users"`
+	} {
+		t.Helper()
+		resp, body := owner.do(http.MethodGet, "/api/v1/stats?period="+period+"&tz=Asia/Jakarta", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET stats %s = %d %s", period, resp.StatusCode, body)
+		}
+		var out struct {
+			Playback struct {
+				Sources []struct {
+					Source string `json:"source"`
+					Plays  int64  `json:"plays"`
+					Users  int64  `json:"users"`
+				} `json:"sources"`
+			} `json:"playback"`
+		}
+		if err := json.Unmarshal([]byte(body), &out); err != nil {
+			t.Fatalf("decode stats %s: %v", period, err)
+		}
+		m := make(map[string]struct {
+			Plays int64 `json:"plays"`
+			Users int64 `json:"users"`
+		})
+		for _, s := range out.Playback.Sources {
+			m[s.Source] = struct {
+				Plays int64 `json:"plays"`
+				Users int64 `json:"users"`
+			}{Plays: s.Plays, Users: s.Users}
+		}
+		return m
+	}
+
+	week := fetchSources("week")
+	if got := week["desktop"]; got.Plays != 2 || got.Users != 2 {
+		t.Fatalf("week desktop expected plays=2 users=2, got %+v (all=%+v)", got, week)
+	}
+	if got := week["native"]; got.Plays != 1 || got.Users != 1 {
+		t.Fatalf("week native expected plays=1 users=1, got %+v (all=%+v)", got, week)
+	}
+	if got := week["other"]; got.Plays != 1 || got.Users != 1 {
+		t.Fatalf("week other (sanitized addon) expected plays=1 users=1, got %+v (all=%+v)", got, week)
+	}
+	if _, hasAddon := week["addon"]; hasAddon {
+		t.Fatalf("week stats must not mix daily addon quota count: %+v", week)
+	}
+
+	day := fetchSources("day")
+	if got := day["addon"]; got.Plays != 5 {
+		t.Fatalf("day addon expected plays=5, got %+v (all=%+v)", got, day)
 	}
 }

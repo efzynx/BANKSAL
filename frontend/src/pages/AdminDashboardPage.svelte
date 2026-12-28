@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Subnav from '../components/Subnav.svelte';
   import Icon from '../components/Icon.svelte';
@@ -137,7 +137,7 @@
     void load({ silent: Boolean(stats) });
   }
 
-  $effect(() => {
+  onMount(() => {
     void load();
   });
 

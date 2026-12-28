@@ -52,8 +52,10 @@ func inferClientSource(r *http.Request, explicit string) string {
 		switch {
 		case strings.Contains(ua, "banksal-android") || strings.Contains(ua, "android"):
 			return "android"
-		case strings.Contains(ua, "banksal-desktop") || strings.Contains(ua, "banksal-player"):
+		case strings.Contains(ua, "banksal-desktop"):
 			return "desktop"
+		case strings.Contains(ua, "banksal-player"):
+			return "native"
 		}
 	}
 	return "web"

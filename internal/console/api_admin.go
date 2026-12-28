@@ -1025,6 +1025,10 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 		}
 		sources := make([]apiPBSource, 0, len(pb.Sources)+1)
 		for _, src := range pb.Sources {
+			// Skip client-reported "addon" entries to keep quota addon stats separate.
+			if src.Source == "addon" {
+				continue
+			}
 			sources = append(sources, apiPBSource{
 				Source:   src.Source,
 				Plays:    src.Plays,
@@ -1033,7 +1037,7 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 				Ratio:    src.Ratio,
 			})
 		}
-		if vm.TracksToday > 0 {
+		if pb.Period == store.StatsPeriodDay && vm.TracksToday > 0 {
 			sources = append(sources, apiPBSource{
 				Source: "addon",
 				Plays:  vm.TracksToday,

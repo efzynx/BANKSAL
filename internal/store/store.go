@@ -19,7 +19,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 15
+const SchemaVersion = 16
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -534,6 +534,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS billing_tx_qris_payable_unique
 	{ddl: `
 CREATE INDEX IF NOT EXISTS tracks_album_lookup
   ON tracks(scope, owner_user_id, album COLLATE NOCASE);
+`,
+	},
+	// → versi 16: indeks played_at global untuk agregasi statistik pemutaran admin.
+	{ddl: `
+CREATE INDEX IF NOT EXISTS play_history_played_at
+  ON play_history(played_at DESC);
 `,
 	},
 }

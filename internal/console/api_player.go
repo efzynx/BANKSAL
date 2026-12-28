@@ -1040,7 +1040,11 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	trackID := strings.TrimSpace(body.TrackID)
-	if err := store.RecordPlay(s.db, u.ID, trackID, body.DurationPlayedMS, body.SourceClient); err != nil {
+	srcClient := strings.TrimSpace(body.SourceClient)
+	if store.NormalizeClientSource(srcClient) == "addon" {
+		srcClient = "other"
+	}
+	if err := store.RecordPlay(s.db, u.ID, trackID, body.DurationPlayedMS, srcClient); err != nil {
 		if errors.Is(err, store.ErrTrackNotFound) {
 			writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 			return
@@ -1050,7 +1054,7 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if trk, err := store.GetTrackVisible(s.db, trackID, u.ID); err == nil {
-		s.live.record(u, inferClientSource(r, body.SourceClient), trk)
+		s.live.record(u, inferClientSource(r, srcClient), trk)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"recorded": true})
 }

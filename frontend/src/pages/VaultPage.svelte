@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
@@ -110,6 +111,22 @@
 
   let expandedArtists = $state<Record<string, boolean>>({});
   let expandedAlbums = $state<Record<string, boolean>>({});
+  let searchCollapsedArtists = $state<Record<string, boolean>>({});
+  let searchCollapsedAlbums = $state<Record<string, boolean>>({});
+  let prevVaultSearch = '';
+
+  $effect(() => {
+    const q = vaultSearch.trim();
+    if (q !== prevVaultSearch) {
+      prevVaultSearch = q;
+      searchCollapsedArtists = {};
+      searchCollapsedAlbums = {};
+      untrack(() => {
+        const visible = new Set(filteredVaultTracks.map((t) => t.id));
+        selectedIds = selectedIds.filter((id) => visible.has(id));
+      });
+    }
+  });
 
   function groupVaultFolders(tracks: ApiPlayerTrack[]): VaultArtistFolder[] {
     const byArtist = new Map<string, Map<string, ApiPlayerTrack[]>>();
@@ -139,19 +156,27 @@
   }
 
   function isArtistExpanded(name: string): boolean {
-    return vaultSearching || Boolean(expandedArtists[name]);
+    return vaultSearching ? !searchCollapsedArtists[name] : Boolean(expandedArtists[name]);
   }
 
   function isAlbumExpanded(key: string): boolean {
-    return vaultSearching || Boolean(expandedAlbums[key]);
+    return vaultSearching ? !searchCollapsedAlbums[key] : Boolean(expandedAlbums[key]);
   }
 
   function toggleArtist(name: string) {
-    expandedArtists = { ...expandedArtists, [name]: !expandedArtists[name] };
+    if (vaultSearching) {
+      searchCollapsedArtists = { ...searchCollapsedArtists, [name]: !searchCollapsedArtists[name] };
+    } else {
+      expandedArtists = { ...expandedArtists, [name]: !expandedArtists[name] };
+    }
   }
 
   function toggleAlbum(key: string) {
-    expandedAlbums = { ...expandedAlbums, [key]: !expandedAlbums[key] };
+    if (vaultSearching) {
+      searchCollapsedAlbums = { ...searchCollapsedAlbums, [key]: !searchCollapsedAlbums[key] };
+    } else {
+      expandedAlbums = { ...expandedAlbums, [key]: !expandedAlbums[key] };
+    }
   }
 
   function groupAllSelected(tracks: ApiPlayerTrack[]): boolean {

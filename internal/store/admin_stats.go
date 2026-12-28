@@ -95,8 +95,10 @@ func NormalizeClientSource(raw string) string {
 		return "web"
 	case strings.Contains(s, "android"):
 		return "android"
-	case strings.Contains(s, "desktop") || strings.Contains(s, "gpui") || strings.Contains(s, "slint") || strings.Contains(s, "rust"):
+	case strings.Contains(s, "desktop") || strings.Contains(s, "gpui") || strings.Contains(s, "slint"):
 		return "desktop"
+	case strings.Contains(s, "rust"):
+		return "native"
 	case strings.Contains(s, "subsonic"):
 		return "opensubsonic"
 	case strings.Contains(s, "pwa"):
@@ -403,25 +405,26 @@ func GetGlobalPlaybackStats(
 
 	// Client source breakdown.
 	srcRows, err := db.Query(`
-		SELECT h.source_client, COUNT(*), COALESCE(SUM(`+adminDurExpr+`), 0), COUNT(DISTINCT h.user_id)
+		SELECT h.source_client, h.user_id, COUNT(*), COALESCE(SUM(`+adminDurExpr+`), 0)
 		FROM play_history h
 		JOIN tracks ON tracks.id = h.track_id
 		WHERE `+whereAll+`
-		GROUP BY LOWER(TRIM(h.source_client))`, allArgs...,
+		GROUP BY LOWER(TRIM(h.source_client)), h.user_id`, allArgs...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: global playback sources: %w", err)
 	}
 	defer srcRows.Close()
 	srcMap := make(map[string]*SourceClientStat)
+	srcUsers := make(map[string]map[int64]struct{})
 	for srcRows.Next() {
 		var (
 			raw      string
+			uid      int64
 			plays    int64
 			listenMS int64
-			users    int64
 		)
-		if err := srcRows.Scan(&raw, &plays, &listenMS, &users); err != nil {
+		if err := srcRows.Scan(&raw, &uid, &plays, &listenMS); err != nil {
 			return nil, err
 		}
 		norm := NormalizeClientSource(raw)
@@ -429,18 +432,18 @@ func GetGlobalPlaybackStats(
 		if !ok {
 			entry = &SourceClientStat{Source: norm}
 			srcMap[norm] = entry
+			srcUsers[norm] = make(map[int64]struct{})
 		}
 		entry.Plays += plays
 		entry.ListenMS += listenMS
-		if users > entry.Users {
-			entry.Users = users
-		}
+		srcUsers[norm][uid] = struct{}{}
 	}
 	if err := srcRows.Err(); err != nil {
 		return nil, err
 	}
 	var maxSrc int64
-	for _, entry := range srcMap {
+	for norm, entry := range srcMap {
+		entry.Users = int64(len(srcUsers[norm]))
 		if entry.Plays > maxSrc {
 			maxSrc = entry.Plays
 		}
