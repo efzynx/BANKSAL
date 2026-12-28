@@ -48,7 +48,6 @@
       descEn: 'Personal or low-bandwidth deployments',
       descId: 'Personal / hemat bandwidth',
       values: {
-        durasi_maksimal_key: 7,
         kuota_per_ip: 40,
         kuota_maks_per_key: 25,
         budget_harian: 10,
@@ -63,7 +62,6 @@
       descEn: 'Recommended default configuration',
       descId: 'Default rekomendasi',
       values: {
-        durasi_maksimal_key: 30,
         kuota_per_ip: 120,
         kuota_maks_per_key: 60,
         budget_harian: 20,
@@ -78,7 +76,6 @@
       descEn: 'Families and multi-device teams',
       descId: 'Keluarga & banyak perangkat',
       values: {
-        durasi_maksimal_key: 30,
         kuota_per_ip: 300,
         kuota_maks_per_key: 150,
         budget_harian: 100,
@@ -506,7 +503,7 @@
       for (const [k, v, lo, hi] of checks) {
         if (!Number.isInteger(v) || v < lo || v > hi) {
           return {
-            field: 'durasi_maksimal_key',
+            field: 'kuota_per_ip',
             message: tr(
               `${tier.toUpperCase()} template (${k}) must be between ${lo} and ${hi}.`,
               `Template ${tier.toUpperCase()} (${k}) harus antara ${lo} sampai ${hi}.`,
@@ -669,10 +666,6 @@
                 </strong>
               </div>
               <div>
-                <span class="t-label-sm muted">{tr('Max key', 'Max key')}</span>
-                <strong class="cell-key">{form.durasi_maksimal_key}{tr('d', 'h')}</strong>
-              </div>
-              <div>
                 <span class="t-label-sm muted">{tr('Stream / IP', 'Stream / IP')}</span>
                 <strong class="cell-key">{form.stream_bersamaan}x</strong>
               </div>
@@ -708,38 +701,13 @@
                 <section class="setting-card" aria-labelledby="set-quotas-title">
                   <div class="setting-card__head">
                     <div class="card__text">
-                      <h2 class="t-title-lg" id="set-quotas-title">{tr('Quotas & Key Lifespan', 'Kuota & Masa Berlaku Key')}</h2>
-                      <p class="t-label-sm muted">{tr('Control new API key duration and daily per-user allowances.', 'Kendali umur key baru dan jatah harian per pengguna.')}</p>
+                      <h2 class="t-title-lg" id="set-quotas-title">{tr('Quotas & Allowances', 'Kuota & Batas')}</h2>
+                      <p class="t-label-sm muted">{tr('Control daily per-user allowances and custom key ceilings.', 'Kendali jatah harian per pengguna dan batas key khusus.')}</p>
                     </div>
                     <span class="icon-tile icon-tile--sm icon-tile--info"><Icon name="key" size={17} /></span>
                   </div>
 
                   <div class="set-row-list">
-                    <div class="set-row">
-                      <div class="set-row__text">
-                        <label class="setting__label" for="set-durasi-input">{tr('Max key lifespan', 'Durasi maksimal')}</label>
-                        <p class="setting__hint">{tr('Maximum validity for new API keys (1–30 days).', 'Batas umur key baru (1–30 hari).')}</p>
-                      </div>
-                      <div class="set-stepper">
-                        <button type="button" class="set-step-btn" aria-label={tr('Decrease max key lifespan', 'Kurangi durasi')} onclick={() => stepField('durasi_maksimal_key', -1)}>−</button>
-                        <div class="number-box set-num">
-                          <input
-                            id="set-durasi-input"
-                            name="durasi_maksimal_key"
-                            type="number"
-                            min={1}
-                            max={30}
-                            inputmode="numeric"
-                            bind:value={form.durasi_maksimal_key}
-                            aria-invalid={invalidField === 'durasi_maksimal_key' ? 'true' : undefined}
-                            required
-                          />
-                          <span class="number-box__unit">{tr('days', 'hari')}</span>
-                        </div>
-                        <button type="button" class="set-step-btn" aria-label={tr('Increase max key lifespan', 'Tambah durasi')} onclick={() => stepField('durasi_maksimal_key', 1)}>+</button>
-                      </div>
-                    </div>
-
                     <div class="set-row">
                       <div class="set-row__text">
                         <label class="setting__label" for="set-kuota-ip">{tr('Daily quota per IP', 'Kuota per IP')}</label>

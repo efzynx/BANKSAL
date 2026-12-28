@@ -299,7 +299,7 @@ describe('VaultPage BYO R2 upload and guide', () => {
     expect(select.value).toBe('');
     expect(screen.getByText(/No BYO R2 bucket is/i)).toBeInTheDocument();
 
-    await user.click(screen.getByLabelText('Select all'));
+    await user.click(screen.getByRole('button', { name: 'Select all' }));
     expect(screen.getByText('2 selected')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Server Vault \(1\)/i }));

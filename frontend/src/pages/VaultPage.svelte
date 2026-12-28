@@ -1383,32 +1383,12 @@
     </section>
 
     <section class="card">
-      <div class="card__head">
+      <div class="card__head vault-head">
         <div class="card__text">
           <h2 class="t-title-lg">{tr('Manage Vault', 'Kelola Vault')} ({filteredVaultTracks.length})</h2>
           <p class="t-body-md muted">{tr('Select tracks (or all), then choose private, stream-only, or downloadable.', 'Pilih track (atau semua), lalu tentukan privat, stream-only, atau boleh diunduh.')}</p>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;width:100%;">
-          <div class="vault-search-wrap">
-            <span class="vault-search-icon" aria-hidden="true"><Icon name="search" size={16} /></span>
-            <input
-              type="search"
-              class="input vault-search-input"
-              aria-label={tr('Search Vault tracks', 'Cari track Vault')}
-              placeholder={tr('Search title, artist, album…', 'Cari judul, artis, album…')}
-              bind:value={vaultSearch}
-            />
-            {#if vaultSearch}
-              <button
-                type="button"
-                class="vault-search-clear"
-                aria-label={tr('Clear Vault search', 'Hapus pencarian Vault')}
-                onclick={() => (vaultSearch = '')}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            {/if}
-          </div>
+        <div class="vault-toolbar">
           <div class="tactile-segment" role="group" aria-label={tr('Vault source filter', 'Filter sumber Vault')}>
             <button
               type="button"
@@ -1436,11 +1416,35 @@
             </button>
           </div>
           {#if filteredVaultTracks.length > 0}
-            <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-left:auto;">
-              <input type="checkbox" checked={allSelected} onchange={toggleSelectAll} />
-              <span>{tr('Select all', 'Pilih semua')}</span>
-            </label>
+            <button
+              type="button"
+              class="btn btn--secondary btn--sm vault-select-all"
+              aria-pressed={allSelected}
+              onclick={toggleSelectAll}
+            >
+              {allSelected ? tr('Deselect all', 'Batal pilih') : tr('Select all', 'Pilih semua')}
+            </button>
           {/if}
+          <div class="vault-search-wrap">
+            <span class="vault-search-icon" aria-hidden="true"><Icon name="search" size={16} /></span>
+            <input
+              type="search"
+              class="input vault-search-input"
+              aria-label={tr('Search Vault tracks', 'Cari track Vault')}
+              placeholder={tr('Search title, artist, album…', 'Cari judul, artis, album…')}
+              bind:value={vaultSearch}
+            />
+            {#if vaultSearch}
+              <button
+                type="button"
+                class="vault-search-clear"
+                aria-label={tr('Clear Vault search', 'Hapus pencarian Vault')}
+                onclick={() => (vaultSearch = '')}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            {/if}
+          </div>
         </div>
       </div>
       {#if selectedIds.length > 0}
