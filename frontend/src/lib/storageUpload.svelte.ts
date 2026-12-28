@@ -1,5 +1,6 @@
 import { api, ApiError, type ApiUploadCompleteResponse } from './api';
 import { showToast } from './toast.svelte';
+import { tr } from './i18n.svelte';
 
 // Store global untuk antrean unggah audio (drag & drop / file picker) agar
 // proses unggah ber-chunk + indeks otomatis tetap berjalan walau berpindah tab.
@@ -123,7 +124,10 @@ export function enqueueStorageUploads(
   }
   if (skipped > 0) {
     showToast(
-      `${skipped} berkas dilewati (hanya .flac, .m4a, atau .alac yang didukung).`,
+      tr(
+        `${skipped} files skipped (only .flac, .m4a, or .alac are supported).`,
+        `${skipped} berkas dilewati (hanya .flac, .m4a, atau .alac yang didukung).`,
+      ),
       'warning',
     );
   }
@@ -243,7 +247,10 @@ async function runUploadQueue() {
           item.status = 'canceled';
         } else {
           item.status = 'failed';
-          item.error = err instanceof ApiError ? err.detail || err.message : 'Gagal mengunggah berkas.';
+          item.error =
+            err instanceof ApiError
+              ? err.detail || err.message
+              : tr('Failed to upload file.', 'Gagal mengunggah berkas.');
         }
       }
     }
@@ -256,16 +263,34 @@ async function runUploadQueue() {
     if (cancelRequested) {
       showToast(
         summary.ok > 0
-          ? `Unggahan dibatalkan (${summary.ok} berkas sudah tersimpan & terindeks).`
-          : 'Unggahan dibatalkan.',
+          ? tr(
+              `Upload cancelled (${summary.ok} files already saved & indexed).`,
+              `Unggahan dibatalkan (${summary.ok} berkas sudah tersimpan & terindeks).`,
+            )
+          : tr('Upload cancelled.', 'Unggahan dibatalkan.'),
         'info',
       );
     } else if (summary.failed === 0 && summary.ok > 0) {
-      showToast(`${summary.ok} berkas berhasil diunggah dan diindeks.`, 'success');
+      showToast(
+        tr(
+          `${summary.ok} files uploaded and indexed.`,
+          `${summary.ok} berkas berhasil diunggah dan diindeks.`,
+        ),
+        'success',
+      );
     } else if (summary.ok > 0 && summary.failed > 0) {
-      showToast(`${summary.ok} berkas berhasil, ${summary.failed} gagal diunggah.`, 'warning');
+      showToast(
+        tr(
+          `${summary.ok} files succeeded, ${summary.failed} failed to upload.`,
+          `${summary.ok} berkas berhasil, ${summary.failed} gagal diunggah.`,
+        ),
+        'warning',
+      );
     } else if (summary.failed > 0) {
-      showToast(`Gagal mengunggah ${summary.failed} berkas.`, 'error');
+      showToast(
+        tr(`Failed to upload ${summary.failed} files.`, `Gagal mengunggah ${summary.failed} berkas.`),
+        'error',
+      );
     }
     cancelRequested = false;
     notifyFinished();

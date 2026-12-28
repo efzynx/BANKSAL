@@ -2,7 +2,9 @@
   import Icon from '../components/Icon.svelte';
   import BrandLogo from '../components/BrandLogo.svelte';
   import Alert from '../components/Alert.svelte';
+  import LangSwitcher from '../components/LangSwitcher.svelte';
   import { api, ApiError } from '../lib/api';
+  import { tr } from '../lib/i18n.svelte';
   import { session, signIn, addAccount, dashboardPath } from '../lib/session.svelte';
   import { resetStorageJobStore, resumeStorageJob } from '../lib/storageJob.svelte';
   import { resetStorageUploadStore } from '../lib/storageUpload.svelte';
@@ -61,7 +63,7 @@
     if (resetBusy) return;
     const em = resetEmail.trim();
     if (!em) {
-      resetError = 'Masukkan alamat email yang terverifikasi.';
+      resetError = tr('Please enter your verified email address.', 'Masukkan alamat email yang terverifikasi.');
       return;
     }
     resetBusy = true;
@@ -69,10 +71,13 @@
     resetInfo = '';
     try {
       const res = await api.requestPasswordReset(em);
-      resetInfo = res.message || 'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.';
+      resetInfo = res.message || tr(
+        'If this email is registered and verified, a reset code has been sent.',
+        'Jika email terdaftar dan terverifikasi, kode reset telah dikirim.',
+      );
       resetMode = 'confirm';
     } catch (err) {
-      resetError = err instanceof ApiError ? err.detail || err.message : 'Gagal mengirim kode reset.';
+      resetError = err instanceof ApiError ? err.detail || err.message : tr('Failed to send reset code.', 'Gagal mengirim kode reset.');
     } finally {
       resetBusy = false;
     }
@@ -82,15 +87,15 @@
     event.preventDefault();
     if (resetBusy) return;
     if (resetCode.trim().length !== 6) {
-      resetError = 'Masukkan kode reset 6 digit.';
+      resetError = tr('Enter the 6-digit reset code.', 'Masukkan kode reset 6 digit.');
       return;
     }
     if (resetNewPassword.length < 8) {
-      resetError = 'Kata sandi baru minimal 8 karakter.';
+      resetError = tr('New password must be at least 8 characters.', 'Kata sandi baru minimal 8 karakter.');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      resetError = 'Konfirmasi kata sandi baru tidak cocok.';
+      resetError = tr('New password confirmation does not match.', 'Konfirmasi kata sandi baru tidak cocok.');
       return;
     }
     resetBusy = true;
@@ -109,9 +114,12 @@
       resetNewPassword = '';
       resetConfirmPassword = '';
       closedRegistrationNotice = false;
-      infoBanner = 'Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.';
+      infoBanner = tr(
+        'Password reset successfully. Please sign in with your new password.',
+        'Kata sandi berhasil direset. Silakan masuk dengan kata sandi baru.',
+      );
     } catch (err) {
-      resetError = err instanceof ApiError ? err.detail || err.message : 'Kode reset salah atau kedaluwarsa.';
+      resetError = err instanceof ApiError ? err.detail || err.message : tr('Invalid or expired reset code.', 'Kode reset salah atau kedaluwarsa.');
     } finally {
       resetBusy = false;
     }
@@ -133,8 +141,8 @@
   function formatCountdown(secs: number): string {
     const m = Math.floor(secs / 60);
     const s = secs % 60;
-    if (m > 0) return `${m} menit ${s} detik`;
-    return `${s} detik`;
+    if (m > 0) return tr(`${m} min ${s} sec`, `${m} menit ${s} detik`);
+    return tr(`${s} sec`, `${s} detik`);
   }
 
   async function handleSubmit(event: SubmitEvent) {
@@ -143,7 +151,7 @@
 
     const u = username.trim();
     if (!u || !password) {
-      errorMsg = 'Username dan kata sandi wajib diisi.';
+      errorMsg = tr('Username and password are required.', 'Username dan kata sandi wajib diisi.');
       return;
     }
 
@@ -160,7 +168,7 @@
         if (res.user?.role === 'owner') {
           void resumeStorageJob();
         }
-        showToast(`Akun @${res.user?.username || u} ditambahkan.`, 'success');
+        showToast(tr(`Account @${res.user?.username || u} added.`, `Akun @${res.user?.username || u} ditambahkan.`), 'success');
         const target =
           res.user?.role !== 'owner' &&
           (safeNext === '/app/admin' || safeNext.startsWith('/app/admin/'))
@@ -175,16 +183,19 @@
       if (err instanceof ApiError) {
         if (err.status === 429) {
           retrySeconds = err.retryAfter ?? 60;
-          errorMsg = `Terlalu banyak percobaan gagal. Coba lagi dalam ${formatCountdown(retrySeconds)}.`;
+          errorMsg = tr(
+            `Too many failed attempts. Try again in ${formatCountdown(retrySeconds)}.`,
+            `Terlalu banyak percobaan gagal. Coba lagi dalam ${formatCountdown(retrySeconds)}.`,
+          );
         } else if (err.status === 401) {
-          errorMsg = 'Username atau kata sandi salah.';
+          errorMsg = tr('Invalid username or password.', 'Username atau kata sandi salah.');
         } else if (err.status === 409) {
-          errorMsg = err.detail || 'Batas jumlah akun per sesi telah tercapai.';
+          errorMsg = err.detail || tr('Maximum accounts per session reached.', 'Batas jumlah akun per sesi telah tercapai.');
         } else {
-          errorMsg = err.detail || 'Gagal masuk. Coba lagi.';
+          errorMsg = err.detail || tr('Sign in failed. Please try again.', 'Gagal masuk. Coba lagi.');
         }
       } else {
-        errorMsg = 'Gagal masuk. Periksa koneksi server.';
+        errorMsg = tr('Sign in failed. Check your server connection.', 'Gagal masuk. Periksa koneksi server.');
       }
     } finally {
       busy = false;
@@ -193,9 +204,12 @@
 </script>
 
 <main class="auth" id="main">
-  <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? 'API terjangkau' : 'API tidak terjangkau'}>
-    BANKSAL v{session.server.version}
-  </span>
+  <div style="display:flex;align-items:center;justify-content:space-between;width:min(420px,100%);gap:12px;">
+    <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? tr('API reachable', 'API terjangkau') : tr('API unreachable', 'API tidak terjangkau')}>
+      BANKSAL v{session.server.version}
+    </span>
+    <LangSwitcher />
+  </div>
 
   <div class="auth__card">
     <div class="auth__head">
@@ -203,7 +217,11 @@
         <BrandLogo size={42} />
       </span>
       <h1 class="t-headline-md">
-        {resetMode !== 'none' ? 'Reset kata sandi' : addAccountMode ? 'Tambah Akun' : 'Masuk'}
+        {resetMode !== 'none'
+          ? tr('Reset password', 'Reset kata sandi')
+          : addAccountMode
+            ? tr('Add Account', 'Tambah Akun')
+            : tr('Sign In', 'Masuk')}
       </h1>
     </div>
 
@@ -213,7 +231,10 @@
           <Alert kind="error" text={resetError} />
         {/if}
         <p class="t-body-md muted" style="margin:0;">
-          Masukkan email yang sudah terverifikasi pada akun Anda untuk menerima kode reset 6 digit.
+          {tr(
+            'Enter the verified email address on your account to receive a 6-digit reset code.',
+            'Masukkan email yang sudah terverifikasi pada akun Anda untuk menerima kode reset 6 digit.',
+          )}
         </p>
         <div class="field">
           <label class="field__label" for="reset-email">Email</label>
@@ -229,10 +250,10 @@
           </div>
         </div>
         <button type="submit" class="btn btn--primary btn--block" disabled={resetBusy}>
-          <span>{resetBusy ? 'Mengirim...' : 'Kirim kode reset'}</span>
+          <span>{resetBusy ? tr('Sending...', 'Mengirim...') : tr('Send reset code', 'Kirim kode reset')}</span>
         </button>
         <button type="button" class="btn btn--ghost btn--block" onclick={closeReset}>
-          Kembali ke halaman masuk
+          {tr('Back to sign in', 'Kembali ke halaman masuk')}
         </button>
       </form>
     {:else if resetMode === 'confirm'}
@@ -243,7 +264,7 @@
           <Alert kind="info" text={resetInfo} />
         {/if}
         <div class="field">
-          <label class="field__label" for="reset-code">Kode 6 digit</label>
+          <label class="field__label" for="reset-code">{tr('6-digit code', 'Kode 6 digit')}</label>
           <div class="input-wrap">
             <input
               class="input"
@@ -258,7 +279,7 @@
           </div>
         </div>
         <div class="field">
-          <label class="field__label" for="reset-new-pw">Kata sandi baru</label>
+          <label class="field__label" for="reset-new-pw">{tr('New password', 'Kata sandi baru')}</label>
           <div class="input-wrap">
             <input
               class="input"
@@ -271,7 +292,7 @@
           </div>
         </div>
         <div class="field">
-          <label class="field__label" for="reset-confirm-pw">Ulangi kata sandi baru</label>
+          <label class="field__label" for="reset-confirm-pw">{tr('Confirm new password', 'Ulangi kata sandi baru')}</label>
           <div class="input-wrap">
             <input
               class="input"
@@ -284,14 +305,14 @@
           </div>
         </div>
         <button type="submit" class="btn btn--primary btn--block" disabled={resetBusy}>
-          <span>{resetBusy ? 'Menyimpan...' : 'Reset kata sandi'}</span>
+          <span>{resetBusy ? tr('Saving...', 'Menyimpan...') : tr('Reset password', 'Reset kata sandi')}</span>
         </button>
         <div style="display:flex;gap:8px;justify-content:space-between;">
           <button type="button" class="btn btn--ghost btn--sm" onclick={() => (resetMode = 'request')}>
-            Kirim ulang
+            {tr('Resend', 'Kirim ulang')}
           </button>
           <button type="button" class="btn btn--ghost btn--sm" onclick={closeReset}>
-            Kembali masuk
+            {tr('Back to sign in', 'Kembali masuk')}
           </button>
         </div>
       </form>
@@ -300,20 +321,26 @@
       {#if addAccountMode && session.user && !errorMsg && retrySeconds <= 0}
         <Alert
           kind="info"
-          text={`Masuk ke akun lain tanpa keluar dari @${session.user.username}.`}
+          text={tr(
+            `Sign in to another account without signing out of @${session.user.username}.`,
+            `Masuk ke akun lain tanpa keluar dari @${session.user.username}.`,
+          )}
         />
       {/if}
       {#if retrySeconds > 0}
         <Alert
           kind="error"
-          text={`Terlalu banyak percobaan gagal. Coba lagi dalam ${formatCountdown(retrySeconds)}.`}
+          text={tr(
+            `Too many failed attempts. Try again in ${formatCountdown(retrySeconds)}.`,
+            `Terlalu banyak percobaan gagal. Coba lagi dalam ${formatCountdown(retrySeconds)}.`,
+          )}
         />
       {:else if errorMsg}
         <Alert kind="error" text={errorMsg} />
       {:else if infoBanner}
         <Alert kind="success" text={infoBanner} />
       {:else if closedRegistrationNotice}
-        <Alert kind="info" text="Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun." />
+        <Alert kind="info" text={tr('Public registration is currently closed. Ask an administrator to create an account.', 'Pendaftaran akun publik sedang ditutup. Minta admin membuatkan akun.')} />
       {/if}
 
       <div class="field">
@@ -338,7 +365,7 @@
       </div>
 
       <div class="field">
-        <label class="field__label" for="login-password">Kata sandi</label>
+        <label class="field__label" for="login-password">{tr('Password', 'Kata sandi')}</label>
         <div class="input-wrap">
           <Icon name="shield_lock" size={15} />
           <input
@@ -354,7 +381,7 @@
           <button
             type="button"
             class="input-wrap__action"
-            aria-label={reveal ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+            aria-label={reveal ? tr('Hide password', 'Sembunyikan kata sandi') : tr('Show password', 'Tampilkan kata sandi')}
             aria-pressed={reveal}
             onclick={() => (reveal = !reveal)}
           >
@@ -369,17 +396,17 @@
         disabled={busy || retrySeconds > 0}
       >
         <Icon name={addAccountMode ? 'person_add' : 'shield_lock'} size={15} />
-        <span>{busy ? 'Memeriksa...' : addAccountMode ? 'Tambah & Masuk' : 'Masuk'}</span>
+        <span>{busy ? tr('Checking...', 'Memeriksa...') : addAccountMode ? tr('Add & Sign In', 'Tambah & Masuk') : tr('Sign In', 'Masuk')}</span>
       </button>
 
       {#if addAccountMode}
         <button type="button" class="btn btn--ghost btn--block" onclick={() => navigate(backUrl)}>
-          Kembali ke @{session.user?.username || 'beranda'}
+          {tr(`Back to @${session.user?.username || 'home'}`, `Kembali ke @${session.user?.username || 'beranda'}`)}
         </button>
       {/if}
 
       <div class="auth__meta">
-        <span class="t-label-sm muted">Sesi berakhir 12 jam</span>
+        <span class="t-label-sm muted">{tr('Session lasts 12 hours', 'Sesi berakhir 12 jam')}</span>
         {#if session.server.email_configured === true}
           <button
             type="button"
@@ -387,10 +414,10 @@
             style="background:none;border:0;padding:0;cursor:pointer;"
             onclick={openReset}
           >
-            Lupa kata sandi?
+            {tr('Forgot password?', 'Lupa kata sandi?')}
           </button>
         {:else}
-          <span class="t-label-sm muted">5 kali salah = kunci sementara</span>
+          <span class="t-label-sm muted">{tr('5 failed attempts lock temporarily', '5 kali salah = kunci sementara')}</span>
         {/if}
       </div>
     </form>
@@ -399,9 +426,9 @@
     <div class="auth__foot">
       <Icon name="shield_lock" size={13} />
       {#if session.server.registration_open === true}
-        <span>Belum punya akun? <a href={registerHref} onclick={(e) => linkClick(e, registerHref)}>Daftar sekarang</a></span>
+        <span>{tr("Don't have an account?", 'Belum punya akun?')} <a href={registerHref} onclick={(e) => linkClick(e, registerHref)}>{tr('Create one', 'Daftar sekarang')}</a></span>
       {:else}
-        <span>Pendaftaran publik ditutup. Minta admin membuatkan akun.</span>
+        <span>{tr('Public registration is closed. Ask an administrator to create an account.', 'Pendaftaran publik ditutup. Minta admin membuatkan akun.')}</span>
       {/if}
     </div>
   </div>

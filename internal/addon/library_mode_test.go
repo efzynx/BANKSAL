@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/efzynx/banksal/internal/config"
 	"github.com/efzynx/banksal/internal/httpx"
@@ -505,5 +506,53 @@ func TestPublicBasePrefersAddonHostAndOverride(t *testing.T) {
 	})
 	if got := env2.srv.publicBase(reqAddon); got != "https://cdn-addon.banksal.example/addon" {
 		t.Fatalf("publicBase override = %q, mau https://cdn-addon.banksal.example/addon", got)
+	}
+}
+
+func TestAddonStreamRecordsEventsAndIgnoresHead(t *testing.T) {
+	env, track := newLocalEnv(t)
+	now := time.Unix(1_700_000_000, 0)
+	env.srv.now = func() time.Time { return now }
+	if _, err := env.db.Exec(`UPDATE keys SET unlimited = 1`); err != nil {
+		t.Fatalf("mark key unlimited: %v", err)
+	}
+
+	countEvents := func() int {
+		t.Helper()
+		var n int
+		if err := env.db.QueryRow(`SELECT COUNT(*) FROM addon_stream_events WHERE track_id = ?`, track.ID).Scan(&n); err != nil {
+			t.Fatalf("count addon_stream_events: %v", err)
+		}
+		return n
+	}
+
+	if rec := env.do(t, http.MethodHead, "/"+env.key+"/stream/"+track.ID); rec.Code != http.StatusOK {
+		t.Fatalf("HEAD stream = %d", rec.Code)
+	}
+	if n := countEvents(); n != 0 {
+		t.Fatalf("HEAD must not record addon event, got %d", n)
+	}
+
+	if rec := env.do(t, http.MethodGet, "/"+env.key+"/stream/"+track.ID); rec.Code != http.StatusOK {
+		t.Fatalf("GET stream #1 = %d %s", rec.Code, rec.Body.String())
+	}
+	if n := countEvents(); n != 1 {
+		t.Fatalf("first GET must record 1 addon event on unlimited key, got %d", n)
+	}
+
+	now = now.Add(15 * time.Second)
+	if rec := env.do(t, http.MethodGet, "/"+env.key+"/stream/"+track.ID); rec.Code != http.StatusOK {
+		t.Fatalf("GET stream retry = %d", rec.Code)
+	}
+	if n := countEvents(); n != 1 {
+		t.Fatalf("retry within dedupe window must not inflate count, got %d", n)
+	}
+
+	now = now.Add(3 * time.Minute)
+	if rec := env.do(t, http.MethodGet, "/"+env.key+"/stream/"+track.ID); rec.Code != http.StatusOK {
+		t.Fatalf("GET stream replay = %d", rec.Code)
+	}
+	if n := countEvents(); n != 2 {
+		t.Fatalf("replay after dedupe window must record 2nd event, got %d", n)
 	}
 }

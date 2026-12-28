@@ -39,6 +39,7 @@
     type StorageUploadItem,
   } from '../lib/storageUpload.svelte';
   import { pct } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
 
   let loading = $state(true);
   let errorMsg = $state('');
@@ -133,7 +134,7 @@
         selected = [];
       }
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat isi storage.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load storage contents.', 'Gagal memuat isi storage.');
     } finally {
       loading = false;
     }
@@ -187,25 +188,25 @@
     if (targets.length === 1) {
       const o = targets[0];
       const rows: Array<{ label: string; value: string }> = [
-        { label: 'Berkas', value: o.title || o.name },
+        { label: tr('File', 'Berkas'), value: o.title || o.name },
       ];
       if (o.artist || o.album) {
         rows.push({
-          label: 'Artis & Album',
+          label: tr('Artist & Album', 'Artis & Album'),
           value: [o.artist, o.album].filter(Boolean).join(' · '),
         });
       }
-      rows.push({ label: 'Ukuran', value: o.size });
+      rows.push({ label: tr('Size', 'Ukuran'), value: o.size });
       return rows;
     }
     const preview = targets
       .slice(0, 3)
       .map((o) => o.title || o.name)
       .join(', ');
-    const more = targets.length > 3 ? ` (+${targets.length - 3} lainnya)` : '';
+    const more = targets.length > 3 ? tr(` (+${targets.length - 3} more)`, ` (+${targets.length - 3} lainnya)`) : '';
     return [
-      { label: 'Jumlah berkas', value: `${targets.length} berkas` },
-      { label: 'Daftar', value: `${preview}${more}` },
+      { label: tr('File count', 'Jumlah berkas'), value: tr(`${targets.length} files`, `${targets.length} berkas`) },
+      { label: tr('Files', 'Daftar'), value: `${preview}${more}` },
     ];
   }
 
@@ -225,18 +226,18 @@
       if (res.failed_count === 0) {
         showToast(
           res.deleted_count === 1
-            ? 'Berkas dihapus dari R2 dan katalog.'
-            : `${res.deleted_count} berkas dihapus dari R2 dan katalog.`,
+            ? tr('File deleted from R2 and catalog.', 'Berkas dihapus dari R2 dan katalog.')
+            : tr(`${res.deleted_count} files deleted from R2 and catalog.`, `${res.deleted_count} berkas dihapus dari R2 dan katalog.`),
           'success',
         );
       } else if (res.deleted_count > 0) {
-        showToast(`${res.deleted_count} berkas dihapus, ${res.failed_count} gagal.`, 'warning');
+        showToast(tr(`${res.deleted_count} files deleted, ${res.failed_count} failed.`, `${res.deleted_count} berkas dihapus, ${res.failed_count} gagal.`), 'warning');
       } else {
-        errorMsg = res.failed[0]?.error || 'Gagal menghapus berkas dari R2.';
+        errorMsg = res.failed[0]?.error || tr('Failed to delete files from R2.', 'Gagal menghapus berkas dari R2.');
       }
       await load(prefix, statusFilter, afterToken, { preserveSelection: true });
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus berkas.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to delete files.', 'Gagal menghapus berkas.');
       deleteTargets = null;
     } finally {
       deleting = false;
@@ -250,7 +251,7 @@
     try {
       organizePreview = await api.previewStorageOrganize(prefix);
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memeriksa susunan folder.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to check folder layout.', 'Gagal memeriksa susunan folder.');
     } finally {
       loadingOrganize = false;
     }
@@ -298,18 +299,20 @@
   } {
     switch (item.status) {
       case 'ok':
-        return { label: 'Berhasil', tone: 'success' };
+        return { label: tr('Done', 'Berhasil'), tone: 'success' };
       case 'failed':
-        return { label: 'Gagal', tone: 'error' };
+        return { label: tr('Failed', 'Gagal'), tone: 'error' };
       case 'canceled':
-        return { label: 'Dibatalkan', tone: 'neutral' };
+        return { label: tr('Cancelled', 'Dibatalkan'), tone: 'neutral' };
       case 'running':
         return {
-          label: item.percent && item.percent > 0 ? `Memproses · ${item.percent}%` : 'Memproses',
+          label: item.percent && item.percent > 0
+            ? tr(`Processing · ${item.percent}%`, `Memproses · ${item.percent}%`)
+            : tr('Processing', 'Memproses'),
           tone: 'warning',
         };
       default:
-        return { label: 'Antre', tone: 'neutral' };
+        return { label: tr('Queued', 'Antre'), tone: 'neutral' };
     }
   }
 
@@ -319,17 +322,17 @@
   } {
     switch (item.status) {
       case 'ok':
-        return { label: 'Terindeks', tone: 'success' };
+        return { label: tr('Indexed', 'Terindeks'), tone: 'success' };
       case 'failed':
-        return { label: 'Gagal', tone: 'error' };
+        return { label: tr('Failed', 'Gagal'), tone: 'error' };
       case 'canceled':
-        return { label: 'Dibatalkan', tone: 'neutral' };
+        return { label: tr('Cancelled', 'Dibatalkan'), tone: 'neutral' };
       case 'indexing':
-        return { label: 'Menyimpan & indeks', tone: 'warning' };
+        return { label: tr('Saving & indexing', 'Menyimpan & indeks'), tone: 'warning' };
       case 'uploading':
-        return { label: `Mengunggah · ${item.percent}%`, tone: 'warning' };
+        return { label: tr(`Uploading · ${item.percent}%`, `Mengunggah · ${item.percent}%`), tone: 'warning' };
       default:
-        return { label: 'Antre', tone: 'neutral' };
+        return { label: tr('Queued', 'Antre'), tone: 'neutral' };
     }
   }
 
@@ -339,15 +342,15 @@
   } {
     switch (status) {
       case 'done':
-        return { label: 'Selesai', tone: 'success' };
+        return { label: tr('Done', 'Selesai'), tone: 'success' };
       case 'partial':
-        return { label: 'Sebagian gagal', tone: 'warning' };
+        return { label: tr('Partially failed', 'Sebagian gagal'), tone: 'warning' };
       case 'canceled':
-        return { label: 'Dibatalkan', tone: 'neutral' };
+        return { label: tr('Cancelled', 'Dibatalkan'), tone: 'neutral' };
       case 'failed':
-        return { label: 'Gagal', tone: 'error' };
+        return { label: tr('Failed', 'Gagal'), tone: 'error' };
       default:
-        return { label: 'Berjalan', tone: 'warning' };
+        return { label: tr('Running', 'Berjalan'), tone: 'warning' };
     }
   }
 
@@ -355,18 +358,18 @@
     label: string;
     tone: 'success' | 'warning' | 'error' | 'neutral';
   } {
-    if (uploadRunning) return { label: 'Mengunggah', tone: 'warning' };
-    if (uploadProg.canceled > 0) return { label: 'Dibatalkan', tone: 'neutral' };
-    if (uploadProg.failed > 0 && uploadProg.ok > 0) return { label: 'Sebagian gagal', tone: 'warning' };
-    if (uploadProg.failed > 0) return { label: 'Gagal', tone: 'error' };
-    return { label: 'Selesai', tone: 'success' };
+    if (uploadRunning) return { label: tr('Uploading', 'Mengunggah'), tone: 'warning' };
+    if (uploadProg.canceled > 0) return { label: tr('Cancelled', 'Dibatalkan'), tone: 'neutral' };
+    if (uploadProg.failed > 0 && uploadProg.ok > 0) return { label: tr('Partially failed', 'Sebagian gagal'), tone: 'warning' };
+    if (uploadProg.failed > 0) return { label: tr('Failed', 'Gagal'), tone: 'error' };
+    return { label: tr('Done', 'Selesai'), tone: 'success' };
   }
 </script>
 
 <AppShell nav="admin" active="storage">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">Penyimpanan</h1>
+      <h1 class="t-display-lg">{tr('Storage', 'Penyimpanan')}</h1>
       {#if data?.available}
         <p class="t-label-sm muted" style="font-family:var(--font-mono);">{data.bucket}</p>
       {/if}
@@ -380,7 +383,7 @@
           onclick={() => void openOrganizePreview()}
         >
           <Icon name="folder_open" size={15} />
-          <span>{loadingOrganize ? 'Memeriksa...' : 'Auto-sync folder'}</span>
+          <span>{loadingOrganize ? tr('Checking...', 'Memeriksa...') : tr('Auto-sync folders', 'Auto-sync folder')}</span>
         </button>
       </div>
     {/if}
@@ -405,7 +408,7 @@
         class="upload-drop"
         class:upload-drop--drag={dragOver}
         role="region"
-        aria-label="Area tarik dan lepas berkas audio"
+        aria-label={tr('Audio file drag and drop zone', 'Area tarik dan lepas berkas audio')}
         ondragover={handleDragOver}
         ondragleave={handleDragLeave}
         ondrop={handleDrop}
@@ -416,7 +419,7 @@
           class="sr-only"
           multiple
           accept=".flac,.m4a,.alac,audio/flac,audio/mp4"
-          aria-label="Pilih berkas audio untuk diunggah"
+          aria-label={tr('Select audio files to upload', 'Pilih berkas audio untuk diunggah')}
           onchange={handleFileInputChange}
         />
         <span class="icon-tile">
@@ -424,10 +427,10 @@
         </span>
         <div class="upload-drop__text">
           <h2 class="t-title-md" id="upload-drop-title">
-            {dragOver ? 'Lepaskan file untuk unggah' : 'Tarik & lepas file audio'}
+            {dragOver ? tr('Drop files to upload', 'Lepaskan file untuk unggah') : tr('Drag & drop audio files', 'Tarik & lepas file audio')}
           </h2>
           <p class="t-body-md muted">
-            Format <strong>.flac</strong>, <strong>.m4a</strong>, <strong>.alac</strong> (maks 512 MB). Tag &amp; cover otomatis terindeks.
+            {tr('Supports', 'Format')} <strong>.flac</strong>, <strong>.m4a</strong>, <strong>.alac</strong> {tr('(max 512 MB). Tags and covers are indexed automatically.', '(maks 512 MB). Tag & cover otomatis terindeks.')}
           </p>
         </div>
         <button
@@ -436,7 +439,7 @@
           onclick={() => fileInputEl?.click()}
         >
           <Icon name="upload" size={15} />
-          <span>Pilih berkas</span>
+          <span>{tr('Choose Files', 'Pilih berkas')}</span>
         </button>
       </div>
 
@@ -447,10 +450,10 @@
             class="storage-check"
             bind:checked={autoOrganize}
           />
-          <span class="t-body-md">Susun folder <strong>Artis / Album</strong> otomatis</span>
+          <span class="t-body-md">{tr('Organize into', 'Susun folder')} <strong>{tr('Artist / Album', 'Artis / Album')}</strong> {tr('folders automatically', 'otomatis')}</span>
         </label>
         <span class="t-label-sm muted">
-          {prefix || 'Akar bucket'}{autoOrganize ? ' / <Artis> / <Album>' : ''}
+          {prefix || tr('Bucket root', 'Akar bucket')}{autoOrganize ? tr(' / <Artist> / <Album>', ' / <Artis> / <Album>') : ''}
         </span>
       </div>
     </section>
@@ -461,9 +464,9 @@
     <section class="card card--roomy job-panel" aria-labelledby="upload-progress-title" aria-live="polite">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="upload-progress-title">Antrean unggah &amp; indeks otomatis</h2>
+          <h2 class="t-title-lg" id="upload-progress-title">{tr('Upload & auto-index queue', 'Antrean unggah & indeks otomatis')}</h2>
           <p class="t-body-md muted">
-            {uploadProg.done} dari {uploadProg.total} berkas ({uploadProg.ok} ok, {uploadProg.failed} gagal{#if uploadProg.canceled > 0}, {uploadProg.canceled} batal{/if})
+            {tr(`${uploadProg.done} of ${uploadProg.total} files (${uploadProg.ok} ok, ${uploadProg.failed} failed`, `${uploadProg.done} dari ${uploadProg.total} berkas (${uploadProg.ok} ok, ${uploadProg.failed} gagal`)}{#if uploadProg.canceled > 0}{tr(`, ${uploadProg.canceled} cancelled`, `, ${uploadProg.canceled} batal`)}{/if})
           </p>
         </div>
         <div class="job-panel__stats">
@@ -476,7 +479,7 @@
               onclick={cancelStorageUploadQueue}
             >
               <Icon name="close" size={14} />
-              <span>{uploadCanceling ? 'Membatalkan...' : 'Batalkan'}</span>
+              <span>{uploadCanceling ? tr('Cancelling...', 'Membatalkan...') : tr('Cancel', 'Batalkan')}</span>
             </button>
           {:else}
             <button
@@ -484,7 +487,7 @@
               class="btn btn--secondary btn--sm"
               onclick={dismissStorageUpload}
             >
-              Tutup
+              {tr('Close', 'Tutup')}
             </button>
           {/if}
         </div>
@@ -494,7 +497,7 @@
         <div
           class="track track--thick"
           role="progressbar"
-          aria-label="Progres unggah berkas"
+          aria-label={tr('File upload progress', 'Progres unggah berkas')}
           aria-valuenow={uploadProg.percent}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -530,10 +533,10 @@
                   <span class="job-item__err">{item.error}</span>
                 {:else if item.status === 'uploading'}
                   <span class="t-label-sm muted">
-                    Mengunggah {formatMB(item.bytesDone)} / {formatMB(item.size)} ({item.percent}%)
+                    {tr(`Uploading ${formatMB(item.bytesDone)} / ${formatMB(item.size)} (${item.percent}%)`, `Mengunggah ${formatMB(item.bytesDone)} / ${formatMB(item.size)} (${item.percent}%)`)}
                   </span>
                 {:else if item.status === 'indexing'}
-                  <span class="t-label-sm muted">Mengirim ke R2, membaca tag &amp; ekstrak cover...</span>
+                  <span class="t-label-sm muted">{tr('Sending to R2, reading tags & extracting cover...', 'Mengirim ke R2, membaca tag & ekstrak cover...')}</span>
                 {:else if item.status === 'ok'}
                   <span class="t-label-sm muted">
                     {[item.artist, item.album].filter(Boolean).join(' · ') || item.key}
@@ -558,10 +561,12 @@
       <div class="card__head">
         <div class="card__text">
           <h2 class="t-title-lg" id="job-progress-title">
-            {isOrganizeJob ? 'Progres auto-sync folder' : 'Progres indeks katalog'}
+            {isOrganizeJob ? tr('Folder auto-sync progress', 'Progres auto-sync folder') : tr('Catalog indexing progress', 'Progres indeks katalog')}
           </h2>
           <p class="t-body-md muted">
-            {activeJob.done} dari {activeJob.total} berkas {isOrganizeJob ? 'dipindahkan' : 'diproses'} ({activeJob.ok} ok, {activeJob.failed} gagal{#if activeJob.canceled && activeJob.canceled > 0}, {activeJob.canceled} batal{/if})
+            {isOrganizeJob
+              ? tr(`${activeJob.done} of ${activeJob.total} files moved (${activeJob.ok} ok, ${activeJob.failed} failed`, `${activeJob.done} dari ${activeJob.total} berkas dipindahkan (${activeJob.ok} ok, ${activeJob.failed} gagal`)
+              : tr(`${activeJob.done} of ${activeJob.total} files processed (${activeJob.ok} ok, ${activeJob.failed} failed`, `${activeJob.done} dari ${activeJob.total} berkas diproses (${activeJob.ok} ok, ${activeJob.failed} gagal`)}{#if activeJob.canceled && activeJob.canceled > 0}{tr(`, ${activeJob.canceled} cancelled`, `, ${activeJob.canceled} batal`)}{/if})
           </p>
         </div>
         <div class="job-panel__stats">
@@ -574,7 +579,7 @@
               onclick={() => void cancelStorageJob()}
             >
               <Icon name="close" size={14} />
-              <span>{cancelingJob ? 'Membatalkan...' : 'Batalkan'}</span>
+              <span>{cancelingJob ? tr('Cancelling...', 'Membatalkan...') : tr('Cancel', 'Batalkan')}</span>
             </button>
           {:else}
             <button
@@ -582,7 +587,7 @@
               class="btn btn--secondary btn--sm"
               onclick={dismissStorageJob}
             >
-              Tutup
+              {tr('Close', 'Tutup')}
             </button>
           {/if}
         </div>
@@ -592,7 +597,7 @@
         <div
           class="track track--thick"
           role="progressbar"
-          aria-label="Progres indeks berkas"
+          aria-label={tr('File indexing progress', 'Progres indeks berkas')}
           aria-valuenow={jobPct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -622,10 +627,10 @@
                 <span class="job-item__err">{item.error}</span>
               {:else if item.status === 'running' && item.bytes_total && item.bytes_total > 0}
                 <span class="t-label-sm muted">
-                  Mengunduh {formatMB(item.bytes_done ?? 0)} / {formatMB(item.bytes_total)} ({item.percent ?? 0}%)
+                  {tr(`Downloading ${formatMB(item.bytes_done ?? 0)} / ${formatMB(item.bytes_total)} (${item.percent ?? 0}%)`, `Mengunduh ${formatMB(item.bytes_done ?? 0)} / ${formatMB(item.bytes_total)} (${item.percent ?? 0}%)`)}
                 </span>
               {:else if item.outcome}
-                <span class="t-label-sm muted">Status: {item.outcome}</span>
+                <span class="t-label-sm muted">{tr('Status:', 'Status:')} {item.outcome}</span>
               {/if}
             </div>
             <Badge label={b.label} tone={b.tone} small />
@@ -636,18 +641,18 @@
   {/if}
 
   {#if loading && !data}
-    <div class="loading-shell">Memuat isi bucket...</div>
+    <div class="loading-shell">{tr('Loading bucket contents...', 'Memuat isi bucket...')}</div>
   {:else if data && !data.available}
     <section class="card card--roomy">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Penjelajah tidak aktif</h2>
+          <h2 class="t-title-lg">{tr('Explorer unavailable', 'Penjelajah tidak aktif')}</h2>
           <p class="t-body-md muted">{data.reason}</p>
         </div>
       </div>
     </section>
   {:else if data}
-    <nav class="crumb-nav" aria-label="Lokasi folder">
+    <nav class="crumb-nav" aria-label={tr('Folder path', 'Lokasi folder')}>
       <button
         type="button"
         class="t-label-sm accent-ink crumb-nav__link"
@@ -669,7 +674,7 @@
     </nav>
 
     <div class="storage-toolbar">
-      <nav class="row gap-8" aria-label="Filter status katalog" style="flex-wrap:wrap">
+      <nav class="row gap-8" aria-label={tr('Catalog status filter', 'Filter status katalog')} style="flex-wrap:wrap">
         <button
           type="button"
           class="btn btn--sm"
@@ -677,7 +682,7 @@
           class:btn--secondary={statusFilter !== ''}
           onclick={() => void load(prefix, '', '')}
         >
-          Semua
+          {tr('All', 'Semua')}
         </button>
         <button
           type="button"
@@ -686,7 +691,7 @@
           class:btn--secondary={statusFilter !== 'belum'}
           onclick={() => void load(prefix, 'belum', '')}
         >
-          Belum terindeks ({data.count_belum})
+          {tr('Unindexed', 'Belum terindeks')} ({data.count_belum})
         </button>
         <button
           type="button"
@@ -695,7 +700,7 @@
           class:btn--secondary={statusFilter !== 'sudah'}
           onclick={() => void load(prefix, 'sudah', '')}
         >
-          Sudah terindeks ({data.count_sudah})
+          {tr('Indexed', 'Sudah terindeks')} ({data.count_sudah})
         </button>
       </nav>
 
@@ -704,8 +709,8 @@
         <input
           type="search"
           class="storage-search__input"
-          placeholder="Filter judul, artis, atau album..."
-          aria-label="Filter judul, artis, atau album"
+          placeholder={tr('Filter title, artist, or album...', 'Filter judul, artis, atau album...')}
+          aria-label={tr('Filter title, artist, or album', 'Filter judul, artis, atau album')}
           bind:value={searchQuery}
         />
       </div>
@@ -713,24 +718,24 @@
 
     {#if data.truncated}
       <p class="t-label-sm muted">
-        Halaman ini memuat sebagian objek dari prefix ini. Gunakan "Indeks semua yang belum" untuk memproses hingga 500 objek sekaligus.
+        {tr('This page shows only part of the objects under this prefix. Use "Index all unindexed" to process up to 500 objects at once.', 'Halaman ini memuat sebagian objek dari prefix ini. Gunakan "Indeks semua yang belum" untuk memproses hingga 500 objek sekaligus.')}
       </p>
     {/if}
 
     <section class="card card--flush" aria-labelledby="storage-title">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg" id="storage-title">{data.prefix || 'Akar bucket'}</h2>
+          <h2 class="t-title-lg" id="storage-title">{data.prefix || tr('Bucket root', 'Akar bucket')}</h2>
           <p class="t-body-md muted">
-            Artis dan album otomatis terdeteksi dari tag audio (terindeks) atau struktur nama/folder (belum terindeks).
+            {tr('Artist and album are detected automatically from audio tags (indexed) or file/folder naming (unindexed).', 'Artis dan album otomatis terdeteksi dari tag audio (terindeks) atau struktur nama/folder (belum terindeks).')}
           </p>
         </div>
-        <span class="pill">{filteredObjects.length} objek</span>
+        <span class="pill">{tr(`${filteredObjects.length} objects`, `${filteredObjects.length} objek`)}</span>
       </div>
 
       {#if data.folders.length > 0 || filteredObjects.length > 0}
         <table class="keys-table">
-          <caption>Isi {data.prefix || 'bucket'}</caption>
+          <caption>{tr(`Contents of ${data.prefix || 'bucket'}`, `Isi ${data.prefix || 'bucket'}`)}</caption>
           <thead>
             <tr>
               <th scope="col" class="storage-select-col">
@@ -739,15 +744,15 @@
                   type="checkbox"
                   checked={allChecked}
                   disabled={allObjectKeys.length === 0}
-                  aria-label="Pilih semua objek di halaman ini"
+                  aria-label={tr('Select all objects on this page', 'Pilih semua objek di halaman ini')}
                   onchange={(e) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
                 />
               </th>
-              <th scope="col">Berkas / Judul</th>
-              <th scope="col">Artis &amp; Album</th>
-              <th scope="col">Ukuran</th>
-              <th scope="col">Katalog</th>
-              <th scope="col">Aksi</th>
+              <th scope="col">{tr('File / Title', 'Berkas / Judul')}</th>
+              <th scope="col">{tr('Artist & Album', 'Artis & Album')}</th>
+              <th scope="col">{tr('Size', 'Ukuran')}</th>
+              <th scope="col">{tr('Catalog', 'Katalog')}</th>
+              <th scope="col">{tr('Actions', 'Aksi')}</th>
             </tr>
           </thead>
           <tbody>
@@ -772,8 +777,8 @@
                     <button
                       type="button"
                       class="icon-btn icon-btn--ghost"
-                      title={`Buka folder ${f.name}`}
-                      aria-label={`Buka folder ${f.name}`}
+                      title={tr(`Open folder ${f.name}`, `Buka folder ${f.name}`)}
+                      aria-label={tr(`Open folder ${f.name}`, `Buka folder ${f.name}`)}
                       onclick={() => void load(f.path, statusFilter, '')}
                     >
                       <Icon name="folder_open" size={16} />
@@ -791,7 +796,7 @@
                     class="storage-check"
                     type="checkbox"
                     checked={selected.includes(o.key)}
-                    aria-label={`Pilih ${o.name}`}
+                    aria-label={tr(`Select ${o.name}`, `Pilih ${o.name}`)}
                     onchange={(e) => toggleOne(o.key, (e.currentTarget as HTMLInputElement).checked)}
                   />
                 </td>
@@ -824,10 +829,10 @@
                     {#if o.artist || o.album}
                       <span class="t-body-md storage-meta__artist">{o.artist || 'Unknown Artist'}</span>
                       <span class="t-label-sm muted storage-meta__album">
-                        {o.album || '—'}{#if o.meta_source === 'inferred'} · deteksi nama{/if}
+                        {o.album || '—'}{#if o.meta_source === 'inferred'} · {tr('from filename', 'deteksi nama')}{/if}
                       </span>
                     {:else}
-                      <span class="t-label-sm muted">Belum terdeteksi</span>
+                      <span class="t-label-sm muted">{tr('Not detected', 'Belum terdeteksi')}</span>
                     {/if}
                   </div>
                 </td>
@@ -843,9 +848,9 @@
                 </td>
                 <td>
                   {#if o.track_id}
-                    <Badge label="Terindeks" tone="success" small />
+                    <Badge label={tr('Indexed', 'Terindeks')} tone="success" small />
                   {:else}
-                    <Badge label="Belum" tone="neutral" small />
+                    <Badge label={tr('Unindexed', 'Belum')} tone="neutral" small />
                   {/if}
                 </td>
                 <td>
@@ -854,8 +859,8 @@
                       type="button"
                       class="icon-btn icon-btn--ghost"
                       disabled={jobRunning || startingJob}
-                      title={o.track_id ? 'Indeks ulang' : 'Indeks ke katalog'}
-                      aria-label={o.track_id ? `Indeks ulang ${o.name}` : `Indeks ${o.name}`}
+                      title={o.track_id ? tr('Re-index', 'Indeks ulang') : tr('Index to catalog', 'Indeks ke katalog')}
+                      aria-label={o.track_id ? tr(`Re-index ${o.name}`, `Indeks ulang ${o.name}`) : tr(`Index ${o.name}`, `Indeks ${o.name}`)}
                       onclick={() => void startStorageJob({ keys: [o.key], prefix })}
                     >
                       <Icon name={o.track_id ? 'refresh' : 'add_circle'} size={16} />
@@ -866,8 +871,8 @@
                         href={o.download_url}
                         target="_blank"
                         rel="noopener"
-                        title={`Unduh ${o.name}`}
-                        aria-label={`Unduh ${o.name}`}
+                        title={tr(`Download ${o.name}`, `Unduh ${o.name}`)}
+                        aria-label={tr(`Download ${o.name}`, `Unduh ${o.name}`)}
                       >
                         <Icon name="download" size={16} />
                       </a>
@@ -876,8 +881,8 @@
                       type="button"
                       class="icon-btn icon-btn--ghost icon-btn--danger-hover"
                       disabled={jobRunning || deleting}
-                      title={`Hapus ${o.name}`}
-                      aria-label={`Hapus ${o.name}`}
+                      title={tr(`Delete ${o.name}`, `Hapus ${o.name}`)}
+                      aria-label={tr(`Delete ${o.name}`, `Hapus ${o.name}`)}
                       onclick={() => openDeleteSingle(o)}
                     >
                       <Icon name="delete" size={16} />
@@ -904,8 +909,8 @@
                 <button
                   type="button"
                   class="icon-btn icon-btn--sm"
-                  title={`Buka folder ${f.name}`}
-                  aria-label={`Buka folder ${f.name}`}
+                  title={tr(`Open folder ${f.name}`, `Buka folder ${f.name}`)}
+                  aria-label={tr(`Open folder ${f.name}`, `Buka folder ${f.name}`)}
                   onclick={() => void load(f.path, statusFilter, '')}
                 >
                   <Icon name="folder_open" size={16} />
@@ -923,7 +928,7 @@
                     class="storage-check"
                     type="checkbox"
                     checked={selected.includes(o.key)}
-                    aria-label={`Pilih ${o.name}`}
+                    aria-label={tr(`Select ${o.name}`, `Pilih ${o.name}`)}
                     onchange={(e) => toggleOne(o.key, (e.currentTarget as HTMLInputElement).checked)}
                   />
                   {#if o.cover_hash}
@@ -937,15 +942,15 @@
                   <span class="key-card__name">{o.title || o.name}</span>
                 </label>
                 {#if o.track_id}
-                  <Badge label="Terindeks" tone="success" small />
+                  <Badge label={tr('Indexed', 'Terindeks')} tone="success" small />
                 {:else}
-                  <Badge label="Belum" tone="neutral" small />
+                  <Badge label={tr('Unindexed', 'Belum')} tone="neutral" small />
                 {/if}
               </div>
               {#if o.artist || o.album}
                 <span class="t-body-md muted">
                   {[o.artist, o.album].filter(Boolean).join(' · ')}
-                  {#if o.meta_source === 'inferred'} (deteksi nama){/if}
+                  {#if o.meta_source === 'inferred'} ({tr('from filename', 'deteksi nama')}){/if}
                 </span>
               {/if}
               <div class="key-card__foot">
@@ -957,8 +962,8 @@
                     type="button"
                     class="icon-btn icon-btn--sm"
                     disabled={jobRunning || startingJob}
-                    title={o.track_id ? 'Indeks ulang' : 'Indeks ke katalog'}
-                    aria-label={o.track_id ? `Indeks ulang ${o.name}` : `Indeks ${o.name}`}
+                    title={o.track_id ? tr('Re-index', 'Indeks ulang') : tr('Index to catalog', 'Indeks ke katalog')}
+                    aria-label={o.track_id ? tr(`Re-index ${o.name}`, `Indeks ulang ${o.name}`) : tr(`Index ${o.name}`, `Indeks ${o.name}`)}
                     onclick={() => void startStorageJob({ keys: [o.key], prefix })}
                   >
                     <Icon name={o.track_id ? 'refresh' : 'add_circle'} size={16} />
@@ -969,8 +974,8 @@
                       href={o.download_url}
                       target="_blank"
                       rel="noopener"
-                      title={`Unduh ${o.name}`}
-                      aria-label={`Unduh ${o.name}`}
+                      title={tr(`Download ${o.name}`, `Unduh ${o.name}`)}
+                      aria-label={tr(`Download ${o.name}`, `Unduh ${o.name}`)}
                     >
                       <Icon name="download" size={16} />
                     </a>
@@ -979,8 +984,8 @@
                     type="button"
                     class="icon-btn icon-btn--sm icon-btn--danger-hover"
                     disabled={jobRunning || deleting}
-                    title={`Hapus ${o.name}`}
-                    aria-label={`Hapus ${o.name}`}
+                    title={tr(`Delete ${o.name}`, `Hapus ${o.name}`)}
+                    aria-label={tr(`Delete ${o.name}`, `Hapus ${o.name}`)}
                     onclick={() => openDeleteSingle(o)}
                   >
                     <Icon name="delete" size={16} />
@@ -999,7 +1004,7 @@
             onclick={() => void startStorageJob({ keys: selected, prefix })}
           >
             <Icon name="check" size={15} />
-            <span>Indeks terpilih ({selected.length})</span>
+            <span>{tr('Index selected', 'Indeks terpilih')} ({selected.length})</span>
           </button>
           <button
             type="button"
@@ -1007,7 +1012,7 @@
             disabled={data.count_belum === 0 || jobRunning || startingJob}
             onclick={() => void startStorageJob({ mode: 'belum', prefix })}
           >
-            Indeks semua yang belum ({data.count_belum})
+            {tr('Index all unindexed', 'Indeks semua yang belum')} ({data.count_belum})
           </button>
           <button
             type="button"
@@ -1016,7 +1021,7 @@
             onclick={openDeleteSelected}
           >
             <Icon name="delete" size={15} />
-            <span>Hapus terpilih ({selected.length})</span>
+            <span>{tr('Delete selected', 'Hapus terpilih')} ({selected.length})</span>
           </button>
           {#if data.next}
             <button
@@ -1024,17 +1029,17 @@
               class="btn btn--secondary btn--sm"
               onclick={() => void load(prefix, statusFilter, data?.next ?? '')}
             >
-              Halaman berikutnya
+              {tr('Next page', 'Halaman berikutnya')}
             </button>
           {/if}
         </div>
       {:else}
         <EmptyState
           icon="folder_open"
-          title={searchQuery.trim() ? 'Tidak ada hasil cocok' : 'Tidak ada objek'}
+          title={searchQuery.trim() ? tr('No matching results', 'Tidak ada hasil cocok') : tr('No objects', 'Tidak ada objek')}
           text={searchQuery.trim()
-            ? 'Coba ubah kata kunci pencarian judul, artis, atau album.'
-            : 'Tarik & lepas file FLAC/M4A/ALAC ke kotak unggah di atas untuk langsung mengisi pustaka.'}
+            ? tr('Try adjusting your search query for title, artist, or album.', 'Coba ubah kata kunci pencarian judul, artis, atau album.')
+            : tr('Drag & drop FLAC/M4A/ALAC files into the upload box above to populate the library.', 'Tarik & lepas file FLAC/M4A/ALAC ke kotak unggah di atas untuk langsung mengisi pustaka.')}
         />
       {/if}
     </section>
@@ -1043,11 +1048,11 @@
   <ConfirmDialog
     open={Boolean(deleteTargets && deleteTargets.length > 0)}
     title={deleteTargets && deleteTargets.length > 1
-      ? `Hapus ${deleteTargets.length} berkas permanen?`
-      : 'Hapus berkas permanen?'}
-    message="Berkas akan dihapus dari bucket R2 beserta entri katalog SQLite (sampul yang tidak lagi terpakai ikut dibersihkan). Tindakan ini tidak dapat dibatalkan."
+      ? tr(`Permanently delete ${deleteTargets.length} files?`, `Hapus ${deleteTargets.length} berkas permanen?`)
+      : tr('Permanently delete file?', 'Hapus berkas permanen?')}
+    message={tr('Files will be deleted from the R2 bucket along with their SQLite catalog entries (unused covers are also cleaned up). This action cannot be undone.', 'Berkas akan dihapus dari bucket R2 beserta entri katalog SQLite (sampul yang tidak lagi terpakai ikut dibersihkan). Tindakan ini tidak dapat dibatalkan.')}
     details={deleteTargets ? deleteDialogDetails(deleteTargets) : []}
-    confirmLabel="Hapus permanen"
+    confirmLabel={tr('Delete permanently', 'Hapus permanen')}
     destructive
     busy={deleting}
     onConfirm={confirmDelete}
@@ -1057,10 +1062,13 @@
   />
   <ModalDialog
     open={Boolean(organizePreview)}
-    title="Auto-sync folder Artis / Album"
+    title={tr('Auto-sync Artist / Album folders', 'Auto-sync folder Artis / Album')}
     subtitle={organizePreview && organizePreview.pending_count > 0
-      ? `${organizePreview.pending_count} dari ${organizePreview.total_tracks} lagu terindeks belum masuk struktur folder Artis / Album.`
-      : 'Seluruh lagu terindeks sudah tersusun rapi di folder Artis / Album.'}
+      ? tr(
+          `${organizePreview.pending_count} of ${organizePreview.total_tracks} indexed tracks are not yet organized into Artist / Album folders.`,
+          `${organizePreview.pending_count} dari ${organizePreview.total_tracks} lagu terindeks belum masuk struktur folder Artis / Album.`,
+        )
+      : tr('All indexed tracks are already organized into Artist / Album folders.', 'Seluruh lagu terindeks sudah tersusun rapi di folder Artis / Album.')}
     icon="folder_open"
     size="md"
     onClose={() => {
@@ -1069,7 +1077,7 @@
   >
     {#if organizePreview && organizePreview.pending_count > 0}
       <p class="t-body-md muted" style="margin-bottom:12px">
-        Pemindahan dijalankan langsung di sisi Cloudflare R2 (tanpa mengunduh ulang lewat VPS). ID lagu &amp; sampul tetap sama.
+        {tr('Moves run server-side on Cloudflare R2 without re-downloading through the VPS. Track IDs and covers remain unchanged.', 'Pemindahan dijalankan langsung di sisi Cloudflare R2 (tanpa mengunduh ulang lewat VPS). ID lagu & sampul tetap sama.')}
       </p>
       <ul class="job-items" style="max-height:240px;margin-bottom:16px">
         {#each organizePreview.pending.slice(0, 12) as mv (mv.track_id)}
@@ -1083,7 +1091,7 @@
       </ul>
       {#if organizePreview.pending_count > 12}
         <p class="t-label-sm muted" style="margin-bottom:12px">
-          … dan {organizePreview.pending_count - 12} berkas lainnya.
+          {tr(`… and ${organizePreview.pending_count - 12} more files.`, `… dan ${organizePreview.pending_count - 12} berkas lainnya.`)}
         </p>
       {/if}
       <div class="modal__footer">
@@ -1093,7 +1101,7 @@
           disabled={startingJob}
           onclick={() => (organizePreview = null)}
         >
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button
           type="button"
@@ -1102,16 +1110,16 @@
           onclick={() => void runOrganizeFromDialog()}
         >
           <Icon name="check" size={15} />
-          <span>{startingJob ? 'Memulai...' : `Mulai auto-sync (${organizePreview.pending_count})`}</span>
+          <span>{startingJob ? tr('Starting...', 'Memulai...') : tr(`Start auto-sync (${organizePreview.pending_count})`, `Mulai auto-sync (${organizePreview.pending_count})`)}</span>
         </button>
       </div>
     {:else if organizePreview}
       <p class="t-body-md muted" style="margin-bottom:16px">
-        {organizePreview.already_organized} lagu sudah berada di folder yang sesuai.
+        {tr(`${organizePreview.already_organized} tracks are already in the correct folders.`, `${organizePreview.already_organized} lagu sudah berada di folder yang sesuai.`)}
       </p>
       <div class="modal__footer">
         <button type="button" class="btn btn--primary" onclick={() => (organizePreview = null)}>
-          Tutup
+          {tr('Close', 'Tutup')}
         </button>
       </div>
     {/if}

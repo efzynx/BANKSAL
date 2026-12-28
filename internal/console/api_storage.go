@@ -93,6 +93,21 @@ func (s *server) handleAPIStorageList(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusBadGateway, apiError{Error: "storage list failed", Detail: err.Error()})
 		return
 	}
+	if !vm.Available && vm.Reason != "" {
+		if s.blob == nil || !s.cfg.R2Configured() {
+			vm.Reason = trReq(
+				r,
+				"Storage explorer is only available when R2 is configured. In disk mode, files are read directly from this machine without object keys.",
+				"Penjelajah hanya tersedia saat R2 terkonfigurasi. Pada mode disk, berkas dibaca dari mesin ini dan tidak punya kunci objek.",
+			)
+		} else if _, ok := s.blob.(storage.Browser); !ok {
+			vm.Reason = trReq(
+				r,
+				"The active storage backend does not support browsing (not R2).",
+				"Storage yang aktif tidak mendukung penelusuran (bukan R2).",
+			)
+		}
+	}
 	var r2Usage *apiR2StorageUsage
 	if u, err := s.r2StorageUsage(); err != nil {
 		slogError(r, err)
@@ -159,7 +174,7 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Penghapusan objek hanya tersedia saat R2 terkonfigurasi.",
+			Detail: trReq(r, "Object deletion is only available when R2 is configured.", "Penghapusan objek hanya tersedia saat R2 terkonfigurasi."),
 		})
 		return
 	}
@@ -184,7 +199,7 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 		if !ok {
 			writeJSON(w, http.StatusServiceUnavailable, apiError{
 				Error:  "storage delete unsupported",
-				Detail: "Storage yang aktif tidak mendukung penghapusan objek.",
+				Detail: trReq(r, "The active storage backend does not support object deletion.", "Storage yang aktif tidak mendukung penghapusan objek."),
 			})
 			return
 		}
@@ -196,15 +211,19 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "keys required",
 			Field:  "keys",
-			Detail: "Pilih minimal satu berkas untuk dihapus.",
+			Detail: trReq(r, "Select at least one file to delete.", "Pilih minimal satu berkas untuk dihapus."),
 		})
 		return
 	}
 	if len(keys) > apiMaxDeleteKeys {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "too many keys",
-			Field:  "keys",
-			Detail: fmt.Sprintf("Maksimal %d berkas dalam satu permintaan hapus.", apiMaxDeleteKeys),
+			Error: "too many keys",
+			Field: "keys",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("At most %d files per delete request.", apiMaxDeleteKeys),
+				fmt.Sprintf("Maksimal %d berkas dalam satu permintaan hapus.", apiMaxDeleteKeys),
+			),
 		})
 		return
 	}
@@ -213,7 +232,7 @@ func (s *server) handleAPIStorageDelete(w http.ResponseWriter, r *http.Request, 
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid key",
 				Field:  "keys",
-				Detail: "Key objek tidak boleh memuat '..'.",
+				Detail: trReq(r, "Object keys must not contain '..'.", "Key objek tidak boleh memuat '..'."),
 			})
 			return
 		}
@@ -683,7 +702,7 @@ func (s *server) handleAPIStorageIndexStart(w http.ResponseWriter, r *http.Reque
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusConflict, apiError{
 			Error:  "storage unavailable",
-			Detail: "Penjelajah hanya tersedia saat R2 terkonfigurasi.",
+			Detail: trReq(r, "Storage explorer is only available when R2 is configured.", "Penjelajah hanya tersedia saat R2 terkonfigurasi."),
 		})
 		return
 	}
@@ -713,14 +732,18 @@ func (s *server) handleAPIStorageIndexStart(w http.ResponseWriter, r *http.Reque
 	if len(unique) == 0 {
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "no keys provided",
-			Detail: "Tidak ada objek yang dipilih atau belum terindeks.",
+			Detail: trReq(r, "No objects selected or remaining unindexed.", "Tidak ada objek yang dipilih atau belum terindeks."),
 		})
 		return
 	}
 	if len(unique) > apiMaxIndexJobKeys {
 		writeJSON(w, http.StatusBadRequest, apiError{
-			Error:  "too many keys",
-			Detail: fmt.Sprintf("Maksimal %d objek dalam satu job indeks.", apiMaxIndexJobKeys),
+			Error: "too many keys",
+			Detail: trReq(
+				r,
+				fmt.Sprintf("At most %d objects per indexing job.", apiMaxIndexJobKeys),
+				fmt.Sprintf("Maksimal %d objek dalam satu job indeks.", apiMaxIndexJobKeys),
+			),
 		})
 		return
 	}
@@ -730,7 +753,7 @@ func (s *server) handleAPIStorageIndexStart(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":  "job already running",
 			"job_id": existingID,
-			"detail": "Masih ada proses indeks yang sedang berjalan untuk sesi ini.",
+			"detail": trReq(r, "An indexing job is already running for this session.", "Masih ada proses indeks yang sedang berjalan untuk sesi ini."),
 		})
 		return
 	}
@@ -855,14 +878,14 @@ func (s *server) handleAPIStorageOrganizePreview(w http.ResponseWriter, r *http.
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Auto-sync folder hanya tersedia saat R2 terkonfigurasi.",
+			Detail: trReq(r, "Folder auto-sync is only available when R2 is configured.", "Auto-sync folder hanya tersedia saat R2 terkonfigurasi."),
 		})
 		return
 	}
 	if _, ok := s.blob.(storage.Copier); !ok {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage copy unsupported",
-			Detail: "Storage aktif tidak mendukung pemindahan objek sisi server.",
+			Detail: trReq(r, "The active storage backend does not support server-side object moves.", "Storage aktif tidak mendukung pemindahan objek sisi server."),
 		})
 		return
 	}
@@ -902,7 +925,7 @@ func (s *server) handleAPIStorageOrganizeStart(w http.ResponseWriter, r *http.Re
 	if s.blob == nil || !s.cfg.R2Configured() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "storage unavailable",
-			Detail: "Auto-sync folder hanya tersedia saat R2 terkonfigurasi.",
+			Detail: trReq(r, "Folder auto-sync is only available when R2 is configured.", "Auto-sync folder hanya tersedia saat R2 terkonfigurasi."),
 		})
 		return
 	}
@@ -942,7 +965,7 @@ func (s *server) handleAPIStorageOrganizeStart(w http.ResponseWriter, r *http.Re
 			"already_organized": true,
 			"total_tracks":      total,
 			"already_count":     alreadyOK,
-			"message":           "Semua lagu terindeks sudah rapi di folder Artis / Album.",
+			"message":           trReq(r, "All indexed tracks are already organized into Artist / Album folders.", "Semua lagu terindeks sudah rapi di folder Artis / Album."),
 		})
 		return
 	}
@@ -954,7 +977,7 @@ func (s *server) handleAPIStorageOrganizeStart(w http.ResponseWriter, r *http.Re
 	if existingID != "" {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":  "job already running",
-			"detail": "Masih ada job penyimpanan yang berjalan di sesi ini. Tunggu selesai atau batalkan dulu.",
+			"detail": trReq(r, "A storage job is already running for this session. Wait for it to finish or cancel it first.", "Masih ada job penyimpanan yang berjalan di sesi ini. Tunggu selesai atau batalkan dulu."),
 			"job_id": existingID,
 		})
 		return
@@ -1094,13 +1117,13 @@ type storageVM struct {
 func (s *server) storagePage(ctx context.Context, prefix, token, status string) (*storageVM, error) {
 	vm := &storageVM{Prefix: prefix, Available: false, Status: status}
 	if s.blob == nil || !s.cfg.R2Configured() {
-		vm.Reason = "Penjelajah hanya tersedia saat R2 terkonfigurasi. " +
-			"Pada mode disk, berkas dibaca dari mesin ini dan tidak punya kunci objek."
+		vm.Reason = "Storage explorer is only available when R2 is configured. " +
+			"In disk mode, files are read directly from this machine without object keys."
 		return vm, nil
 	}
 	browser, ok := s.blob.(storage.Browser)
 	if !ok {
-		vm.Reason = "Storage yang aktif tidak mendukung penelusuran (bukan R2)."
+		vm.Reason = "The active storage backend does not support browsing (not R2)."
 		return vm, nil
 	}
 

@@ -2,6 +2,7 @@
   import CompanionPlayerSheet from './CompanionPlayerSheet.svelte';
   import Icon from './Icon.svelte';
   import { formatDuration } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
   import { player, playTrack, removeFromQueue, clearQueue } from '../lib/player.svelte';
 
   function closeQueue() {
@@ -16,8 +17,8 @@
 
 <CompanionPlayerSheet
   open={player.queueOpen}
-  ariaLabel="Antrean putar"
-  emptyTitle="Antrean Putar"
+  ariaLabel={tr('Playback queue', 'Antrean putar')}
+  emptyTitle={tr('Play Queue', 'Antrean Putar')}
   switchTarget="lyrics"
   onClose={closeQueue}
   onSwitch={switchToLyrics}
@@ -29,14 +30,14 @@
         class="btn btn--ghost companion-clear-btn"
         onclick={clearQueue}
       >
-        Bersihkan
+        {tr('Clear', 'Bersihkan')}
       </button>
     {/if}
   {/snippet}
 
   <div class="queue-drawer__list album-detail-list">
     {#if player.queue.length === 0}
-      <p class="muted" style="padding:28px 16px;text-align:center;">Belum ada lagu di antrean.</p>
+      <p class="muted" style="padding:28px 16px;text-align:center;">{tr('Your queue is empty.', 'Belum ada lagu di antrean.')}</p>
     {:else}
       {#each player.queue as item, idx (`${item.id}-${idx}`)}
         {@const isCurrent = idx === player.queueIndex}
@@ -47,7 +48,7 @@
           <button
             type="button"
             class="album-track-num"
-            aria-label={`Putar antrean ${idx + 1}: ${item.title}`}
+            aria-label={tr(`Play queue item ${idx + 1}: ${item.title}`, `Putar antrean ${idx + 1}: ${item.title}`)}
             onclick={() => void playTrack(item, player.queue)}
           >
             {#if isCurrent && player.playing}
@@ -68,7 +69,7 @@
           <button
             type="button"
             class="tactile-icon-btn"
-            aria-label={`Hapus ${item.title} dari antrean`}
+            aria-label={tr(`Remove ${item.title} from queue`, `Hapus ${item.title} dari antrean`)}
             onclick={() => removeFromQueue(idx)}
           >
             <Icon name="close" size={15} />

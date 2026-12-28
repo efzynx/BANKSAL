@@ -5,6 +5,7 @@
   import { player, togglePlay, toggleTrackFavorite } from '../lib/player.svelte';
   import { isTrackOffline, saveTrackOffline, removeTrackOffline } from '../lib/offline.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   interface Props {
     open: boolean;
@@ -58,13 +59,13 @@
     if (!cur) return;
     if (cached) {
       await removeTrackOffline(cur.id);
-      showToast('Dihapus dari cache offline.', 'info');
+      showToast(tr('Removed from offline cache.', 'Dihapus dari cache offline.'), 'info');
     } else {
       try {
         await saveTrackOffline(cur);
-        showToast('Track disimpan untuk putar offline.', 'success');
+        showToast(tr('Track saved for offline playback.', 'Track disimpan untuk putar offline.'), 'success');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Gagal menyimpan offline.', 'error');
+        showToast(err instanceof Error ? err.message : tr('Failed to save offline.', 'Gagal menyimpan offline.'), 'error');
       }
     }
   }
@@ -84,7 +85,7 @@
       <button
         type="button"
         class="now-topbar__btn"
-        aria-label={`Tutup ${ariaLabel.toLowerCase()}`}
+        aria-label={tr(`Close ${ariaLabel.toLowerCase()}`, `Tutup ${ariaLabel.toLowerCase()}`)}
         onclick={onClose}
       >
         <Icon name="chevron_left" size={20} />
@@ -105,7 +106,7 @@
           type="button"
           class="tactile-round companion-hero__btn"
           class:tactile-round--active={cur.favorite}
-          aria-label={cur.favorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
+          aria-label={cur.favorite ? tr('Remove from favorites', 'Hapus dari favorit') : tr('Add to favorites', 'Tambah ke favorit')}
           aria-pressed={cur.favorite}
           onclick={() => void toggleTrackFavorite(cur)}
         >
@@ -114,7 +115,7 @@
 
         <div class="companion-hero__cover">
           {#if coverSrc}
-            <img src={coverSrc} alt={`Sampul ${cur.album || cur.title}`} />
+            <img src={coverSrc} alt={tr(`Cover ${cur.album || cur.title}`, `Sampul ${cur.album || cur.title}`)} />
           {:else}
             <div class="album-card__fallback">
               <Icon name="album" size={40} />
@@ -126,7 +127,7 @@
           type="button"
           class="tactile-round companion-hero__btn"
           class:tactile-round--active={cached}
-          aria-label={cached ? 'Hapus cache offline lagu' : 'Unduh lagu offline'}
+          aria-label={cached ? tr('Remove offline copy', 'Hapus cache offline lagu') : tr('Download for offline', 'Unduh lagu offline')}
           aria-pressed={cached}
           onclick={() => void handleOfflineToggle()}
         >
@@ -144,7 +145,7 @@
         <button
           type="button"
           class="companion-mini-bar__track"
-          title="Kembali ke tampilan putar utama"
+          title={tr('Return to now playing', 'Kembali ke tampilan putar utama')}
           onclick={onClose}
         >
           <span class="companion-mini-bar__thumb">
@@ -161,7 +162,7 @@
           <button
             type="button"
             class="tactile-icon-btn"
-            aria-label={switchTarget === 'lyrics' ? 'Buka lirik lagu' : 'Buka antrean putar'}
+            aria-label={switchTarget === 'lyrics' ? tr('Open lyrics', 'Buka lirik lagu') : tr('Open play queue', 'Buka antrean putar')}
             onclick={onSwitch}
           >
             <Icon name={switchTarget === 'lyrics' ? 'lyrics' : 'queue_music'} size={18} />
@@ -169,7 +170,7 @@
           <button
             type="button"
             class="tactile-icon-btn companion-mini-bar__play"
-            aria-label={player.playing ? 'Jeda lagu' : 'Putar lagu'}
+            aria-label={player.playing ? tr('Pause track', 'Jeda lagu') : tr('Play track', 'Putar lagu')}
             onclick={() => void togglePlay()}
           >
             <Icon name={player.playing ? 'pause' : 'play'} size={19} />

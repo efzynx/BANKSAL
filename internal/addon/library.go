@@ -250,6 +250,11 @@ func (s *Server) handleStreamLocal(w http.ResponseWriter, r *http.Request, key *
 	if booked := s.limits.Book(ipHash, key, id); usedPresign && booked && t.SizeBytes > 0 {
 		s.limits.AddBytes(ipHash, key, t.SizeBytes)
 	}
+	if r.Method != http.MethodHead && s.db != nil {
+		if _, recErr := store.RecordAddonStreamEvent(s.db, key.ID, key.UserID, ipHash, t.ID, t.DurationMS, s.now()); recErr != nil {
+			slog.Warn("addon: catat stream event gagal", "id", id, "err", recErr.Error())
+		}
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 

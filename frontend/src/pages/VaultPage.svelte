@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import AppShell from '../components/AppShell.svelte';
   import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
@@ -22,6 +23,7 @@
   import { loadSession } from '../lib/session.svelte';
   import { navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   type VaultTab = 'vault' | 'byo' | 'clients';
   let tab = $state<VaultTab>('vault');
@@ -74,13 +76,24 @@
   let bulkVisibility = $state<'private' | 'public_stream' | 'public_download'>('private');
   let visBusy = $state(false);
   let confirmPublicDownload = $state(false);
+  let vaultSearch = $state('');
   let serverVaultCount = $derived(vaultTracks.filter((t) => !t.storage_id).length);
   let byoVaultCount = $derived(vaultTracks.filter((t) => Boolean(t.storage_id)).length);
   let filteredVaultTracks = $derived.by(() => {
-    if (vaultFilter === 'server') return vaultTracks.filter((t) => !t.storage_id);
-    if (vaultFilter === 'byo') return vaultTracks.filter((t) => Boolean(t.storage_id));
-    return vaultTracks;
+    const q = vaultSearch.trim().toLowerCase();
+    return vaultTracks.filter((t) => {
+      if (vaultFilter === 'server' && t.storage_id) return false;
+      if (vaultFilter === 'byo' && !t.storage_id) return false;
+      if (!q) return true;
+      return (
+        (t.title || '').toLowerCase().includes(q) ||
+        (t.artist || '').toLowerCase().includes(q) ||
+        (t.album || '').toLowerCase().includes(q) ||
+        (t.album_artist || '').toLowerCase().includes(q)
+      );
+    });
   });
+  let vaultSearching = $derived(vaultSearch.trim().length > 0);
   let allSelected = $derived(
     filteredVaultTracks.length > 0 && filteredVaultTracks.every((t) => selectedIds.includes(t.id)),
   );
@@ -96,14 +109,30 @@
   type VaultAlbumFolder = { album: string; tracks: ApiPlayerTrack[] };
   type VaultArtistFolder = { artist: string; albums: VaultAlbumFolder[]; tracks: ApiPlayerTrack[] };
 
-  let collapsedArtists = $state<Record<string, boolean>>({});
-  let collapsedAlbums = $state<Record<string, boolean>>({});
+  let expandedArtists = $state<Record<string, boolean>>({});
+  let expandedAlbums = $state<Record<string, boolean>>({});
+  let searchCollapsedArtists = $state<Record<string, boolean>>({});
+  let searchCollapsedAlbums = $state<Record<string, boolean>>({});
+  let prevVaultSearch = '';
+
+  $effect(() => {
+    const q = vaultSearch.trim();
+    if (q !== prevVaultSearch) {
+      prevVaultSearch = q;
+      searchCollapsedArtists = {};
+      searchCollapsedAlbums = {};
+      untrack(() => {
+        const visible = new Set(filteredVaultTracks.map((t) => t.id));
+        selectedIds = selectedIds.filter((id) => visible.has(id));
+      });
+    }
+  });
 
   function groupVaultFolders(tracks: ApiPlayerTrack[]): VaultArtistFolder[] {
     const byArtist = new Map<string, Map<string, ApiPlayerTrack[]>>();
     for (const t of tracks) {
       const artist = (t.album_artist || t.artist || 'Unknown Artist').trim() || 'Unknown Artist';
-      const album = (t.album || 'Single / Tanpa Album').trim() || 'Single / Tanpa Album';
+      const album = (t.album || tr('Single / No Album', 'Single / Tanpa Album')).trim() || tr('Single / No Album', 'Single / Tanpa Album');
       if (!byArtist.has(artist)) byArtist.set(artist, new Map());
       const byAlbum = byArtist.get(artist)!;
       if (!byAlbum.has(album)) byAlbum.set(album, []);
@@ -126,12 +155,28 @@
     return `${artist}|||${album}`;
   }
 
+  function isArtistExpanded(name: string): boolean {
+    return vaultSearching ? !searchCollapsedArtists[name] : Boolean(expandedArtists[name]);
+  }
+
+  function isAlbumExpanded(key: string): boolean {
+    return vaultSearching ? !searchCollapsedAlbums[key] : Boolean(expandedAlbums[key]);
+  }
+
   function toggleArtist(name: string) {
-    collapsedArtists = { ...collapsedArtists, [name]: !collapsedArtists[name] };
+    if (vaultSearching) {
+      searchCollapsedArtists = { ...searchCollapsedArtists, [name]: !searchCollapsedArtists[name] };
+    } else {
+      expandedArtists = { ...expandedArtists, [name]: !expandedArtists[name] };
+    }
   }
 
   function toggleAlbum(key: string) {
-    collapsedAlbums = { ...collapsedAlbums, [key]: !collapsedAlbums[key] };
+    if (vaultSearching) {
+      searchCollapsedAlbums = { ...searchCollapsedAlbums, [key]: !searchCollapsedAlbums[key] };
+    } else {
+      expandedAlbums = { ...expandedAlbums, [key]: !expandedAlbums[key] };
+    }
   }
 
   function groupAllSelected(tracks: ApiPlayerTrack[]): boolean {
@@ -149,7 +194,7 @@
 
   function visLabel(v?: string): string {
     if (v === 'public_stream') return 'Stream-only';
-    if (v === 'public_download') return 'Boleh download';
+    if (v === 'public_download') return tr('Downloadable', 'Boleh download');
     return 'Private';
   }
 
@@ -209,7 +254,7 @@
     if (selectedIds.length === 0 || visBusy) return;
     if (selectedHasBYO && bulkVisibility === 'public_stream') {
       bulkVisibility = 'private';
-      showToast('Lagu di BYO R2 hanya mendukung Private atau Public download.', 'error');
+      showToast(tr('BYO R2 tracks only support Private or Public download.', 'Lagu di BYO R2 hanya mendukung Private atau Public download.'), 'error');
       return;
     }
     if (bulkVisibility === 'public_download') {
@@ -224,12 +269,12 @@
     visBusy = true;
     try {
       const res = await api.setVaultVisibility(selectedIds, visibility);
-      showToast(`${res.updated} track diubah ke ${visLabel(res.visibility)}.`, 'success');
+      showToast(tr(`${res.updated} tracks updated to ${visLabel(res.visibility)}.`, `${res.updated} track diubah ke ${visLabel(res.visibility)}.`), 'success');
       selectedIds = [];
       confirmPublicDownload = false;
       await reloadVaultTracksOnly();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal mengubah visibilitas.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to update visibility.', 'Gagal mengubah visibilitas.'), 'error');
     } finally {
       visBusy = false;
     }
@@ -287,7 +332,7 @@
   let hasVerifiedByo = $derived(byoStorages.some((s) => s.status === 'verified'));
 
   function storageLabelFor(id: string): string {
-    if (!id) return 'Vault Server';
+    if (!id) return tr('Server Vault', 'Vault Server');
     const found = byoStorages.find((s) => s.id === id);
     return found ? `BYO R2 · ${found.label || found.bucket}` : 'BYO R2';
   }
@@ -405,7 +450,7 @@
         uploadTargetId = '';
         uploadTargetMissing = true;
         uploadTargetTouched = true;
-        showToast('Bucket BYO R2 yang sebelumnya dipilih sudah tidak tersedia. Pilih tujuan unggah baru.', 'warning');
+        showToast(tr('The previously selected BYO R2 bucket is no longer available. Choose a new upload destination.', 'Bucket BYO R2 yang sebelumnya dipilih sudah tidak tersedia. Pilih tujuan unggah baru.'), 'warning');
       }
       if (
         !uploadTargetTouched &&
@@ -422,7 +467,7 @@
         void loadActiveByoTracks('');
       }
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat Vault Pribadi.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load Personal Vault.', 'Gagal memuat Vault Pribadi.');
     } finally {
       finishListRequest();
       loading = false;
@@ -511,7 +556,7 @@
 
   function retryUploadItem(id: string) {
     if (uploading) {
-      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      showToast(tr('Wait for the current upload to finish or cancel it first.', 'Tunggu unggahan sebelumnya selesai atau batalkan dulu.'), 'warning');
       return;
     }
     const item = uploadItems.find((it) => it.id === id);
@@ -532,7 +577,7 @@
   function formatSpeed(bps?: number): string {
     if (!bps || bps <= 0) return '';
     if (bps >= 1024 * 1024) {
-      return `${(bps / (1024 * 1024)).toFixed(1).replace('.', ',')} MB/s`;
+      return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
     }
     return `${Math.round(bps / 1024)} KB/s`;
   }
@@ -540,45 +585,47 @@
   function uploadItemLabel(item: VaultUploadItem): string {
     switch (item.status) {
       case 'queued':
-        return 'Antre';
+        return tr('Queued', 'Antre');
       case 'uploading': {
         const spd = formatSpeed(item.speedBps);
-        return spd ? `Mengunggah ${uploadItemPercent(item)}% · ${spd}` : `Mengunggah ${uploadItemPercent(item)}%`;
+        return spd
+          ? tr(`Uploading ${uploadItemPercent(item)}% · ${spd}`, `Mengunggah ${uploadItemPercent(item)}% · ${spd}`)
+          : tr(`Uploading ${uploadItemPercent(item)}%`, `Mengunggah ${uploadItemPercent(item)}%`);
       }
       case 'indexing':
-        return 'Mengindeks & menyimpan...';
+        return tr('Indexing & saving...', 'Mengindeks & menyimpan...');
       case 'ok':
-        return 'Selesai';
+        return tr('Done', 'Selesai');
       case 'canceled':
-        return 'Dibatalkan';
+        return tr('Cancelled', 'Dibatalkan');
       case 'failed':
-        return item.error || 'Gagal';
+        return item.error || tr('Failed', 'Gagal');
     }
   }
 
   async function uploadFiles(files: FileList | File[], explicitTargetId?: string) {
     if (uploading) {
-      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      showToast(tr('Wait for the current upload to finish or cancel it first.', 'Tunggu unggahan sebelumnya selesai atau batalkan dulu.'), 'warning');
       return;
     }
     const list = Array.from(files).filter((f) =>
       /\.(flac|m4a|mp4|mp3|ogg|opus|wav)$/i.test(f.name),
     );
     if (list.length === 0) {
-      showToast('Pilih berkas audio yang didukung (FLAC, M4A, MP3, Opus, OGG, WAV).', 'warning');
+      showToast(tr('Choose supported audio files (FLAC, M4A, MP3, Opus, OGG, WAV).', 'Pilih berkas audio yang didukung (FLAC, M4A, MP3, Opus, OGG, WAV).'), 'warning');
       return;
     }
     const targetStorageId = explicitTargetId !== undefined ? explicitTargetId : uploadTargetId;
     if (explicitTargetId === undefined && uploadTargetMissing) {
-      showToast('Pilih tujuan unggah baru terlebih dahulu.', 'warning');
+      showToast(tr('Choose a new upload destination first.', 'Pilih tujuan unggah baru terlebih dahulu.'), 'warning');
       return;
     }
     if (targetStorageId && !byoActive) {
-      showToast('Fitur BYO R2 belum aktif pada akun ini.', 'error');
+      showToast(tr('BYO R2 is not enabled for this account.', 'Fitur BYO R2 belum aktif pada akun ini.'), 'error');
       return;
     }
     if (targetStorageId && !byoStorages.some((s) => s.id === targetStorageId)) {
-      showToast('Bucket BYO R2 tidak ditemukan.', 'error');
+      showToast(tr('BYO R2 bucket not found.', 'Bucket BYO R2 tidak ditemukan.'), 'error');
       return;
     }
     const targetLabel = storageLabelFor(targetStorageId);
@@ -718,7 +765,7 @@
           }
           target.speedBps = 0;
           target.status = 'failed';
-          target.error = err instanceof ApiError ? err.detail || err.message : 'Unggahan gagal';
+          target.error = err instanceof ApiError ? err.detail || err.message : tr('Upload failed', 'Unggahan gagal');
           failCount++;
         } finally {
           if (activeUploadAbort === ctrl) activeUploadAbort = null;
@@ -727,11 +774,11 @@
       }
 
       if (okCount > 0) {
-        showToast(`${okCount} berkas berhasil diunggah & diindeks ke ${targetLabel}.`, 'success');
+        showToast(tr(`${okCount} files uploaded & indexed to ${targetLabel}.`, `${okCount} berkas berhasil diunggah & diindeks ke ${targetLabel}.`), 'success');
         await loadAll();
         void loadSession();
       } else if (failCount > 0) {
-        showToast(`${failCount} berkas gagal diunggah ke ${targetLabel}.`, 'error');
+        showToast(tr(`${failCount} files failed to upload to ${targetLabel}.`, `${failCount} berkas gagal diunggah ke ${targetLabel}.`), 'error');
       }
     } finally {
       uploading = false;
@@ -747,7 +794,7 @@
     ev.preventDefault();
     dragOver = false;
     if (uploading) {
-      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      showToast(tr('Wait for the current upload to finish or cancel it first.', 'Tunggu unggahan sebelumnya selesai atau batalkan dulu.'), 'warning');
       return;
     }
     if (ev.dataTransfer?.files?.length) {
@@ -759,7 +806,7 @@
     ev.preventDefault();
     byoDragOver = false;
     if (uploading) {
-      showToast('Tunggu unggahan sebelumnya selesai atau batalkan dulu.', 'warning');
+      showToast(tr('Wait for the current upload to finish or cancel it first.', 'Tunggu unggahan sebelumnya selesai atau batalkan dulu.'), 'warning');
       return;
     }
     if (ev.dataTransfer?.files?.length && activeByoId) {
@@ -810,39 +857,39 @@
     const trackNoRaw = editTrackNo.trim();
 
     if (!title) {
-      editError = 'Judul lagu wajib diisi.';
+      editError = tr('Track title is required.', 'Judul lagu wajib diisi.');
       return;
     }
     if ([...title].length > 300) {
-      editError = 'Judul lagu maksimal 300 karakter.';
+      editError = tr('Track title must be at most 300 characters.', 'Judul lagu maksimal 300 karakter.');
       return;
     }
     if (!artist) {
-      editError = 'Nama artis wajib diisi.';
+      editError = tr('Artist name is required.', 'Nama artis wajib diisi.');
       return;
     }
     if ([...artist].length > 300) {
-      editError = 'Nama artis maksimal 300 karakter.';
+      editError = tr('Artist name must be at most 300 characters.', 'Nama artis maksimal 300 karakter.');
       return;
     }
     if ([...album].length > 300) {
-      editError = 'Nama album maksimal 300 karakter.';
+      editError = tr('Album name must be at most 300 characters.', 'Nama album maksimal 300 karakter.');
       return;
     }
     if ([...albumArtist].length > 300) {
-      editError = 'Album Artist maksimal 300 karakter.';
+      editError = tr('Album Artist must be at most 300 characters.', 'Album Artist maksimal 300 karakter.');
       return;
     }
 
     let trackNo: number | undefined;
     if (trackNoRaw) {
       if (!/^\d+$/.test(trackNoRaw)) {
-        editError = 'Nomor track harus berupa angka bulat positif.';
+        editError = tr('Track number must be a positive whole number.', 'Nomor track harus berupa angka bulat positif.');
         return;
       }
       const parsed = Number.parseInt(trackNoRaw, 10);
       if (!Number.isFinite(parsed) || parsed < 1 || parsed > 9999) {
-        editError = 'Nomor track harus antara 1 dan 9999.';
+        editError = tr('Track number must be between 1 and 9999.', 'Nomor track harus antara 1 dan 9999.');
         return;
       }
       trackNo = parsed;
@@ -897,9 +944,9 @@
       byoBucketTracks = byoBucketTracks.map((item) => (item.id === target.id ? nextTrack : item));
       updatePlayerTrackMetadata(nextTrack);
       editTrackTarget = null;
-      showToast('Metadata track Vault diperbarui.', 'success');
+      showToast(tr('Vault track metadata updated.', 'Metadata track Vault diperbarui.'), 'success');
     } catch (err) {
-      editError = err instanceof ApiError ? err.detail || err.message : 'Gagal memperbarui metadata track.';
+      editError = err instanceof ApiError ? err.detail || err.message : tr('Failed to update track metadata.', 'Gagal memperbarui metadata track.');
     } finally {
       editSaving = false;
     }
@@ -911,11 +958,11 @@
     deleteTrackTarget = null;
     try {
       await api.deleteVaultTracks([id]);
-      showToast('Track pribadi dihapus & kuota diperbarui.', 'info');
+      showToast(tr('Private track deleted and quota updated.', 'Track pribadi dihapus & kuota diperbarui.'), 'info');
       await loadAll();
       void loadSession();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to delete track.', 'Gagal menghapus track.'), 'error');
     }
   }
 
@@ -934,18 +981,18 @@
         for (const id of batch) deletedIds.add(id);
       }
       selectedIds = selectedIds.filter((id) => !deletedIds.has(id));
-      showToast(`${deleted} track pribadi dihapus & kuota diperbarui.`, 'info');
+      showToast(tr(`${deleted} private tracks deleted and quota updated.`, `${deleted} track pribadi dihapus & kuota diperbarui.`), 'info');
       await loadAll();
       void loadSession();
     } catch (err) {
       if (deletedIds.size > 0) {
         selectedIds = selectedIds.filter((id) => !deletedIds.has(id));
-        const detail = err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus sebagian track.';
-        showToast(`${deleted} track dihapus, lalu berhenti: ${detail}`, 'warning');
+        const detail = err instanceof ApiError ? err.detail || err.message : tr('Failed to delete some tracks.', 'Gagal menghapus sebagian track.');
+        showToast(tr(`${deleted} tracks deleted, then stopped: ${detail}`, `${deleted} track dihapus, lalu berhenti: ${detail}`), 'warning');
         await loadAll();
         void loadSession();
       } else {
-        showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menghapus track terpilih.', 'error');
+        showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to delete selected tracks.', 'Gagal menghapus track terpilih.'), 'error');
       }
     } finally {
       bulkDeleting = false;
@@ -972,10 +1019,10 @@
       byoPrefix = '';
       byoAccessKey = '';
       byoSecretKey = '';
-      showToast('Kredensial BYO R2 disimpan terenkripsi AES-256-GCM.', 'success');
+      showToast(tr('BYO R2 credentials saved encrypted with AES-256-GCM.', 'Kredensial BYO R2 disimpan terenkripsi AES-256-GCM.'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal menyimpan BYO R2.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to save BYO R2.', 'Gagal menyimpan BYO R2.'), 'error');
     } finally {
       byoSaving = false;
     }
@@ -985,10 +1032,10 @@
     byoTestingId = id;
     try {
       await api.testBYOStorage(id);
-      showToast('Koneksi ke bucket BYO R2 berhasil diverifikasi.', 'success');
+      showToast(tr('BYO R2 bucket connection verified.', 'Koneksi ke bucket BYO R2 berhasil diverifikasi.'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Koneksi BYO R2 gagal.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('BYO R2 connection failed.', 'Koneksi BYO R2 gagal.'), 'error');
     } finally {
       byoTestingId = '';
     }
@@ -998,7 +1045,7 @@
     try {
       const res = await api.syncBYOStorage(id);
       byoJob = res.job;
-      showToast('Sinkronisasi bucket BYO R2 dimulai.', 'info');
+      showToast(tr('BYO R2 bucket sync started.', 'Sinkronisasi bucket BYO R2 dimulai.'), 'info');
       if (byoPollTimer) clearInterval(byoPollTimer);
       byoPollTimer = setInterval(async () => {
         if (!byoJob) return;
@@ -1008,7 +1055,7 @@
           if (latest.status !== 'running') {
             if (byoPollTimer) clearInterval(byoPollTimer);
             byoPollTimer = null;
-            showToast(`Sinkronisasi BYO selesai (${latest.ok} berhasil).`, 'success');
+            showToast(tr(`BYO sync finished (${latest.ok} succeeded).`, `Sinkronisasi BYO selesai (${latest.ok} berhasil).`), 'success');
             await loadAll();
           }
         } catch {
@@ -1017,7 +1064,7 @@
         }
       }, 1500);
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal memulai sync BYO.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to start BYO sync.', 'Gagal memulai sync BYO.'), 'error');
     }
   }
 
@@ -1025,19 +1072,19 @@
     if (!byoJob) return;
     try {
       byoJob = await api.cancelBYOJob(byoJob.id);
-      showToast('Permintaan pembatalan sync BYO dikirim.', 'info');
+      showToast(tr('BYO sync cancellation requested.', 'Permintaan pembatalan sync BYO dikirim.'), 'info');
     } catch {
-      showToast('Gagal membatalkan sync BYO.', 'error');
+      showToast(tr('Failed to cancel BYO sync.', 'Gagal membatalkan sync BYO.'), 'error');
     }
   }
 
   async function handleDeleteBYO(id: string) {
     try {
       await api.deleteBYOStorage(id);
-      showToast('Koneksi BYO R2 dihapus.', 'info');
+      showToast(tr('BYO R2 connection removed.', 'Koneksi BYO R2 dihapus.'), 'info');
       await loadAll();
     } catch {
-      showToast('Gagal menghapus konfigurasi BYO R2.', 'error');
+      showToast(tr('Failed to remove BYO R2 configuration.', 'Gagal menghapus konfigurasi BYO R2.'), 'error');
     }
   }
 
@@ -1046,10 +1093,10 @@
     try {
       const res = await api.createSubsonicToken();
       revealedSubPass = res.app_password;
-      showToast('App Password OpenSubsonic baru dibuat. Salin sekarang!', 'success');
+      showToast(tr('New OpenSubsonic App Password created. Copy it now.', 'App Password OpenSubsonic baru dibuat. Salin sekarang!'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membuat App Password.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to create App Password.', 'Gagal membuat App Password.'), 'error');
     } finally {
       subBusy = false;
     }
@@ -1060,7 +1107,7 @@
     try {
       await api.deleteSubsonicToken();
       revealedSubPass = '';
-      showToast('Akses OpenSubsonic dicabut.', 'info');
+      showToast(tr('OpenSubsonic access revoked.', 'Akses OpenSubsonic dicabut.'), 'info');
       await loadAll();
     } finally {
       subBusy = false;
@@ -1076,10 +1123,10 @@
       const res = await api.createApiToken(name);
       revealedApiToken = res.plain;
       newTokenName = '';
-      showToast('Token API Native dibuat. Simpan sekarang — tidak tampil dua kali.', 'success');
+      showToast(tr('Native API token created. Save it now — it will not be shown again.', 'Token API Native dibuat. Simpan sekarang — tidak tampil dua kali.'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membuat token.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to create token.', 'Gagal membuat token.'), 'error');
     } finally {
       tokenBusy = false;
     }
@@ -1088,19 +1135,19 @@
   async function handleRevokeApiToken(id: string) {
     try {
       await api.revokeApiToken(id);
-      showToast('Token dicabut.', 'info');
+      showToast(tr('Token revoked.', 'Token dicabut.'), 'info');
       await loadAll();
     } catch {
-      showToast('Gagal mencabut token.', 'error');
+      showToast(tr('Failed to revoke token.', 'Gagal mencabut token.'), 'error');
     }
   }
 
   async function copyText(val: string, label: string) {
     try {
       await navigator.clipboard.writeText(val);
-      showToast(`${label} disalin ke papan klip.`, 'success');
+      showToast(tr(`${label} copied to clipboard.`, `${label} disalin ke papan klip.`), 'success');
     } catch {
-      showToast('Gagal menyalin otomatis.', 'warning');
+      showToast(tr('Failed to copy automatically.', 'Gagal menyalin otomatis.'), 'warning');
     }
   }
 
@@ -1121,7 +1168,7 @@
   </div>
 
   <div class="scope-strip">
-    <div class="tactile-segment" role="group" aria-label="Menu Vault">
+    <div class="tactile-segment" role="group" aria-label={tr('Vault menu', 'Menu Vault')}>
       <button
         type="button"
         class="tactile-segment__btn tactile-segment__btn--vault"
@@ -1129,7 +1176,7 @@
         onclick={() => (tab = 'vault')}
       >
         <Icon name="cloud" size={15} />
-        <span>Vault Pribadi</span>
+        <span>{tr('Personal Vault', 'Vault Pribadi')}</span>
       </button>
       <button
         type="button"
@@ -1157,27 +1204,27 @@
   {/if}
 
   {#if loading}
-    <div class="loading-shell">Memuat informasi Vault...</div>
+    <div class="loading-shell">{tr('Loading Vault details...', 'Memuat informasi Vault...')}</div>
   {:else if tab === 'vault'}
     <div class="vault-mode-hint">
-      <span><strong>Vault Pribadi (Server)</strong>: memakai kuota tier di R2 server, mendukung Private, Stream-only, dan Public download.</span>
-      <span><strong>BYO R2</strong>: memakai bucket Cloudflare R2 milikmu sendiri tanpa memakan kuota server (Private atau Public download).</span>
+      <span><strong>{tr('Personal Vault (Server)', 'Vault Pribadi (Server)')}</strong>: {tr('uses your tier quota on the server R2 bucket and supports Private, Stream-only, and Public download.', 'memakai kuota tier di R2 server, mendukung Private, Stream-only, dan Public download.')}</span>
+      <span><strong>BYO R2</strong>: {tr('uses your own Cloudflare R2 bucket without consuming server quota (Private or Public download).', 'memakai bucket Cloudflare R2 milikmu sendiri tanpa memakan kuota server (Private atau Public download).')}</span>
     </div>
 
     <section class="card stack gap-16">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <h2 class="t-title-md">
           {#if selectedUploadByo}
-            Pemakaian BYO R2 · {selectedUploadByo.label || selectedUploadByo.bucket}
+            {tr('BYO R2 usage', 'Pemakaian BYO R2')} · {selectedUploadByo.label || selectedUploadByo.bucket}
           {:else}
-            Kuota penyimpanan · Tier {quota?.tier_name ?? (quota?.tier ?? 'free').toUpperCase()}
+            {tr('Storage quota', 'Kuota penyimpanan')} · Tier {quota?.tier_name ?? (quota?.tier ?? 'free').toUpperCase()}
           {/if}
         </h2>
         <span class="track-spec-text track-spec-text--vault">
           {#if selectedUploadByo}
-            {formatBytes(selectedUploadByo.used_bytes ?? 0)} · Tanpa kuota server
+            {formatBytes(selectedUploadByo.used_bytes ?? 0)} · {tr('No server quota', 'Tanpa kuota server')}
           {:else}
-            {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? 'Tanpa batas' : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? 'BYO R2 aktif' : 'BYO R2 terkunci'}
+            {formatBytes(quota?.used_bytes ?? 0)} / {quota?.quota_unlimited ? tr('Unlimited', 'Tanpa batas') : formatBytes(quota?.quota_bytes ?? 0)} · {byoActive ? tr('BYO R2 enabled', 'BYO R2 aktif') : tr('BYO R2 locked', 'BYO R2 terkunci')}
           {/if}
         </span>
       </div>
@@ -1186,11 +1233,14 @@
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           {#if selectedUploadByo}
             <span class="t-label-sm muted">
-              {selectedUploadByo.track_count ?? 0} file di bucket ini · {serverVaultCount} file Vault server ({formatBytes(quota?.used_bytes ?? 0)})
+              {tr(
+                `${selectedUploadByo.track_count ?? 0} files in this bucket · ${serverVaultCount} Server Vault files (${formatBytes(quota?.used_bytes ?? 0)})`,
+                `${selectedUploadByo.track_count ?? 0} file di bucket ini · ${serverVaultCount} file Vault server (${formatBytes(quota?.used_bytes ?? 0)})`,
+              )}
             </span>
             <span class="t-label-sm muted" style="font-family:var(--font-mono);">BYO R2</span>
           {:else}
-            <span class="t-label-sm muted">{serverVaultCount} file Vault server · {byoVaultCount} file BYO R2</span>
+            <span class="t-label-sm muted">{tr(`${serverVaultCount} Server Vault files · ${byoVaultCount} BYO R2 files`, `${serverVaultCount} file Vault server · ${byoVaultCount} file BYO R2`)}</span>
             <span class="t-label-sm muted" style="font-family:var(--font-mono);">{usedPct}%</span>
           {/if}
         </div>
@@ -1199,14 +1249,14 @@
             class="quota-progress"
             value={usedPct}
             max={100}
-            aria-label={`Pemakaian kuota ${usedPct}%`}
+            aria-label={tr(`Quota usage ${usedPct}%`, `Pemakaian kuota ${usedPct}%`)}
           ></progress>
         {/if}
       </div>
 
       {#if byoActive && byoStorages.length > 0}
         <div class="vault-target-row">
-          <label class="t-label-sm muted" for="vault-upload-target">Tujuan unggah</label>
+          <label class="t-label-sm muted" for="vault-upload-target">{tr('Upload destination', 'Tujuan unggah')}</label>
           <select
             id="vault-upload-target"
             class="input vault-target-select"
@@ -1219,7 +1269,7 @@
             }}
           >
             <option value="">
-              Vault Server ({quota?.quota_unlimited ? 'Tanpa batas' : `sisa ${formatBytes(quota?.remaining_bytes ?? 0)}`})
+              {tr('Server Vault', 'Vault Server')} ({quota?.quota_unlimited ? tr('Unlimited', 'Tanpa batas') : tr(`${formatBytes(quota?.remaining_bytes ?? 0)} left`, `sisa ${formatBytes(quota?.remaining_bytes ?? 0)}`)})
             </option>
             {#each byoStorages as st (st.id)}
               <option value={st.id}>BYO R2 · {st.label || st.bucket} ({st.bucket})</option>
@@ -1231,7 +1281,7 @@
       {#if uploadTargetMissing}
         <div class="vault-quota-warning">
           <p class="t-body-md">
-            Bucket BYO R2 yang sebelumnya dipilih sudah dihapus atau tidak tersedia. Pilih tujuan unggah baru sebelum mengunggah file berikutnya.
+            {tr('The previously selected BYO R2 bucket has been removed or is unavailable. Choose a new upload destination before uploading more files.', 'Bucket BYO R2 yang sebelumnya dipilih sudah dihapus atau tidak tersedia. Pilih tujuan unggah baru sebelum mengunggah file berikutnya.')}
           </p>
         </div>
       {/if}
@@ -1239,25 +1289,25 @@
       {#if serverQuotaEmpty && !uploadTargetId && !uploadTargetMissing}
         <div class="vault-quota-warning">
           <p class="t-body-md">
-            Kuota Vault server pada paket ini adalah <strong>0 B</strong>.
+            {tr('Server Vault quota on this plan is', 'Kuota Vault server pada paket ini adalah')} <strong>0 B</strong>.
             {#if byoActive && hasVerifiedByo}
-              Pilih tujuan unggah <strong>BYO R2</strong> di atas atau buka tab BYO R2.
+              {tr('Choose a', 'Pilih tujuan unggah')} <strong>BYO R2</strong> {tr('destination above or open the BYO R2 tab.', 'di atas atau buka tab BYO R2.')}
             {:else if byoActive && byoStorages.length > 0}
-              Belum ada bucket BYO R2 berstatus <strong>verified</strong>. Buka tab <strong>BYO R2</strong> lalu klik <strong>Uji Koneksi</strong> terlebih dahulu.
+              {tr('No BYO R2 bucket is', 'Belum ada bucket BYO R2 berstatus')} <strong>verified</strong>{tr(' yet. Open the', '. Buka tab')} <strong>BYO R2</strong> {tr('tab and click', 'lalu klik')} <strong>{tr('Test Connection', 'Uji Koneksi')}</strong> {tr('first.', 'terlebih dahulu.')}
             {:else if byoActive}
-              Hubungkan bucket Cloudflare R2 milikmu di tab <strong>BYO R2</strong> untuk mulai mengunggah.
+              {tr('Connect your own Cloudflare R2 bucket in the', 'Hubungkan bucket Cloudflare R2 milikmu di tab')} <strong>BYO R2</strong> {tr('tab to start uploading.', 'untuk mulai mengunggah.')}
             {:else}
-              Upgrade paket untuk menambah kuota Vault server atau mengaktifkan BYO R2.
+              {tr('Upgrade your plan to add Server Vault quota or unlock BYO R2.', 'Upgrade paket untuk menambah kuota Vault server atau mengaktifkan BYO R2.')}
             {/if}
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             {#if byoActive}
               <button type="button" class="btn btn--secondary btn--sm" onclick={() => (tab = 'byo')}>
-                Buka tab BYO R2
+                {tr('Open BYO R2 tab', 'Buka tab BYO R2')}
               </button>
             {/if}
             <button type="button" class="btn btn--ghost btn--sm" onclick={() => navigate('/app/paket')}>
-              Lihat Paket
+              {tr('View Plans', 'Lihat Paket')}
             </button>
           </div>
         </div>
@@ -1283,11 +1333,11 @@
         </span>
         <strong class="t-title-md">
           {uploading
-            ? `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(uploadTargetId)}...`
-            : `Tarik file FLAC, ALAC, MP3, atau WAV ke ${storageLabelFor(uploadTargetId)}`}
+            ? tr(`Uploading to ${uploadingTargetLabel || storageLabelFor(uploadTargetId)}...`, `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(uploadTargetId)}...`)
+            : tr(`Drop FLAC, ALAC, MP3, or WAV files into ${storageLabelFor(uploadTargetId)}`, `Tarik file FLAC, ALAC, MP3, atau WAV ke ${storageLabelFor(uploadTargetId)}`)}
         </strong>
         <p class="t-label-sm muted">
-          Upload 4 MiB chunk · progres realtime per berkas · {uploadTargetId ? 'tanpa memakan kuota server' : 'privat per akun'}
+          {tr('4 MiB chunked upload · real-time progress per file ·', 'Upload 4 MiB chunk · progres realtime per berkas ·')} {uploadTargetId ? tr('uses no server quota', 'tanpa memakan kuota server') : tr('private to your account', 'privat per akun')}
         </p>
       </label>
 
@@ -1295,16 +1345,16 @@
         <div class="stack gap-8">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <span class="t-label-sm muted">
-              Antrean unggahan ({uploadItems.filter((it) => it.status === 'ok').length}/{uploadItems.length} selesai)
+              {tr(`Upload queue (${uploadItems.filter((it) => it.status === 'ok').length}/${uploadItems.length} complete)`, `Antrean unggahan (${uploadItems.filter((it) => it.status === 'ok').length}/${uploadItems.length} selesai)`)}
             </span>
             <div style="display:flex;gap:8px;">
               {#if uploading}
                 <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
-                  Batalkan semua
+                  {tr('Cancel all', 'Batalkan semua')}
                 </button>
               {:else}
                 <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
-                  Bersihkan daftar
+                  {tr('Clear list', 'Bersihkan daftar')}
                 </button>
               {/if}
             </div>
@@ -1325,12 +1375,12 @@
                   </span>
                   {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
                     <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
-                      Coba lagi
+                      {tr('Retry', 'Coba lagi')}
                     </button>
                   {/if}
                   {#if item.status !== 'indexing'}
                     <button type="button" class="btn btn--ghost btn--sm" onclick={() => cancelUploadItem(item.id)}>
-                      {item.status === 'queued' || item.status === 'uploading' ? 'Batal' : 'Hapus'}
+                      {item.status === 'queued' || item.status === 'uploading' ? tr('Cancel', 'Batal') : tr('Remove', 'Hapus')}
                     </button>
                   {/if}
                 </div>
@@ -1350,18 +1400,38 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Kelola Vault ({filteredVaultTracks.length})</h2>
-          <p class="t-body-md muted">Pilih track (atau semua), lalu tentukan privat, stream-only, atau boleh diunduh.</p>
+          <h2 class="t-title-lg">{tr('Manage Vault', 'Kelola Vault')} ({filteredVaultTracks.length})</h2>
+          <p class="t-body-md muted">{tr('Select tracks (or all), then choose private, stream-only, or downloadable.', 'Pilih track (atau semua), lalu tentukan privat, stream-only, atau boleh diunduh.')}</p>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <div class="tactile-segment" role="group" aria-label="Filter sumber Vault">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;width:100%;">
+          <div class="vault-search-wrap">
+            <span class="vault-search-icon" aria-hidden="true"><Icon name="search" size={16} /></span>
+            <input
+              type="search"
+              class="input vault-search-input"
+              aria-label={tr('Search Vault tracks', 'Cari track Vault')}
+              placeholder={tr('Search title, artist, album…', 'Cari judul, artis, album…')}
+              bind:value={vaultSearch}
+            />
+            {#if vaultSearch}
+              <button
+                type="button"
+                class="vault-search-clear"
+                aria-label={tr('Clear Vault search', 'Hapus pencarian Vault')}
+                onclick={() => (vaultSearch = '')}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            {/if}
+          </div>
+          <div class="tactile-segment" role="group" aria-label={tr('Vault source filter', 'Filter sumber Vault')}>
             <button
               type="button"
               class="tactile-segment__btn"
               aria-pressed={vaultFilter === 'all'}
               onclick={() => setVaultFilter('all')}
             >
-              <span>Semua ({vaultTracks.length})</span>
+              <span>{tr('All', 'Semua')} ({vaultTracks.length})</span>
             </button>
             <button
               type="button"
@@ -1369,7 +1439,7 @@
               aria-pressed={vaultFilter === 'server'}
               onclick={() => setVaultFilter('server')}
             >
-              <span>Vault Server ({serverVaultCount})</span>
+              <span>{tr('Server Vault', 'Vault Server')} ({serverVaultCount})</span>
             </button>
             <button
               type="button"
@@ -1381,103 +1451,107 @@
             </button>
           </div>
           {#if filteredVaultTracks.length > 0}
-            <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <label class="t-label-sm" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-left:auto;">
               <input type="checkbox" checked={allSelected} onchange={toggleSelectAll} />
-              <span>Pilih semua</span>
+              <span>{tr('Select all', 'Pilih semua')}</span>
             </label>
           {/if}
         </div>
       </div>
       {#if selectedIds.length > 0}
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:10px 12px;border-radius:12px;background:var(--surface-low);border:1px solid var(--border);">
-          <span class="t-label-sm muted">{selectedIds.length} dipilih</span>
-          <label class="t-label-sm muted" for="bulk-visibility">Visibilitas</label>
+          <span class="t-label-sm muted">{tr(`${selectedIds.length} selected`, `${selectedIds.length} dipilih`)}</span>
+          <label class="t-label-sm muted" for="bulk-visibility">{tr('Visibility', 'Visibilitas')}</label>
           <select id="bulk-visibility" class="input" style="max-width:220px" bind:value={bulkVisibility} disabled={visBusy}>
-            <option value="private">Private (sembunyikan)</option>
+            <option value="private">{tr('Private (hidden)', 'Private (sembunyikan)')}</option>
             {#if !selectedHasBYO}
-              <option value="public_stream">Publik — stream-only</option>
+              <option value="public_stream">{tr('Public — stream-only', 'Publik — stream-only')}</option>
             {/if}
-            <option value="public_download">Publik — boleh download</option>
+            <option value="public_download">{tr('Public — downloadable', 'Publik — boleh download')}</option>
           </select>
           <button type="button" class="btn btn--secondary btn--sm" disabled={visBusy || bulkDeleting} onclick={requestApplyVisibility}>
-            Terapkan
+            {tr('Apply', 'Terapkan')}
           </button>
           <button type="button" class="btn btn--danger btn--sm" disabled={visBusy || bulkDeleting} onclick={() => (confirmBulkDelete = true)}>
-            {bulkDeleting ? 'Menghapus...' : `Hapus terpilih (${selectedIds.length})`}
+            {bulkDeleting ? tr('Deleting...', 'Menghapus...') : tr(`Delete selected (${selectedIds.length})`, `Hapus terpilih (${selectedIds.length})`)}
           </button>
           <button type="button" class="btn btn--ghost btn--sm" disabled={visBusy || bulkDeleting} onclick={() => (selectedIds = [])}>
-            Batal
+            {tr('Cancel', 'Batal')}
           </button>
           {#if selectedHasBYO}
             <span class="t-label-sm muted" style="flex-basis:100%;">
-              Stream-only tidak tersedia untuk lagu BYO R2 (gunakan Private atau Publik boleh download).
+              {tr('Stream-only is unavailable for BYO R2 tracks (use Private or Public downloadable).', 'Stream-only tidak tersedia untuk lagu BYO R2 (gunakan Private atau Publik boleh download).')}
             </span>
           {/if}
         </div>
       {/if}
       {#if filteredVaultTracks.length === 0}
         <p class="muted">
-          {#if vaultFilter === 'byo'}
-            Belum ada file di BYO R2. Unggah atau indeks bucket dari tab BYO R2.
+          {#if vaultSearching}
+            {tr(`No tracks match "${vaultSearch.trim()}".`, `Tidak ada track yang cocok dengan "${vaultSearch.trim()}".`)}
+          {:else if vaultFilter === 'byo'}
+            {tr('No files in BYO R2 yet. Upload or index a bucket from the BYO R2 tab.', 'Belum ada file di BYO R2. Unggah atau indeks bucket dari tab BYO R2.')}
           {:else if vaultFilter === 'server'}
-            Belum ada file di Vault server.
+            {tr('No files in your Server Vault yet.', 'Belum ada file di Vault Server.')}
           {:else}
-            Belum ada file pribadi.
+            {tr('No private tracks yet.', 'Belum ada track pribadi.')}
           {/if}
         </p>
       {:else}
         <div class="vault-tree">
           {#each vaultFolders as ag (ag.artist)}
+            {@const artistOpen = isArtistExpanded(ag.artist)}
             <div class="vault-folder">
               <div class="vault-folder__row vault-folder__row--artist">
                 <input
                   type="checkbox"
-                  aria-label={`Pilih semua lagu ${ag.artist}`}
+                  aria-label={tr(`Select all tracks by ${ag.artist}`, `Pilih semua lagu ${ag.artist}`)}
                   checked={groupAllSelected(ag.tracks)}
                   onchange={() => toggleGroup(ag.tracks)}
                 />
                 <button
                   type="button"
                   class="vault-folder__toggle"
-                  aria-expanded={!collapsedArtists[ag.artist]}
+                  aria-expanded={artistOpen}
                   onclick={() => toggleArtist(ag.artist)}
                 >
-                  <Icon name={collapsedArtists[ag.artist] ? 'folder' : 'folder_open'} size={17} />
+                  <Icon name={artistOpen ? 'folder_open' : 'folder'} size={17} />
                   <span class="vault-folder__name">{ag.artist}</span>
-                  <span class="t-label-sm muted">{ag.albums.length} album · {ag.tracks.length} lagu</span>
+                  <span class="t-label-sm muted">{ag.albums.length} {tr(ag.albums.length === 1 ? 'album' : 'albums', 'album')} · {ag.tracks.length} {tr(ag.tracks.length === 1 ? 'track' : 'tracks', 'lagu')}</span>
                 </button>
               </div>
 
-              {#if !collapsedArtists[ag.artist]}
+              {#if artistOpen}
                 {#each ag.albums as al (al.album)}
                   {@const akey = albumKey(ag.artist, al.album)}
+                  {@const albumOpen = isAlbumExpanded(akey)}
                   <div class="vault-folder__album">
                     <div class="vault-folder__row vault-folder__row--album">
                       <input
                         type="checkbox"
-                        aria-label={`Pilih album ${al.album}`}
+                        aria-label={tr(`Select album ${al.album}`, `Pilih album ${al.album}`)}
                         checked={groupAllSelected(al.tracks)}
                         onchange={() => toggleGroup(al.tracks)}
                       />
                       <button
                         type="button"
                         class="vault-folder__toggle"
-                        aria-expanded={!collapsedAlbums[akey]}
+                        aria-expanded={albumOpen}
                         onclick={() => toggleAlbum(akey)}
                       >
-                        <Icon name={collapsedAlbums[akey] ? 'folder' : 'folder_open'} size={16} />
+                        <Icon name={albumOpen ? 'folder_open' : 'folder'} size={16} />
                         <span class="vault-folder__name">{al.album}</span>
-                        <span class="t-label-sm muted">{al.tracks.length} lagu</span>
+                        <span class="t-label-sm muted">{al.tracks.length} {tr(al.tracks.length === 1 ? 'track' : 'tracks', 'lagu')}</span>
                       </button>
                     </div>
 
-                    {#if !collapsedAlbums[akey]}
+                    {#if albumOpen}
                       <div class="vault-folder__tracks">
                         {#each al.tracks as t (t.id)}
                           <div class="vault-track">
                             <input
                               type="checkbox"
-                              aria-label={`Pilih ${t.title}`}
+                              aria-label={tr(`Select ${t.title}`, `Pilih ${t.title}`)}
                               checked={selectedIds.includes(t.id)}
                               onchange={() => toggleSelect(t.id)}
                             />
@@ -1495,7 +1569,7 @@
                               <button
                                 type="button"
                                 class="tactile-icon-btn"
-                                aria-label={`Putar ${t.title}`}
+                                aria-label={tr(`Play ${t.title}`, `Putar ${t.title}`)}
                                 onclick={() => void playTrack(t, vaultTracks)}
                               >
                                 <Icon name="play" size={16} />
@@ -1503,7 +1577,7 @@
                               <button
                                 type="button"
                                 class="tactile-icon-btn"
-                                aria-label={`Edit metadata ${t.title}`}
+                                aria-label={tr(`Edit metadata for ${t.title}`, `Edit metadata ${t.title}`)}
                                 onclick={() => openEditTrack(t)}
                               >
                                 <Icon name="edit" size={16} />
@@ -1511,7 +1585,7 @@
                               <button
                                 type="button"
                                 class="tactile-icon-btn"
-                                aria-label={`Hapus ${t.title}`}
+                                aria-label={tr(`Delete ${t.title}`, `Hapus ${t.title}`)}
                                 onclick={() => (deleteTrackTarget = t)}
                               >
                                 <Icon name="delete" size={16} />
@@ -1531,14 +1605,14 @@
     </section>
   {:else if tab === 'byo'}
     <div class="vault-mode-hint">
-      <span><strong>BYO R2</strong> menyimpan audio di bucket Cloudflare R2 milikmu sendiri — tidak mengurangi kuota server.</span>
-      <span>Audio di-stream langsung lewat URL bertanda tangan dari bucketmu. Visibilitas hanya <strong>Private</strong> atau <strong>Public download</strong>.</span>
+      <span><strong>BYO R2</strong> {tr('stores audio in your own Cloudflare R2 bucket without consuming server quota.', 'menyimpan audio di bucket Cloudflare R2 milikmu sendiri — tidak mengurangi kuota server.')}</span>
+      <span>{tr('Audio streams directly via signed URLs from your bucket. Visibility supports', 'Audio di-stream langsung lewat URL bertanda tangan dari bucketmu. Visibilitas hanya')} <strong>Private</strong> {tr('or', 'atau')} <strong>Public download</strong>.</span>
     </div>
 
     {#if !byoActive}
       <Alert
         kind="warning"
-        text="Fitur Bring Your Own Cloudflare R2 (BYO R2) belum diaktifkan pada akunmu. Hubungi admin untuk mengaktifkan unlock BYO R2."
+        text={tr('Bring Your Own Cloudflare R2 (BYO R2) is not enabled on your account yet. Contact an admin to unlock BYO R2.', 'Fitur Bring Your Own Cloudflare R2 (BYO R2) belum diaktifkan pada akunmu. Hubungi admin untuk mengaktifkan unlock BYO R2.')}
       />
     {/if}
 
@@ -1546,9 +1620,9 @@
       <section class="card">
         <div class="card__head">
           <div class="card__text">
-            <h2 class="t-title-lg">Bucket BYO R2 Tersambung</h2>
+            <h2 class="t-title-lg">{tr('Connected BYO R2 Buckets', 'Bucket BYO R2 Tersambung')}</h2>
             <p class="t-body-md muted">
-              Kredensial dienkripsi AES-256-GCM; audio di-stream langsung dari bucket R2 milikmu.
+              {tr('Credentials are encrypted with AES-256-GCM; audio streams directly from your R2 bucket.', 'Kredensial dienkripsi AES-256-GCM; audio di-stream langsung dari bucket R2 milikmu.')}
             </p>
           </div>
         </div>
@@ -1561,18 +1635,18 @@
               </strong>
               {#if byoJob.status === 'running'}
                 <button type="button" class="btn btn--secondary" style="padding:4px 10px;font-size:12px;" onclick={handleCancelBYOJob}>
-                  Batalkan
+                  {tr('Cancel', 'Batalkan')}
                 </button>
               {/if}
             </div>
             <p class="t-label-sm muted" style="margin-top:4px;">
-              {byoJob.done} dari {byoJob.total} berkas · {byoJob.ok} berhasil · {byoJob.failed} gagal
+              {tr(`${byoJob.done} of ${byoJob.total} files · ${byoJob.ok} succeeded · ${byoJob.failed} failed`, `${byoJob.done} dari ${byoJob.total} berkas · ${byoJob.ok} berhasil · ${byoJob.failed} gagal`)}
             </p>
           </div>
         {/if}
 
         {#if byoStorages.length === 0}
-          <p class="muted">Belum ada bucket BYO R2 yang terhubung.</p>
+          <p class="muted">{tr('No BYO R2 buckets connected yet.', 'Belum ada bucket BYO R2 yang terhubung.')}</p>
         {:else}
           <div class="track-list">
             {#each byoStorages as st (st.id)}
@@ -1584,7 +1658,7 @@
                   <div>
                     <strong class="t-title-md">{st.label}</strong>
                     <p class="t-label-sm muted">
-                      {st.bucket}{st.prefix ? ` / ${st.prefix}` : ''} · {st.track_count ?? 0} file · {formatBytes(st.used_bytes ?? 0)}
+                      {st.bucket}{st.prefix ? ` / ${st.prefix}` : ''} · {st.track_count ?? 0} {tr('files', 'file')} · {formatBytes(st.used_bytes ?? 0)}
                     </p>
                     <p class="t-label-sm muted" style="font-family:var(--font-mono);font-size:11px;">{st.endpoint}</p>
                   </div>
@@ -1598,7 +1672,7 @@
                     onclick={() => selectActiveByo(st.id)}
                   >
                     <Icon name="upload" size={14} />
-                    <span>{activeByoId === st.id ? 'Terpilih' : 'Upload & Kelola'}</span>
+                    <span>{activeByoId === st.id ? tr('Selected', 'Terpilih') : tr('Upload & Manage', 'Upload & Kelola')}</span>
                   </button>
                   <button
                     type="button"
@@ -1607,7 +1681,7 @@
                     disabled={!byoActive || byoTestingId === st.id}
                     onclick={() => void handleTestBYO(st.id)}
                   >
-                    {byoTestingId === st.id ? 'Menguji...' : 'Uji Koneksi'}
+                    {byoTestingId === st.id ? tr('Testing...', 'Menguji...') : tr('Test Connection', 'Uji Koneksi')}
                   </button>
                   <button
                     type="button"
@@ -1617,7 +1691,7 @@
                     onclick={() => void handleSyncBYO(st.id)}
                   >
                     <Icon name="refresh" size={14} />
-                    <span>Indeks Bucket</span>
+                    <span>{tr('Index Bucket', 'Indeks Bucket')}</span>
                   </button>
                   <button
                     type="button"
@@ -1625,7 +1699,7 @@
                     style="padding:7px 12px;font-size:12.5px;margin-left:auto;"
                     onclick={() => void handleDeleteBYO(st.id)}
                   >
-                    Hapus
+                    {tr('Remove', 'Hapus')}
                   </button>
                 </div>
               </div>
@@ -1640,8 +1714,8 @@
                 onclick={() => void loadActiveByoTracks(activeByoId, true)}
               >
                 {byoLoadingMore
-                  ? 'Memuat...'
-                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+                  ? tr('Loading...', 'Memuat...')
+                  : tr(`Load more (${activeByoTracks.length} / ${activeByoCount})`, `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`)}
               </button>
             </div>
           {/if}
@@ -1651,8 +1725,8 @@
       <section class="card">
         <div class="card__head" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div class="card__text">
-            <h2 class="t-title-lg">Hubungkan Bucket R2 Baru</h2>
-            <p class="t-body-md muted">Gunakan token R2 dengan hak baca/tulis pada satu bucket khusus.</p>
+            <h2 class="t-title-lg">{tr('Connect New R2 Bucket', 'Hubungkan Bucket R2 Baru')}</h2>
+            <p class="t-body-md muted">{tr('Use an R2 token scoped to read/write access on a single bucket.', 'Gunakan token R2 dengan hak baca/tulis pada satu bucket khusus.')}</p>
           </div>
           <button
             type="button"
@@ -1660,42 +1734,42 @@
             onclick={() => (showByoGuide = true)}
           >
             <Icon name="key" size={14} />
-            <span>Cara dapat kredensial R2</span>
+            <span>{tr('How to get R2 credentials', 'Cara dapat kredensial R2')}</span>
           </button>
         </div>
         <form onsubmit={handleSaveBYO} class="stack gap-16">
           <label class="field">
-            <span class="field__label">Label</span>
-            <input type="text" class="input" placeholder="Mis. R2 Lossless Pribadi" bind:value={byoLabel} disabled={!byoActive} />
+            <span class="field__label">{tr('Label', 'Label')}</span>
+            <input type="text" class="input" placeholder={tr('e.g., Personal Lossless R2', 'Mis. R2 Lossless Pribadi')} bind:value={byoLabel} disabled={!byoActive} />
           </label>
           <label class="field">
-            <span class="field__label">Endpoint S3 R2 (HTTPS)</span>
+            <span class="field__label">{tr('S3 R2 Endpoint (HTTPS)', 'Endpoint S3 R2 (HTTPS)')}</span>
             <input type="url" class="input" placeholder="https://<account_id>.r2.cloudflarestorage.com" bind:value={byoEndpoint} required disabled={!byoActive} />
-            <span class="field__hint">Dari Cloudflare → R2 → Settings bucket (atau Account Details), tanpa nama bucket di belakang.</span>
+            <span class="field__hint">{tr('From Cloudflare → R2 → Bucket Settings (or Account Details), without a trailing bucket name.', 'Dari Cloudflare → R2 → Settings bucket (atau Account Details), tanpa nama bucket di belakang.')}</span>
           </label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
             <label class="field">
-              <span class="field__label">Nama Bucket</span>
+              <span class="field__label">{tr('Bucket Name', 'Nama Bucket')}</span>
               <input type="text" class="input" placeholder="music-flac" bind:value={byoBucket} required disabled={!byoActive} />
             </label>
             <label class="field">
-              <span class="field__label">Prefix folder (opsional)</span>
+              <span class="field__label">{tr('Folder Prefix (optional)', 'Prefix folder (opsional)')}</span>
               <input type="text" class="input" placeholder="FLAC" bind:value={byoPrefix} disabled={!byoActive} />
             </label>
           </div>
           <label class="field">
             <span class="field__label">Access Key ID</span>
             <input type="text" class="input" bind:value={byoAccessKey} required disabled={!byoActive} />
-            <span class="field__hint">Dari R2 → Manage R2 API Tokens → Create API Token (Object Read &amp; Write).</span>
+            <span class="field__hint">{tr('From R2 → Manage R2 API Tokens → Create API Token (Object Read & Write).', 'Dari R2 → Manage R2 API Tokens → Create API Token (Object Read & Write).')}</span>
           </label>
           <label class="field">
             <span class="field__label">Secret Access Key</span>
             <input type="password" class="input" bind:value={byoSecretKey} required disabled={!byoActive} />
-            <span class="field__hint">Muncul satu kali setelah token dibuat; jangan isi nilai REST API Token biasa.</span>
+            <span class="field__hint">{tr('Shown once after token creation; do not enter a standard REST API token.', 'Muncul satu kali setelah token dibuat; jangan isi nilai REST API Token biasa.')}</span>
           </label>
           <div class="form-actions">
             <button type="submit" class="btn btn--primary" disabled={!byoActive || byoSaving}>
-              {byoSaving ? 'Menyimpan terenkripsi...' : 'Simpan Koneksi BYO R2'}
+              {byoSaving ? tr('Saving encrypted...', 'Menyimpan terenkripsi...') : tr('Save BYO R2 Connection', 'Simpan Koneksi BYO R2')}
             </button>
           </div>
         </form>
@@ -1707,16 +1781,16 @@
         <div class="card__head" style="align-items:center;gap:12px;flex-wrap:wrap;">
           <div class="card__text">
             <h2 class="t-title-lg">
-              Upload &amp; File di BYO R2{activeByoStorage ? ` · ${activeByoStorage.label}` : ''}
+              {tr('Upload & Files in BYO R2', 'Upload & File di BYO R2')}{activeByoStorage ? ` · ${activeByoStorage.label}` : ''}
             </h2>
             <p class="t-body-md muted">
-              {activeByoCount} track terindeks · {formatBytes(activeByoBytes)}{activeByoTracks.length < activeByoCount ? ` (${activeByoTracks.length} dimuat)` : ''} · tidak memakan kuota server
+              {tr(`${activeByoCount} indexed tracks · ${formatBytes(activeByoBytes)}`, `${activeByoCount} track terindeks · ${formatBytes(activeByoBytes)}`)}{activeByoTracks.length < activeByoCount ? tr(` (${activeByoTracks.length} loaded)`, ` (${activeByoTracks.length} dimuat)`) : ''} · {tr('uses no server quota', 'tidak memakan kuota server')}
             </p>
           </div>
           {#if byoStorages.length > 1}
             <select
               class="input vault-target-select"
-              aria-label="Pilih bucket BYO R2"
+              aria-label={tr('Select BYO R2 bucket', 'Pilih bucket BYO R2')}
               value={activeByoId}
               onchange={(e) => selectActiveByo((e.currentTarget as HTMLSelectElement).value)}
             >
@@ -1747,11 +1821,11 @@
           </span>
           <strong class="t-title-md">
             {uploading
-              ? `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(activeByoId)}...`
-              : `Unggah langsung ke bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`}
+              ? tr(`Uploading to ${uploadingTargetLabel || storageLabelFor(activeByoId)}...`, `Sedang mengunggah ke ${uploadingTargetLabel || storageLabelFor(activeByoId)}...`)
+              : tr(`Upload directly to bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`, `Unggah langsung ke bucket ${activeByoStorage?.bucket ?? 'BYO R2'}`)}
           </strong>
           <p class="t-label-sm muted">
-            Upload 4 MiB chunk langsung disimpan ke R2 milikmu · atau klik <strong>Indeks Bucket</strong> di atas untuk file yang sudah ada
+            {tr('4 MiB chunked upload straight to your R2 bucket · or click', 'Upload 4 MiB chunk langsung disimpan ke R2 milikmu · atau klik')} <strong>{tr('Index Bucket', 'Indeks Bucket')}</strong> {tr('above for existing files', 'di atas untuk file yang sudah ada')}
           </p>
         </label>
 
@@ -1759,16 +1833,16 @@
           <div class="stack gap-8">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <span class="t-label-sm muted">
-                Antrean unggahan ({uploadItems.filter((it) => it.status === 'ok').length}/{uploadItems.length} selesai)
+                {tr(`Upload queue (${uploadItems.filter((it) => it.status === 'ok').length}/${uploadItems.length} complete)`, `Antrean unggahan (${uploadItems.filter((it) => it.status === 'ok').length}/${uploadItems.length} selesai)`)}
               </span>
               <div style="display:flex;gap:8px;">
                 {#if uploading}
                   <button type="button" class="btn btn--ghost btn--sm" onclick={cancelVaultUploads}>
-                    Batalkan semua
+                    {tr('Cancel all', 'Batalkan semua')}
                   </button>
                 {:else}
                   <button type="button" class="btn btn--ghost btn--sm" onclick={clearFinishedUploads}>
-                    Bersihkan daftar
+                    {tr('Clear list', 'Bersihkan daftar')}
                   </button>
                 {/if}
               </div>
@@ -1789,12 +1863,12 @@
                     </span>
                     {#if !uploading && (item.status === 'failed' || item.status === 'canceled') && item.file}
                       <button type="button" class="btn btn--secondary btn--sm" onclick={() => retryUploadItem(item.id)}>
-                        Coba lagi
+                        {tr('Retry', 'Coba lagi')}
                       </button>
                     {/if}
                     {#if item.status !== 'indexing'}
                       <button type="button" class="btn btn--ghost btn--sm" onclick={() => cancelUploadItem(item.id)}>
-                        {item.status === 'queued' || item.status === 'uploading' ? 'Batal' : 'Hapus'}
+                        {item.status === 'queued' || item.status === 'uploading' ? tr('Cancel', 'Batal') : tr('Remove', 'Hapus')}
                       </button>
                     {/if}
                   </div>
@@ -1817,17 +1891,17 @@
                 onclick={() => void loadActiveByoTracks(activeByoId, true)}
               >
                 {byoLoadingMore
-                  ? 'Memuat...'
-                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+                  ? tr('Loading...', 'Memuat...')
+                  : tr(`Load more (${activeByoTracks.length} / ${activeByoCount})`, `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`)}
               </button>
             </div>
           {/if}
         {/if}
 
         {#if byoTracksLoading}
-          <p class="muted">Memuat daftar file bucket...</p>
+          <p class="muted">{tr('Loading bucket files...', 'Memuat daftar file bucket...')}</p>
         {:else if activeByoTracks.length === 0}
-          <p class="muted">Belum ada file terindeks di bucket ini. Unggah audio di atas atau klik <strong>Indeks Bucket</strong>.</p>
+          <p class="muted">{tr('No indexed files in this bucket yet. Upload audio above or click', 'Belum ada file terindeks di bucket ini. Unggah audio di atas atau klik')} <strong>{tr('Index Bucket', 'Indeks Bucket')}</strong>.</p>
         {:else}
           <div class="vault-folder__tracks" style="padding-left:0;border-top:0;">
             {#each activeByoTracks as t (t.id)}
@@ -1846,7 +1920,7 @@
                   <button
                     type="button"
                     class="tactile-icon-btn"
-                    aria-label={`Putar ${t.title}`}
+                    aria-label={tr(`Play ${t.title}`, `Putar ${t.title}`)}
                     onclick={() => void playTrack(t, activeByoTracks)}
                   >
                     <Icon name="play" size={16} />
@@ -1854,7 +1928,7 @@
                   <button
                     type="button"
                     class="tactile-icon-btn"
-                    aria-label={`Edit metadata ${t.title}`}
+                    aria-label={tr(`Edit metadata for ${t.title}`, `Edit metadata ${t.title}`)}
                     onclick={() => openEditTrack(t)}
                   >
                     <Icon name="edit" size={16} />
@@ -1862,7 +1936,7 @@
                   <button
                     type="button"
                     class="tactile-icon-btn"
-                    aria-label={`Hapus ${t.title}`}
+                    aria-label={tr(`Delete ${t.title}`, `Hapus ${t.title}`)}
                     onclick={() => (deleteTrackTarget = t)}
                   >
                     <Icon name="delete" size={16} />
@@ -1880,8 +1954,8 @@
                 onclick={() => void loadActiveByoTracks(activeByoId, true)}
               >
                 {byoLoadingMore
-                  ? 'Memuat...'
-                  : `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`}
+                  ? tr('Loading...', 'Memuat...')
+                  : tr(`Load more (${activeByoTracks.length} / ${activeByoCount})`, `Muat lebih banyak (${activeByoTracks.length} / ${activeByoCount})`)}
               </button>
             </div>
           {/if}
@@ -1889,24 +1963,24 @@
       </section>
     {/if}
   {:else}
-    <!-- Tab OpenSubsonic, Native API Tokens & Pengaturan Tema 3-status -->
+    <!-- OpenSubsonic tab, Native API Tokens & 3-state theme settings -->
     <div class="portal-split">
       <section class="card">
         <div class="card__head">
           <div class="card__text">
             <h2 class="t-title-lg">OpenSubsonic (Symfonium / Feishin / Amperfy)</h2>
             <p class="t-body-md muted">
-              Gunakan App Password khusus di bawah ini (bukan kata sandi login web) untuk masuk dari klien OpenSubsonic.
+              {tr('Use the dedicated App Password below (not your web login password) to sign in from OpenSubsonic clients.', 'Gunakan App Password khusus di bawah ini (bukan kata sandi login web) untuk masuk dari klien OpenSubsonic.')}
             </p>
           </div>
         </div>
 
         <div class="stack gap-16">
           <div>
-            <span class="t-label-sm muted">URL Server OpenSubsonic</span>
+            <span class="t-label-sm muted">{tr('OpenSubsonic Server URL', 'URL Server OpenSubsonic')}</span>
             <div class="credential-box" style="margin-top:4px;">
               <span>{subsonicServerUrl}</span>
-              <button type="button" class="tactile-icon-btn" aria-label="Salin URL server" onclick={() => void copyText(subsonicServerUrl, 'URL Server')}>
+              <button type="button" class="tactile-icon-btn" aria-label={tr('Copy server URL', 'Salin URL server')} onclick={() => void copyText(subsonicServerUrl, tr('Server URL', 'URL Server'))}>
                 <Icon name="content_copy" size={15} />
               </button>
             </div>
@@ -1916,17 +1990,17 @@
             <span class="t-label-sm muted">Username</span>
             <div class="credential-box" style="margin-top:4px;">
               <span>{subsonic?.username ?? '-'}</span>
-              <button type="button" class="tactile-icon-btn" aria-label="Salin username" onclick={() => void copyText(subsonic?.username ?? '', 'Username')}>
+              <button type="button" class="tactile-icon-btn" aria-label={tr('Copy username', 'Salin username')} onclick={() => void copyText(subsonic?.username ?? '', 'Username')}>
                 <Icon name="content_copy" size={15} />
               </button>
             </div>
           </div>
 
           {#if revealedSubPass}
-            <Alert kind="success" text="Simpan App Password ini sekarang. Setelah keluar halaman, sandi tidak akan ditampilkan lagi." />
+            <Alert kind="success" text={tr('Save this App Password now. It will not be displayed again after you leave this page.', 'Simpan App Password ini sekarang. Setelah keluar halaman, sandi tidak akan ditampilkan lagi.')} />
             <div class="credential-box">
               <span>{revealedSubPass}</span>
-              <button type="button" class="tactile-icon-btn" aria-label="Salin App Password" onclick={() => void copyText(revealedSubPass, 'App Password')}>
+              <button type="button" class="tactile-icon-btn" aria-label={tr('Copy App Password', 'Salin App Password')} onclick={() => void copyText(revealedSubPass, 'App Password')}>
                 <Icon name="content_copy" size={15} />
               </button>
             </div>
@@ -1935,11 +2009,11 @@
           <div class="form-actions">
             <button type="button" class="btn btn--primary" disabled={subBusy} onclick={() => void handleGenerateSubsonic()}>
               <Icon name="key" size={15} />
-              <span>{subsonic?.configured ? 'Putar Ulang App Password' : 'Buat App Password'}</span>
+              <span>{subsonic?.configured ? tr('Rotate App Password', 'Putar Ulang App Password') : tr('Create App Password', 'Buat App Password')}</span>
             </button>
             {#if subsonic?.configured}
               <button type="button" class="btn btn--danger" disabled={subBusy} onclick={() => void handleDeleteSubsonic()}>
-                Cabut Akses
+                {tr('Revoke Access', 'Cabut Akses')}
               </button>
             {/if}
           </div>
@@ -1950,20 +2024,20 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Tema Tampilan</h2>
+              <h2 class="t-title-lg">{tr('Appearance Theme', 'Tema Tampilan')}</h2>
               <p class="t-body-md muted">
-                Pilih Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, atau ikuti sistem.
+                {tr('Choose Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, or follow your system preference.', 'Pilih Dark Matte Warm Hi-Fi Hardware, Light Retro Sage/Silver, atau ikuti sistem.')}
               </p>
             </div>
           </div>
-          <div class="tactile-segment" role="group" aria-label="Preferensi tema tampilan">
+          <div class="tactile-segment" role="group" aria-label={tr('Appearance theme preference', 'Preferensi tema tampilan')}>
             <button
               type="button"
               class="tactile-segment__btn"
               aria-pressed={themeState.preference === 'system'}
               onclick={() => selectTheme('system')}
             >
-              <span>Sistem ({themeState.resolved === 'dark' ? 'Gelap' : 'Terang'})</span>
+              <span>{tr('System', 'Sistem')} ({themeState.resolved === 'dark' ? tr('Dark', 'Gelap') : tr('Light', 'Terang')})</span>
             </button>
             <button
               type="button"
@@ -1972,7 +2046,7 @@
               onclick={() => selectTheme('dark')}
             >
               <Icon name="dark_mode" size={14} />
-              <span>Gelap Hi-Fi</span>
+              <span>{tr('Dark Hi-Fi', 'Gelap Hi-Fi')}</span>
             </button>
             <button
               type="button"
@@ -1987,17 +2061,17 @@
 
           <div class="vault-pref-row">
             <div>
-              <p class="t-title-md">Latar kedalaman pemutar</p>
-              <p class="t-label-sm muted">Pendaran warna sampul lembut di belakang Main Player.</p>
+              <p class="t-title-md">{tr('Player depth aura', 'Latar kedalaman pemutar')}</p>
+              <p class="t-label-sm muted">{tr('Ambient artwork glow behind the Main Player.', 'Pendaran warna sampul lembut di belakang Main Player.')}</p>
             </div>
-            <div class="tactile-segment" role="group" aria-label="Latar kedalaman pemutar">
+            <div class="tactile-segment" role="group" aria-label={tr('Player depth aura', 'Latar kedalaman pemutar')}>
               <button
                 type="button"
                 class="tactile-segment__btn"
                 aria-pressed={themeState.depthAura}
                 onclick={() => setDepthAura(true)}
               >
-                <span>Aktif</span>
+                <span>{tr('On', 'Aktif')}</span>
               </button>
               <button
                 type="button"
@@ -2005,7 +2079,7 @@
                 aria-pressed={!themeState.depthAura}
                 onclick={() => setDepthAura(false)}
               >
-                <span>Nonaktif</span>
+                <span>{tr('Off', 'Nonaktif')}</span>
               </button>
             </div>
           </div>
@@ -2014,9 +2088,9 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Token API Native (<code>bks_pat_*</code>)</h2>
+              <h2 class="t-title-lg">{tr('Native API Tokens', 'Token API Native')} (<code>bks_pat_*</code>)</h2>
               <p class="t-body-md muted">
-                Dipakai oleh aplikasi native <code>banksal-player</code> dan autentikasi <code>apiKey</code> OpenSubsonic.
+                {tr('Used by the native', 'Dipakai oleh aplikasi native')} <code>banksal-player</code> {tr('app and OpenSubsonic', 'dan autentikasi')} <code>apiKey</code> {tr('authentication.', 'OpenSubsonic.')}
               </p>
             </div>
           </div>
@@ -2024,16 +2098,16 @@
           {#if revealedApiToken}
             <div class="credential-box" style="margin-bottom:12px;">
               <span>{revealedApiToken}</span>
-              <button type="button" class="tactile-icon-btn" aria-label="Salin token" onclick={() => void copyText(revealedApiToken, 'Token API')}>
+              <button type="button" class="tactile-icon-btn" aria-label={tr('Copy token', 'Salin token')} onclick={() => void copyText(revealedApiToken, tr('API Token', 'Token API'))}>
                 <Icon name="content_copy" size={15} />
               </button>
             </div>
           {/if}
 
           <form onsubmit={handleCreateApiToken} style="display:flex;gap:8px;margin-bottom:12px;">
-            <input type="text" class="input" placeholder="Nama perangkat (mis. Laptop Linux)" bind:value={newTokenName} required />
+            <input type="text" class="input" placeholder={tr('Device name (e.g., Linux Laptop)', 'Nama perangkat (mis. Laptop Linux)')} bind:value={newTokenName} required />
             <button type="submit" class="btn btn--primary" disabled={tokenBusy || !newTokenName.trim()}>
-              Buat
+              {tr('Create', 'Buat')}
             </button>
           </form>
 
@@ -2044,12 +2118,12 @@
                   <div class="track-row__meta">
                     <div class="track-row__title">{tok.name}</div>
                     <div class="track-row__sub">
-                      {tok.revoked_at ? 'Dicabut' : 'Aktif'} · scope: {tok.scopes}
+                      {tok.revoked_at ? tr('Revoked', 'Dicabut') : tr('Active', 'Aktif')} · scope: {tok.scopes}
                     </div>
                   </div>
                   {#if !tok.revoked_at}
                     <button type="button" class="btn btn--secondary" style="padding:5px 10px;font-size:12px;" onclick={() => void handleRevokeApiToken(tok.id)}>
-                      Cabut
+                      {tr('Revoke', 'Cabut')}
                     </button>
                   {/if}
                 </div>
@@ -2063,35 +2137,35 @@
 
   <ModalDialog
     open={showByoGuide}
-    title="Cara Mendapatkan Kredensial Cloudflare R2"
-    subtitle="Ikuti 4 langkah ini untuk mengisi Endpoint, Access Key ID, dan Secret Access Key."
+    title={tr('How to Get Cloudflare R2 Credentials', 'Cara Mendapatkan Kredensial Cloudflare R2')}
+    subtitle={tr('Follow these 4 steps to fill in Endpoint, Access Key ID, and Secret Access Key.', 'Ikuti 4 langkah ini untuk mengisi Endpoint, Access Key ID, dan Secret Access Key.')}
     icon="key"
     onClose={() => (showByoGuide = false)}
   >
     <div class="r2-guide">
       <ol class="r2-guide__steps">
         <li>
-          <strong>Buat bucket R2</strong>
-          <p>Buka Cloudflare Dashboard → <strong>R2 Object Storage</strong> → <strong>Create bucket</strong>. Salin nama bucket (mis. <code>music-flac</code>) ke kolom <strong>Nama Bucket</strong>.</p>
+          <strong>{tr('Create an R2 bucket', 'Buat bucket R2')}</strong>
+          <p>{tr('Open Cloudflare Dashboard →', 'Buka Cloudflare Dashboard →')} <strong>R2 Object Storage</strong> → <strong>Create bucket</strong>. {tr('Copy the bucket name (e.g.,', 'Salin nama bucket (mis.')} <code>music-flac</code>) {tr('into', 'ke kolom')} <strong>{tr('Bucket Name', 'Nama Bucket')}</strong>.</p>
         </li>
         <li>
-          <strong>Ambil API Endpoint S3 R2</strong>
-          <p>Buka <strong>R2 Object Storage</strong> → <strong>Settings</strong> bucket (atau panel kanan <em>Account Details</em>). Salin <strong>Account ID</strong> atau bagian domain dari <strong>S3 API</strong> dengan format:</p>
+          <strong>{tr('Get the S3 R2 API Endpoint', 'Ambil API Endpoint S3 R2')}</strong>
+          <p>{tr('Open', 'Buka')} <strong>R2 Object Storage</strong> → {tr('bucket', '')} <strong>Settings</strong> {tr('(or the', 'bucket (atau panel kanan')} <em>Account Details</em>{tr(' sidebar). Copy your', '). Salin')} <strong>Account ID</strong> {tr('or domain portion from', 'atau bagian domain dari')} <strong>S3 API</strong> {tr('in this format:', 'dengan format:')}</p>
           <code class="r2-guide__code">https://&lt;account_id&gt;.r2.cloudflarestorage.com</code>
-          <p class="muted">Jangan sertakan nama bucket atau garis miring tambahan di belakangnya.</p>
+          <p class="muted">{tr('Do not include the bucket name or a trailing slash.', 'Jangan sertakan nama bucket atau garis miring tambahan di belakangnya.')}</p>
         </li>
         <li>
-          <strong>Buat R2 API Token (Access Key ID &amp; Secret Access Key)</strong>
-          <p>Buka <strong>R2 Object Storage</strong> → klik <strong>Manage R2 API Tokens</strong> → <strong>Create API Token</strong>:</p>
+          <strong>{tr('Create an R2 API Token (Access Key ID & Secret Access Key)', 'Buat R2 API Token (Access Key ID & Secret Access Key)')}</strong>
+          <p>{tr('Open', 'Buka')} <strong>R2 Object Storage</strong> → {tr('click', 'klik')} <strong>Manage R2 API Tokens</strong> → <strong>Create API Token</strong>:</p>
           <ul>
             <li>Permissions: <strong>Object Read &amp; Write</strong></li>
-            <li>Specify bucket(s): pilih <strong>Apply to specific buckets only</strong> → pilih bucket musikmu</li>
-            <li>Setelah dibuat, Cloudflare menampilkan <strong>Access Key ID</strong> dan <strong>Secret Access Key</strong> hanya satu kali. Salin keduanya (jangan gunakan kolom <em>Token value</em>).</li>
+            <li>Specify bucket(s): {tr('choose', 'pilih')} <strong>Apply to specific buckets only</strong> → {tr('select your music bucket', 'pilih bucket musikmu')}</li>
+            <li>{tr('Once created, Cloudflare shows', 'Setelah dibuat, Cloudflare menampilkan')} <strong>Access Key ID</strong> {tr('and', 'dan')} <strong>Secret Access Key</strong> {tr('only once. Copy both (do not use the', 'hanya satu kali. Salin keduanya (jangan gunakan kolom')} <em>Token value</em>{tr(' field).', ').')}</li>
           </ul>
         </li>
         <li>
-          <strong>Simpan &amp; verifikasi</strong>
-          <p>Klik <strong>Simpan Koneksi BYO R2</strong>, lalu klik <strong>Uji Koneksi</strong>. Setelah status berubah menjadi <code>verified</code>, kamu bisa langsung mengunggah dari bagian <strong>Upload &amp; File di BYO R2</strong> atau klik <strong>Indeks Bucket</strong> untuk file yang sudah ada.</p>
+          <strong>{tr('Save & verify', 'Simpan & verifikasi')}</strong>
+          <p>{tr('Click', 'Klik')} <strong>{tr('Save BYO R2 Connection', 'Simpan Koneksi BYO R2')}</strong>, {tr('then click', 'lalu klik')} <strong>{tr('Test Connection', 'Uji Koneksi')}</strong>. {tr('Once the status turns', 'Setelah status berubah menjadi')} <code>verified</code>, {tr('you can upload straight from', 'kamu bisa langsung mengunggah dari bagian')} <strong>{tr('Upload & Files in BYO R2', 'Upload & File di BYO R2')}</strong> {tr('or click', 'atau klik')} <strong>{tr('Index Bucket', 'Indeks Bucket')}</strong> {tr('for existing files.', 'untuk file yang sudah ada.')}</p>
         </li>
       </ol>
       <div class="r2-guide__actions">
@@ -2101,10 +2175,10 @@
           target="_blank"
           rel="noopener noreferrer"
         >
-          Buka Cloudflare Dashboard
+          {tr('Open Cloudflare Dashboard', 'Buka Cloudflare Dashboard')}
         </a>
         <button type="button" class="btn btn--secondary btn--sm" onclick={() => (showByoGuide = false)}>
-          Mengerti
+          {tr('Got it', 'Mengerti')}
         </button>
       </div>
     </div>
@@ -2112,8 +2186,8 @@
 
   <ModalDialog
     open={Boolean(editTrackTarget)}
-    title="Edit Metadata Track"
-    subtitle="Perubahan langsung tersimpan ke Vault dan mengelompokkan ulang folder album."
+    title={tr('Edit Track Metadata', 'Edit Metadata Track')}
+    subtitle={tr('Changes are saved immediately to your Vault and re-group album folders.', 'Perubahan langsung tersimpan ke Vault dan mengelompokkan ulang folder album.')}
     icon="edit"
     dismissible={!editSaving}
     onClose={closeEditTrack}
@@ -2123,36 +2197,36 @@
         <Alert kind="error" text={editError} />
       {/if}
       <label class="field">
-        <span class="field__label">Judul</span>
+        <span class="field__label">{tr('Title', 'Judul')}</span>
         <input type="text" class="input" maxlength={300} bind:value={editTitle} disabled={editSaving} required />
       </label>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
         <label class="field">
-          <span class="field__label">Artis</span>
+          <span class="field__label">{tr('Artist', 'Artis')}</span>
           <input type="text" class="input" maxlength={300} bind:value={editArtist} disabled={editSaving} required />
         </label>
         <label class="field">
-          <span class="field__label">Album</span>
+          <span class="field__label">{tr('Album', 'Album')}</span>
           <input type="text" class="input" maxlength={300} bind:value={editAlbum} disabled={editSaving} />
         </label>
       </div>
       <div style="display:grid;grid-template-columns:1fr 120px;gap:10px;">
         <div class="field">
-          <label class="field__label" for="edit-track-album-artist">Album Artist (opsional)</label>
+          <label class="field__label" for="edit-track-album-artist">{tr('Album Artist (optional)', 'Album Artist (opsional)')}</label>
           <input
             id="edit-track-album-artist"
             type="text"
             class="input"
             maxlength={300}
-            placeholder="Mis. Various Artists"
+            placeholder={tr('e.g., Various Artists', 'Mis. Various Artists')}
             aria-describedby="edit-track-album-artist-hint"
             bind:value={editAlbumArtist}
             disabled={editSaving}
           />
-          <span id="edit-track-album-artist-hint" class="field__hint">Opsional untuk album kolaborasi/kompilasi agar seluruh track tetap satu folder album.</span>
+          <span id="edit-track-album-artist-hint" class="field__hint">{tr('Optional for collaborations or compilations so all tracks stay in one album folder.', 'Opsional untuk album kolaborasi/kompilasi agar seluruh track tetap satu folder album.')}</span>
         </div>
         <label class="field">
-          <span class="field__label">No. Track</span>
+          <span class="field__label">{tr('Track No.', 'No. Track')}</span>
           <input
             type="text"
             inputmode="numeric"
@@ -2165,10 +2239,10 @@
       </div>
       <div class="form-actions" style="justify-content:flex-end;">
         <button type="button" class="btn btn--secondary" disabled={editSaving} onclick={closeEditTrack}>
-          Batal
+          {tr('Cancel', 'Batal')}
         </button>
         <button type="submit" class="btn btn--primary" disabled={editSaving}>
-          {editSaving ? 'Menyimpan...' : 'Simpan metadata'}
+          {editSaving ? tr('Saving...', 'Menyimpan...') : tr('Save metadata', 'Simpan metadata')}
         </button>
       </div>
     </form>
@@ -2176,9 +2250,12 @@
 
   <ConfirmDialog
     open={confirmPublicDownload}
-    title="Ubah ke Publik (boleh download)?"
-    message={`Sebanyak ${selectedIds.length} track akan terbuka untuk publik dan siapa pun dapat mengunduh file aslinya. Pastikan Anda berhak membagikan file ini.`}
-    confirmLabel="Ya, buka untuk publik"
+    title={tr('Change to Public (downloadable)?', 'Ubah ke Publik (boleh download)?')}
+    message={tr(
+      `${selectedIds.length} tracks will become public and anyone can download the original files. Make sure you have permission to share them.`,
+      `Sebanyak ${selectedIds.length} track akan terbuka untuk publik dan siapa pun dapat mengunduh file aslinya. Pastikan Anda berhak membagikan file ini.`,
+    )}
+    confirmLabel={tr('Yes, make public', 'Ya, buka untuk publik')}
     busy={visBusy}
     destructive
     onConfirm={() => void applyVisibility('public_download')}
@@ -2187,9 +2264,12 @@
 
   <ConfirmDialog
     open={Boolean(deleteTrackTarget)}
-    title="Hapus track pribadi?"
-    message={`Berkas "${deleteTrackTarget?.title ?? ''}" akan dihapus dari Vault Pribadi dan kuota penyimpanan akan dikembalikan.`}
-    confirmLabel="Hapus Permanen"
+    title={tr('Delete private track?', 'Hapus track pribadi?')}
+    message={tr(
+      `"${deleteTrackTarget?.title ?? ''}" will be deleted from your Personal Vault and your storage quota will be restored.`,
+      `Berkas "${deleteTrackTarget?.title ?? ''}" akan dihapus dari Vault Pribadi dan kuota penyimpanan akan dikembalikan.`,
+    )}
+    confirmLabel={tr('Delete Permanently', 'Hapus Permanen')}
     destructive
     onConfirm={confirmDeleteVaultTrack}
     onCancel={() => (deleteTrackTarget = null)}
@@ -2197,9 +2277,9 @@
 
   <ConfirmDialog
     open={confirmBulkDelete}
-    title={`Hapus ${selectedIds.length} track terpilih?`}
-    message="Seluruh track yang dipilih akan dihapus permanen dari Vault/BYO R2 dan kuota akan diperbarui."
-    confirmLabel="Hapus Semua Terpilih"
+    title={tr(`Delete ${selectedIds.length} selected tracks?`, `Hapus ${selectedIds.length} track terpilih?`)}
+    message={tr('All selected tracks will be permanently deleted from your Vault/BYO R2 and your quota will be updated.', 'Seluruh track yang dipilih akan dihapus permanen dari Vault/BYO R2 dan kuota akan diperbarui.')}
+    confirmLabel={tr('Delete All Selected', 'Hapus Semua Terpilih')}
     destructive
     onConfirm={confirmDeleteSelectedVaultTracks}
     onCancel={() => (confirmBulkDelete = false)}

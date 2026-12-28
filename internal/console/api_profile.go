@@ -25,7 +25,7 @@ const (
 func (s *server) handleAPIMeUsernameCheck(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	if ok, wait := s.userCheck.Allow("u:"+itoa64(u.ID), usernameCheckPerMin, time.Minute); !ok {
 		w.Header().Set("Retry-After", itoa64(int64(max(wait/time.Second, 1))))
-		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak pengecekan username. Tunggu sebentar."})
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: trReq(r, "Too many username checks. Please wait a moment.", "Terlalu banyak pengecekan username. Tunggu sebentar.")})
 		return
 	}
 	raw := r.URL.Query().Get("username")
@@ -56,13 +56,13 @@ func (s *server) handleAPIMeUsernamePatch(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
+	if !s.verifyCurrentPasswordWithLimit(w, r, u, body.CurrentPassword) {
 		return
 	}
 	if _, err := store.UpdateUsername(s.db, u.ID, body.Username); err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserExists):
-			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: "Username sudah dipakai."})
+			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: trReq(r, "Username is already taken.", "Username sudah dipakai.")})
 		case errors.Is(err, store.ErrInvalid):
 			msg := strings.TrimPrefix(err.Error(), store.ErrInvalid.Error()+": ")
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_username", Field: "username", Detail: msg})
@@ -129,7 +129,7 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 	}
 
 	if u.EmailVerifiedAt > 0 && (emailChanged || clearingEmail) {
-		if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
+		if !s.verifyCurrentPasswordWithLimit(w, r, u, body.CurrentPassword) {
 			return
 		}
 	}
@@ -137,11 +137,11 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 	if emailChanged {
 		trimmedDisplay := strings.TrimSpace(display)
 		if trimmedDisplay == "" || utf8.RuneCountInString(trimmedDisplay) > store.MaxDisplayLen {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "display_name", Detail: "Nama tampilan wajib diisi (maksimal 60 karakter)."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "display_name", Detail: trReq(r, "Display name is required (max 60 characters).", "Nama tampilan wajib diisi (maksimal 60 karakter).")})
 			return
 		}
 		if utf8.RuneCountInString(strings.TrimSpace(bio)) > store.MaxBioLen {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "bio", Detail: "Bio maksimal 300 karakter."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid profile", Field: "bio", Detail: trReq(r, "Bio must be at most 300 characters.", "Bio maksimal 300 karakter.")})
 			return
 		}
 		exp, ok := s.beginEmailBind(w, r, u, nextEmail)
@@ -195,16 +195,16 @@ func (s *server) handleAPIMeProfilePatch(w http.ResponseWriter, r *http.Request,
 
 // verifyCurrentPasswordWithLimit memverifikasi kata sandi saat ini dengan
 // rate-limit lockout per akun (dipakai ganti sandi & ubah/hapus email terverifikasi).
-func (s *server) verifyCurrentPasswordWithLimit(w http.ResponseWriter, u *store.User, current string) bool {
+func (s *server) verifyCurrentPasswordWithLimit(w http.ResponseWriter, r *http.Request, u *store.User, current string) bool {
 	pwKey := itoa64(u.ID)
 	if wait := s.pwFail.Locked(pwKey); wait > 0 {
 		w.Header().Set("Retry-After", itoa64(int64(max(wait/time.Second, 1))))
-		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan kata sandi salah. Coba lagi nanti."})
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: trReq(r, "Too many incorrect password attempts. Try again later.", "Terlalu banyak percobaan kata sandi salah. Coba lagi nanti.")})
 		return false
 	}
 	if current == "" || !auth.VerifyPassword(u.PasswordHash, current) {
 		s.pwFail.Failed(pwKey)
-		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid current password", Field: "current_password", Detail: "Kata sandi saat ini tidak cocok."})
+		writeJSON(w, http.StatusForbidden, apiError{Error: "invalid current password", Field: "current_password", Detail: trReq(r, "Current password is incorrect.", "Kata sandi saat ini tidak cocok.")})
 		return false
 	}
 	return true
@@ -224,12 +224,12 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
 		return
 	}
-	if !s.verifyCurrentPasswordWithLimit(w, u, body.CurrentPassword) {
+	if !s.verifyCurrentPasswordWithLimit(w, r, u, body.CurrentPassword) {
 		return
 	}
 	// Validasi panjang sandi baru sebelum membakar kode OTP sekali pakai.
 	if utf8.RuneCountInString(body.NewPassword) < store.MinPasswordLen {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: "Kata sandi minimal 8 karakter."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid password", Field: "new_password", Detail: trReq(r, "Password must be at least 8 characters.", "Kata sandi minimal 8 karakter.")})
 		return
 	}
 	if u.EmailVerifiedAt > 0 && s.mail != nil {
@@ -237,7 +237,7 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "code_required",
 				Field:  "code",
-				Detail: "Masukkan kode konfirmasi 6 digit yang dikirim ke email Anda.",
+				Detail: trReq(r, "Enter the 6-digit confirmation code sent to your email.", "Masukkan kode konfirmasi 6 digit yang dikirim ke email Anda."),
 			})
 			return
 		}
@@ -247,7 +247,7 @@ func (s *server) handleAPIMePasswordChange(w http.ResponseWriter, r *http.Reques
 				writeJSON(w, http.StatusBadRequest, apiError{
 					Error:  "invalid_code",
 					Field:  "code",
-					Detail: "Kode konfirmasi salah atau kedaluwarsa.",
+					Detail: trReq(r, "Confirmation code is invalid or expired.", "Kode konfirmasi salah atau kedaluwarsa."),
 				})
 				return
 			}
@@ -318,7 +318,7 @@ func (s *server) handleAPIMeAvatarPut(w http.ResponseWriter, r *http.Request, _ 
 	limited := http.MaxBytesReader(w, r.Body, avatarMaxBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "avatar too large", Detail: "Ukuran avatar maksimal 1 MB."})
+		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "avatar too large", Detail: trReq(r, "Maximum avatar size is 1 MB.", "Ukuran avatar maksimal 1 MB.")})
 		return
 	}
 	if len(data) == 0 {
@@ -326,12 +326,12 @@ func (s *server) handleAPIMeAvatarPut(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if len(data) > avatarMaxBytes {
-		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "avatar too large", Detail: "Ukuran avatar maksimal 1 MB."})
+		writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Error: "avatar too large", Detail: trReq(r, "Maximum avatar size is 1 MB.", "Ukuran avatar maksimal 1 MB.")})
 		return
 	}
 	mime := detectAvatarMime(data)
 	if mime == "" {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "unsupported image", Detail: "Avatar harus JPEG, PNG, atau WebP."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "unsupported image", Detail: trReq(r, "Avatar must be JPEG, PNG, or WebP.", "Avatar harus JPEG, PNG, atau WebP.")})
 		return
 	}
 	if err := store.SetUserAvatar(s.db, u.ID, mime, data); err != nil {
@@ -386,30 +386,30 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 	st, err := store.LoadSettings(s.db, s.cfg)
 	if err != nil {
 		slogError(r, err)
-		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "service_unavailable", Detail: "Gagal memeriksa status pendaftaran."})
+		writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "service_unavailable", Detail: trReq(r, "Failed to check registration status.", "Gagal memeriksa status pendaftaran.")})
 		return
 	}
 	if st.AllowRegistration == 0 {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "registration_disabled", Detail: "Pendaftaran akun sedang ditutup."})
+		writeJSON(w, http.StatusForbidden, apiError{Error: "registration_disabled", Detail: trReq(r, "Account registration is currently closed.", "Pendaftaran akun sedang ditutup.")})
 		return
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !s.webOriginAllowed(origin) {
-		writeJSON(w, http.StatusForbidden, apiError{Error: "origin_not_allowed", Detail: "Origin tidak diizinkan untuk pendaftaran."})
+		writeJSON(w, http.StatusForbidden, apiError{Error: "origin_not_allowed", Detail: trReq(r, "Origin is not allowed for registration.", "Origin tidak diizinkan untuk pendaftaran.")})
 		return
 	}
 	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
-		writeJSON(w, http.StatusUnsupportedMediaType, apiError{Error: "unsupported_media_type", Detail: "Gunakan Content-Type: application/json."})
+		writeJSON(w, http.StatusUnsupportedMediaType, apiError{Error: "unsupported_media_type", Detail: trReq(r, "Use Content-Type: application/json.", "Gunakan Content-Type: application/json.")})
 		return
 	}
 	ip := s.clientIP(r)
 	if wait := s.login.Locked(ip); wait > 0 {
 		w.Header().Set("Retry-After", itoa64(int64(wait/time.Second)))
-		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan. Coba lagi nanti."})
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: trReq(r, "Too many attempts. Try again later.", "Terlalu banyak percobaan. Coba lagi nanti.")})
 		return
 	}
 	if ok, wait := s.reg.Allow(ip, registerMaxPerHour, time.Hour); !ok {
 		w.Header().Set("Retry-After", itoa64(int64(wait/time.Second)))
-		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: "Terlalu banyak percobaan pendaftaran. Coba lagi nanti."})
+		writeJSON(w, http.StatusTooManyRequests, apiError{Error: "too many attempts", Detail: trReq(r, "Too many registration attempts. Try again later.", "Terlalu banyak percobaan pendaftaran. Coba lagi nanti.")})
 		return
 	}
 	var body struct {
@@ -426,13 +426,13 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 	var existingSess auth.Session
 	if body.AddAccount {
 		if isBearerRequest(r) {
-			writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: "Multi-akun hanya tersedia untuk sesi browser."})
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "cookie_session_required", Detail: trReq(r, "Multi-account switching is only available in browser sessions.", "Multi-akun hanya tersedia untuk sesi browser.")})
 			return
 		}
 		var ok bool
 		existingSess, ok = s.sess.Get(r)
 		if !ok {
-			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: "Sesi belum aktif."})
+			writeJSON(w, http.StatusUnauthorized, apiError{Error: "unauthorized", Detail: trReq(r, "No active session.", "Sesi belum aktif.")})
 			return
 		}
 		if !apiCheckCSRF(r, existingSess) {
@@ -441,8 +441,12 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(existingSess.Accounts) >= auth.MaxSessionAccounts {
 			writeJSON(w, http.StatusConflict, apiError{
-				Error:  "account_limit_reached",
-				Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+				Error: "account_limit_reached",
+				Detail: trReq(
+					r,
+					"At most "+strconv.Itoa(auth.MaxSessionAccounts)+" accounts can be signed in within one browser session.",
+					"Maksimal "+strconv.Itoa(auth.MaxSessionAccounts)+" akun tersimpan dalam satu sesi browser.",
+				),
 			})
 			return
 		}
@@ -450,7 +454,7 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(body.Username)
 	email := strings.TrimSpace(body.Email)
 	if err := store.ValidateEmail(email); err != nil {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid email", Field: "email", Detail: "Format email tidak valid."})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid email", Field: "email", Detail: trReq(r, "Invalid email format.", "Format email tidak valid.")})
 		return
 	}
 	display := strings.TrimSpace(body.DisplayName)
@@ -477,7 +481,7 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrUserExists):
 			s.login.Failed(ip)
-			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: "Username sudah dipakai."})
+			writeJSON(w, http.StatusConflict, apiError{Error: "username_taken", Field: "username", Detail: trReq(r, "Username is already taken.", "Username sudah dipakai.")})
 		case errors.Is(err, store.ErrInvalid):
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid registration", Detail: err.Error()})
 		default:
@@ -507,8 +511,12 @@ func (s *server) handleAPIRegister(w http.ResponseWriter, r *http.Request) {
 					slogError(r, derr)
 				}
 				writeJSON(w, http.StatusConflict, apiError{
-					Error:  "account_limit_reached",
-					Detail: "Maksimal " + strconv.Itoa(auth.MaxSessionAccounts) + " akun tersimpan dalam satu sesi browser.",
+					Error: "account_limit_reached",
+					Detail: trReq(
+						r,
+						"At most "+strconv.Itoa(auth.MaxSessionAccounts)+" accounts can be signed in within one browser session.",
+						"Maksimal "+strconv.Itoa(auth.MaxSessionAccounts)+" akun tersimpan dalam satu sesi browser.",
+					),
 				})
 				return
 			}

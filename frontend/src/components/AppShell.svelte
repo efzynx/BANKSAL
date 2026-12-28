@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import BrandLogo from './BrandLogo.svelte';
   import AccountPopover from './AccountPopover.svelte';
+  import LangSwitcher from './LangSwitcher.svelte';
   import { session, isOwner } from '../lib/session.svelte';
   import { storageJob } from '../lib/storageJob.svelte';
   import {
@@ -14,6 +15,7 @@
   import { pct } from '../lib/format';
   import { apiAssetUrl } from '../lib/api';
   import { linkClick, router } from '../lib/router.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   export type ShellNav = 'player' | 'saya' | 'admin';
   export type ShellActive =
@@ -68,53 +70,53 @@
   });
 </script>
 
-<a class="skip-link" href="#main">Lewati ke konten</a>
+<a class="skip-link" href="#main">{tr('Skip to content', 'Lewati ke konten')}</a>
 
 <div class="spatial-app">
   <!-- Desktop Spatial Icon Rail (74px) -->
-  <aside class="spatial-rail" aria-label="Navigasi utama">
+  <aside class="spatial-rail" aria-label={tr('Primary navigation', 'Navigasi utama')}>
     <a
       class="rail-brand"
       href="/app/player"
       title="BANKSAL · Private Music Library"
-      aria-label="BANKSAL, ke beranda pemutar"
+      aria-label={tr('BANKSAL, go to player', 'BANKSAL, ke beranda pemutar')}
       onclick={(e) => linkClick(e, '/app/player')}
     >
       <BrandLogo size={42} />
     </a>
 
-    <nav class="rail-nav" aria-label="Menu utama">
+    <nav class="rail-nav" aria-label={tr('Main menu', 'Menu utama')}>
       <a
         class="rail-btn"
         href="/app/player"
-        title="Jelajah Pustaka"
-        aria-label="Jelajah Pustaka"
+        title={tr('Browse Library', 'Jelajah Pustaka')}
+        aria-label={tr('Browse Library', 'Jelajah Pustaka')}
         aria-current={active === 'player' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/app/player')}
       >
         <span class="rail-btn__icon">
           <Icon name="library_music" size={20} />
         </span>
-        <span class="rail-btn__label" aria-hidden="true">Jelajah</span>
+        <span class="rail-btn__label" aria-hidden="true">{tr('Browse', 'Jelajah')}</span>
       </a>
       <a
         class="rail-btn"
         href="/app/koleksi"
-        title="Playlist, Favorit & Riwayat"
-        aria-label="Playlist, Favorit & Riwayat"
+        title={tr('Playlists, Favorites & History', 'Playlist, Favorit & Riwayat')}
+        aria-label={tr('Playlists, Favorites & History', 'Playlist, Favorit & Riwayat')}
         aria-current={active === 'koleksi' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/app/koleksi')}
       >
         <span class="rail-btn__icon">
           <Icon name="queue_music" size={20} />
         </span>
-        <span class="rail-btn__label" aria-hidden="true">Koleksi</span>
+        <span class="rail-btn__label" aria-hidden="true">{tr('Collections', 'Koleksi')}</span>
       </a>
       <a
         class="rail-btn"
         href="/app/vault"
-        title="Vault Pribadi, BYO R2 & OpenSubsonic"
-        aria-label="Vault Pribadi & BYO R2"
+        title={tr('Personal Vault, BYO R2 & OpenSubsonic', 'Vault Pribadi, BYO R2 & OpenSubsonic')}
+        aria-label={tr('Personal Vault & BYO R2', 'Vault Pribadi & BYO R2')}
         aria-current={active === 'vault' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/app/vault')}
       >
@@ -126,8 +128,8 @@
       <a
         class="rail-btn"
         href="/app/offline"
-        title="Pustaka Offline PWA"
-        aria-label="Pustaka Offline PWA"
+        title={tr('Offline PWA Library', 'Pustaka Offline PWA')}
+        aria-label={tr('Offline PWA Library', 'Pustaka Offline PWA')}
         aria-current={active === 'offline' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/app/offline')}
       >
@@ -142,15 +144,15 @@
       <a
         class="rail-btn"
         href="/app/paket"
-        title="Paket & Donasi"
-        aria-label="Paket & Donasi"
+        title={tr('Plans & Support', 'Paket & Donasi')}
+        aria-label={tr('Plans & Support', 'Paket & Donasi')}
         aria-current={active === 'paket' ? 'page' : undefined}
         onclick={(e) => linkClick(e, '/app/paket')}
       >
         <span class="rail-btn__icon">
           <Icon name="verified_user" size={20} />
         </span>
-        <span class="rail-btn__label" aria-hidden="true">Paket</span>
+        <span class="rail-btn__label" aria-hidden="true">{tr('Plans', 'Paket')}</span>
       </a>
 
       {#if owner}
@@ -158,8 +160,8 @@
         <a
           class="rail-btn"
           href="/app/admin"
-          title="Panel Admin"
-          aria-label="Panel Admin"
+          title={tr('Admin Console', 'Panel Admin')}
+          aria-label={tr('Admin Console', 'Panel Admin')}
           aria-current={nav === 'admin' ? 'page' : undefined}
           onclick={(e) => linkClick(e, '/app/admin')}
         >
@@ -175,8 +177,8 @@
       <a
         href="/app/vault"
         class="quota-ring"
-        title={`Kuota Vault terpakai ${quotaPct}%`}
-        aria-label={`Kuota Vault terpakai ${quotaPct}%`}
+        title={tr(`Vault quota used ${quotaPct}%`, `Kuota Vault terpakai ${quotaPct}%`)}
+        aria-label={tr(`Vault quota used ${quotaPct}%`, `Kuota Vault terpakai ${quotaPct}%`)}
         onclick={(e) => linkClick(e, '/app/vault')}
       >
         <svg viewBox="0 0 42 42" width="42" height="42" aria-hidden="true">
@@ -193,11 +195,17 @@
         <span>{quotaPct}%</span>
       </a>
 
+      <LangSwitcher compact />
+
       <button
         type="button"
         class="rail-btn"
-        title={themeState.resolved === 'dark' ? 'Beralih ke tema Terang Retro Sage' : 'Beralih ke tema Gelap Hi-Fi'}
-        aria-label={themeState.resolved === 'dark' ? 'Beralih ke tema terang' : 'Beralih ke tema gelap'}
+        title={themeState.resolved === 'dark'
+          ? tr('Switch to Light Retro Sage theme', 'Beralih ke tema Terang Retro Sage')
+          : tr('Switch to Dark Hi-Fi theme', 'Beralih ke tema Gelap Hi-Fi')}
+        aria-label={themeState.resolved === 'dark'
+          ? tr('Switch to light theme', 'Beralih ke tema terang')
+          : tr('Switch to dark theme', 'Beralih ke tema gelap')}
         onclick={toggleTheme}
       >
         <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={19} />
@@ -208,8 +216,11 @@
           type="button"
           class="rail-btn rail-acct-trigger"
           class:rail-btn--active={active === 'saya' || accountMenuOpen}
-          title={`Akun ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} akun)` : ''}`}
-          aria-label="Menu akun dan beralih akun"
+          title={tr(
+            `Account ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} accounts)` : ''}`,
+            `Akun ${session.user.display || session.user.username}${accountCount > 1 ? ` (${accountCount} akun)` : ''}`,
+          )}
+          aria-label={tr('Account menu and switch account', 'Menu akun dan beralih akun')}
           aria-haspopup="menu"
           aria-expanded={accountMenuOpen && accountMenuPlacement === 'rail'}
           onclick={() => toggleAccountMenu('rail')}
@@ -232,7 +243,7 @@
       <a
         class="spatial-topbar__brand"
         href="/app/player"
-        aria-label="BANKSAL, ke pemutar"
+        aria-label={tr('BANKSAL, go to player', 'BANKSAL, ke pemutar')}
         onclick={(e) => linkClick(e, '/app/player')}
       >
         <span class="brand__mark"><BrandLogo size={28} /></span>
@@ -246,7 +257,7 @@
             href="/app/admin/storage"
             onclick={(e) => linkClick(e, '/app/admin/storage')}
           >
-            <span>Unggah {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
+            <span>{tr('Upload', 'Unggah')} {uploadProg.percent}% ({uploadProg.done}/{uploadProg.total})</span>
           </a>
         {/if}
         {#if owner && runningJob && active !== 'storage'}
@@ -256,16 +267,24 @@
             onclick={(e) => linkClick(e, '/app/admin/storage')}
           >
             <span>
-              {runningJob.kind === 'organize' ? 'Auto-sync' : 'Indeks'} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
+              {runningJob.kind === 'organize' ? 'Auto-sync' : tr('Index', 'Indeks')} {runningJob.percent ?? 0}% ({runningJob.done}/{runningJob.total})
             </span>
           </a>
         {/if}
 
+        <div class="spatial-topbar__mobile-only">
+          <LangSwitcher />
+        </div>
+
         <button
           type="button"
           class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only"
-          title={themeState.resolved === 'dark' ? 'Beralih ke tema terang' : 'Beralih ke tema gelap'}
-          aria-label={themeState.resolved === 'dark' ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
+          title={themeState.resolved === 'dark'
+            ? tr('Switch to light theme', 'Beralih ke tema terang')
+            : tr('Switch to dark theme', 'Beralih ke tema gelap')}
+          aria-label={themeState.resolved === 'dark'
+            ? tr('Switch to light theme', 'Ganti ke tema terang')
+            : tr('Switch to dark theme', 'Ganti ke tema gelap')}
           onclick={toggleTheme}
         >
           <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={16} />
@@ -273,7 +292,9 @@
 
         <span
           class="spatial-topbar__ver spatial-topbar__mobile-only"
-          title={session.healthy ? 'Server BANKSAL terhubung' : 'Server tidak terjangkau'}
+          title={session.healthy
+            ? tr('BANKSAL server connected', 'Server BANKSAL terhubung')
+            : tr('Server unreachable', 'Server tidak terjangkau')}
         >
           v{session.server.version}
         </span>
@@ -282,14 +303,14 @@
           <button
             type="button"
             class="pill spatial-topbar__icon-btn spatial-topbar__mobile-only rail-acct-trigger"
-            title="Menu akun & beralih akun"
-            aria-label="Menu akun dan beralih akun"
+            title={tr('Account menu & switch account', 'Menu akun & beralih akun')}
+            aria-label={tr('Account menu and switch account', 'Menu akun dan beralih akun')}
             aria-haspopup="menu"
             aria-expanded={accountMenuOpen && accountMenuPlacement === 'topbar'}
             onclick={() => toggleAccountMenu('topbar')}
           >
             {#if session.user.avatar_url}
-              <img class="rail-avatar rail-avatar--sm" src={apiAssetUrl(session.user.avatar_url)} alt="Avatar profil" />
+              <img class="rail-avatar rail-avatar--sm" src={apiAssetUrl(session.user.avatar_url)} alt={tr('Profile avatar', 'Avatar profil')} />
             {:else}
               <Icon name="person" size={16} />
             {/if}
@@ -308,7 +329,7 @@
 </div>
 
 <!-- Mobile Physical Keycap Dock (< 900px) -->
-<nav class="keycap-dock" aria-label="Navigasi bawah">
+<nav class="keycap-dock" aria-label={tr('Bottom navigation', 'Navigasi bawah')}>
   <a
     class="keycap-btn"
     href="/app/player"
@@ -316,7 +337,7 @@
     onclick={(e) => linkClick(e, '/app/player')}
   >
     <Icon name="library_music" size={18} />
-    <span>Jelajah</span>
+    <span>{tr('Browse', 'Jelajah')}</span>
   </a>
   <a
     class="keycap-btn"
@@ -325,7 +346,7 @@
     onclick={(e) => linkClick(e, '/app/koleksi')}
   >
     <Icon name="queue_music" size={18} />
-    <span>Koleksi</span>
+    <span>{tr('Collections', 'Koleksi')}</span>
   </a>
   <a
     class="keycap-btn"

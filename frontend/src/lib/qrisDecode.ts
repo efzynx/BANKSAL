@@ -1,4 +1,5 @@
 import jsQR from 'jsqr';
+import { tr } from './i18n.svelte';
 
 /**
  * Decode payload QRIS dari berkas gambar (PNG/JPG/WebP) langsung di browser.
@@ -7,14 +8,14 @@ import jsQR from 'jsqr';
  */
 export async function decodeQRISImageFile(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
-    throw new Error('Pilih file gambar (PNG, JPG, atau WebP).');
+    throw new Error(tr('Choose an image file (PNG, JPG, or WebP).', 'Pilih file gambar (PNG, JPG, atau WebP).'));
   }
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Gambar QRIS tidak dapat dibaca.'));
+      el.onerror = () => reject(new Error(tr('QRIS image could not be read.', 'Gambar QRIS tidak dapat dibaca.')));
       el.src = objectUrl;
     });
 
@@ -29,7 +30,10 @@ export async function decodeQRISImageFile(file: File): Promise<string> {
       if (decoded) return decoded.trim();
     }
     throw new Error(
-      'Kode QR tidak ditemukan pada gambar. Pastikan gambar jelas, tidak terpotong, atau tempel string QRIS langsung.',
+      tr(
+        'No QR code found in the image. Make sure it is clear and uncropped, or paste the QRIS string directly.',
+        'Kode QR tidak ditemukan pada gambar. Pastikan gambar jelas, tidak terpotong, atau tempel string QRIS langsung.',
+      ),
     );
   } finally {
     URL.revokeObjectURL(objectUrl);

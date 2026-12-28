@@ -9,6 +9,7 @@ import {
   type ApiPlayerTrack,
   type ApiStreamResponse,
 } from './api';
+import { tr } from './i18n.svelte';
 
 const LEGACY_AUDIO_CACHE_NAME = 'banksal-offline-audio-v1';
 const LEGACY_META_STORAGE_KEY = 'banksal_offline_tracks_v1';
@@ -190,10 +191,20 @@ export function totalOfflineBytes(): number {
 
 export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
   if (track.download_allowed === false) {
-    throw new Error('Lagu ini hanya bisa di-stream (unduhan tidak diizinkan).');
+    throw new Error(
+      tr(
+        'This track is stream-only (downloads are not permitted).',
+        'Lagu ini hanya bisa di-stream (unduhan tidak diizinkan).',
+      ),
+    );
   }
   if (!isCacheSupported()) {
-    throw new Error('Browser ini belum mendukung Cache API untuk simpan offline.');
+    throw new Error(
+      tr(
+        'This browser does not support Cache API for offline storage.',
+        'Browser ini belum mendukung Cache API untuk simpan offline.',
+      ),
+    );
   }
   if (offlineState.downloading[track.id] !== undefined) return;
 
@@ -208,7 +219,9 @@ export async function saveTrackOffline(track: ApiPlayerTrack): Promise<void> {
     const resp = await fetchAudioStreamResponse(track, stream);
     if (opGen !== accountGeneration) return;
     if (!resp.ok) {
-      throw new Error(`Gagal mengunduh audio (HTTP ${resp.status})`);
+      throw new Error(
+        tr(`Failed to download audio (HTTP ${resp.status})`, `Gagal mengunduh audio (HTTP ${resp.status})`),
+      );
     }
 
     let blob: Blob;

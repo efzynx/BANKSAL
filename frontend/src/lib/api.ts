@@ -6,6 +6,8 @@ export type TierBadgeColor = 'neutral' | 'blue' | 'gold' | 'emerald' | 'violet' 
 export type UserTier = 'free' | 'pro' | 'premium' | (string & {});
 export type LibraryScope = 'all' | 'global' | 'personal';
 
+import { i18n, tr } from './i18n.svelte';
+
 export interface ApiUser {
   id: number;
   username: string;
@@ -282,6 +284,74 @@ export interface ApiR2StorageUsage {
   byo_tracks: number;
 }
 
+export interface ApiGlobalPlaybackStats {
+  period: 'day' | 'week' | 'month' | 'year' | 'all' | string;
+  total_plays: number;
+  today_plays: number;
+  addon_plays?: number;
+  addon_tracks_today: number;
+  combined_today: number;
+  total_listen_ms: number;
+  today_listen_ms: number;
+  today_active_users: number;
+  unique_tracks: number;
+  unique_artists: number;
+  unique_albums: number;
+  unique_listeners: number;
+  global_plays: number;
+  global_listen_ms: number;
+  vault_plays: number;
+  vault_listen_ms: number;
+  hires_plays: number;
+  lossless_plays: number;
+  hires_pct: number;
+  lossless_pct: number;
+  peak_hour: number;
+  peak_hour_plays: number;
+  top_album: string;
+  top_album_artist: string;
+  top_album_plays: number;
+  top_artists: Array<{ artist: string; plays: number; ratio: number }>;
+  top_albums: Array<{ album: string; artist: string; plays: number; listen_ms: number; ratio: number }>;
+  top_songs: Array<{
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    cover_hash?: string;
+    cover_url?: string;
+    codec: string;
+    bit_depth?: number;
+    sample_rate?: number;
+    plays: number;
+  }>;
+  sources: Array<{ source: string; plays: number; listen_ms: number; users: number; ratio: number }>;
+  series: Array<{
+    key: string;
+    label: string;
+    plays: number;
+    listen_ms: number;
+    hires_plays: number;
+    hires_listen_ms: number;
+  }>;
+  live: {
+    active_streams: number;
+    active_users: number;
+    active_listeners: Array<{
+      user_id: number;
+      username: string;
+      display_name: string;
+      source_client: string;
+      last_active_at: number;
+      track_title?: string;
+      track_artist?: string;
+      active_stream: boolean;
+    }>;
+    window_seconds: number;
+    updated_at: number;
+  };
+}
+
 export interface ApiStatsResponse {
   keys: {
     total: number;
@@ -303,6 +373,7 @@ export interface ApiStatsResponse {
   has_traffic: boolean;
   top_ips: ApiTopIP[];
   r2_storage?: ApiR2StorageUsage;
+  playback?: ApiGlobalPlaybackStats;
   uptime: string;
 }
 
@@ -688,6 +759,7 @@ export async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'Accept-Language': i18n.lang,
   };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -712,7 +784,10 @@ export async function request<T>(
     throw new ApiError({
       status: 0,
       code: 'network_error',
-      detail: 'Server tidak terjangkau. Periksa koneksi atau coba lagi.',
+      detail: tr(
+        'Server unreachable. Check your connection and try again.',
+        'Server tidak terjangkau. Periksa koneksi atau coba lagi.',
+      ),
     });
   }
 
@@ -938,6 +1013,7 @@ export const api = {
   uploadAvatar: async (file: Blob) => {
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      'Accept-Language': i18n.lang,
       'Content-Type': file.type || 'image/jpeg',
     };
     const token = csrfGetter();
@@ -952,20 +1028,34 @@ export const api = {
         body: file,
       });
     } catch {
-      throw new ApiError({ status: 0, code: 'network_error', detail: 'Server tidak terjangkau.' });
+      throw new ApiError({
+        status: 0,
+        code: 'network_error',
+        detail: tr('Server unreachable.', 'Server tidak terjangkau.'),
+      });
     }
     const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
     if (!resp.ok) {
       throw new ApiError({
         status: resp.status,
         code: String(data.error || 'avatar_upload_failed'),
-        detail: typeof data.detail === 'string' ? data.detail : 'Gagal mengunggah avatar.',
+        detail:
+          typeof data.detail === 'string'
+            ? data.detail
+            : tr('Failed to upload avatar.', 'Gagal mengunggah avatar.'),
       });
     }
     return data as unknown as { user: ApiUser };
   },
 
-  getStats: () => request<ApiStatsResponse>('GET', '/api/v1/stats'),
+  getStats: (params?: { period?: string; tz?: string; tz_offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.period) qs.set('period', params.period);
+    if (params?.tz) qs.set('tz', params.tz);
+    if (params?.tz_offset !== undefined) qs.set('tz_offset', String(params.tz_offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ApiStatsResponse>('GET', `/api/v1/stats${suffix}`);
+  },
 
   getEvents: (limit = 50) =>
     request<{ events: ApiEvent[] }>('GET', `/api/v1/events?limit=${limit}`),
@@ -1016,6 +1106,7 @@ export const api = {
         xhr.withCredentials = true;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('Accept', 'application/json');
+        xhr.setRequestHeader('Accept-Language', i18n.lang);
         if (token) xhr.setRequestHeader('X-CSRF-Token', token);
 
         const onAbort = () => xhr.abort();
@@ -1064,7 +1155,10 @@ export const api = {
             new ApiError({
               status: 0,
               code: 'network_error',
-              detail: 'Koneksi terputus saat mengunggah potongan berkas.',
+              detail: tr(
+                'Connection interrupted while uploading file chunk.',
+                'Koneksi terputus saat mengunggah potongan berkas.',
+              ),
             }),
           );
         };
@@ -1080,6 +1174,7 @@ export const api = {
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      'Accept-Language': i18n.lang,
       'Content-Type': 'application/octet-stream',
     };
     if (token) headers['X-CSRF-Token'] = token;
@@ -1307,6 +1402,7 @@ export const api = {
         xhr.withCredentials = true;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('Accept', 'application/json');
+        xhr.setRequestHeader('Accept-Language', i18n.lang);
         if (token) xhr.setRequestHeader('X-CSRF-Token', token);
 
         const onAbort = () => xhr.abort();
@@ -1355,7 +1451,10 @@ export const api = {
             new ApiError({
               status: 0,
               code: 'network_error',
-              detail: 'Koneksi terputus saat mengunggah chunk ke Vault.',
+              detail: tr(
+                'Connection interrupted while uploading chunk to Vault.',
+                'Koneksi terputus saat mengunggah chunk ke Vault.',
+              ),
             }),
           );
         };
@@ -1371,6 +1470,7 @@ export const api = {
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      'Accept-Language': i18n.lang,
       'Content-Type': 'application/octet-stream',
     };
     if (token) headers['X-CSRF-Token'] = token;

@@ -65,25 +65,25 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(screen.getByRole('heading', { name: 'Eternal Sunshine' })).toBeInTheDocument();
 
     // Lirik & Antrean tidak tampil sebelum diklik.
-    expect(screen.queryByText('Lirik Sinkron')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Layar Penuh' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Synced Lyrics')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Full Screen' })).not.toBeInTheDocument();
     expect(player.lyricsOpen).toBe(false);
     expect(player.queueOpen).toBe(false);
 
     // Masing-masing kontrol utilitas hanya muncul 1 kali.
-    expect(screen.getAllByRole('button', { name: 'Favorit' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Simpan offline' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Favorite' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Save offline' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Show lyrics' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Show queue' })).toHaveLength(1);
 
     // Spesifikasi audio sebaris bersih & aria-valuetext slider aktif.
     expect(screen.getByText(/Eternal Sunshine · FLAC · 24-bit \/ 96 kHz/i)).toBeInTheDocument();
-    expect(screen.getByRole('slider', { name: 'Posisi lagu' })).toHaveAttribute('aria-valuetext');
+    expect(screen.getByRole('slider', { name: 'Track position' })).toHaveAttribute('aria-valuetext');
     expect(screen.getByRole('slider', { name: 'Volume' })).toHaveAttribute('aria-valuetext');
 
-    // Tab inline desktop ANTREAN | LIRIK bekerja.
-    const tabQueue = screen.getByRole('tab', { name: /ANTREAN/i });
-    const tabLyrics = screen.getByRole('tab', { name: /LIRIK/i });
+    // Tab inline desktop QUEUE | LYRICS bekerja.
+    const tabQueue = screen.getByRole('tab', { name: /QUEUE/i });
+    const tabLyrics = screen.getByRole('tab', { name: /LYRICS/i });
     expect(tabQueue).toHaveAttribute('aria-selected', 'true');
     expect(tabLyrics).toHaveAttribute('aria-selected', 'false');
     await user.click(tabLyrics);
@@ -91,10 +91,10 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(tabQueue).toHaveAttribute('aria-selected', 'false');
 
     // Pilihan Piringan/Sampul tidak lagi ada di menu ⋮ (otomatis Piringan desktop / Sampul mobile),
-    // digantikan pengaturan Latar kedalaman.
-    expect(screen.queryByRole('button', { name: 'Piringan' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Sampul' })).not.toBeInTheDocument();
-    const auraBtn = screen.getByRole('button', { name: /Latar kedalaman/i });
+    // digantikan pengaturan Depth aura.
+    expect(screen.queryByRole('button', { name: 'Disc' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cover' })).not.toBeInTheDocument();
+    const auraBtn = screen.getByRole('button', { name: /Depth aura/i });
     expect(auraBtn).toHaveAttribute('aria-pressed', 'true');
     expect(document.querySelector('.now-aura')).toBeInTheDocument();
     await user.click(auraBtn);
@@ -104,14 +104,14 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     expect(auraBtn).toHaveAttribute('aria-pressed', 'true');
 
     // Klik Lirik -> buka/tutup drawer lirik.
-    const lyricsBtn = screen.getByRole('button', { name: 'Tampilkan lirik' });
+    const lyricsBtn = screen.getByRole('button', { name: 'Show lyrics' });
     await user.click(lyricsBtn);
     expect(player.lyricsOpen).toBe(true);
     await user.click(lyricsBtn);
     expect(player.lyricsOpen).toBe(false);
 
     // Klik Antrean -> buka/tutup drawer antrean.
-    const queueBtn = screen.getByRole('button', { name: 'Tampilkan antrean' });
+    const queueBtn = screen.getByRole('button', { name: 'Show queue' });
     await user.click(queueBtn);
     expect(player.queueOpen).toBe(true);
     await user.click(queueBtn);
@@ -160,11 +160,11 @@ describe('NowPlayingPage & App mini-player visibility', () => {
 
     render(App);
 
-    expect(await screen.findByRole('region', { name: 'Deck Now Playing' })).toBeInTheDocument();
-    expect(screen.queryByRole('complementary', { name: 'Pemutar aktif' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Now Playing Deck' })).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Active player' })).not.toBeInTheDocument();
     // /now standalone tidak menampilkan sidebar/navbar utama.
-    expect(screen.queryByRole('complementary', { name: 'Navigasi utama' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('navigation', { name: 'Navigasi bawah' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Primary navigation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Bottom navigation' })).not.toBeInTheDocument();
   });
 
   it('menghapus menu Player dari sidebar/dock dan membuka Main Player sebagai overlay dari mini player', async () => {
@@ -211,19 +211,19 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     render(App);
 
     // Menu navigasi tidak lagi memiliki link /now.
-    expect(await screen.findByRole('complementary', { name: 'Navigasi utama' })).toBeInTheDocument();
+    expect(await screen.findByRole('complementary', { name: 'Primary navigation' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Now Playing Deck' })).not.toBeInTheDocument();
     const dockLinks = Array.from(
-      screen.getByRole('navigation', { name: 'Navigasi bawah' }).querySelectorAll('a'),
+      screen.getByRole('navigation', { name: 'Bottom navigation' }).querySelectorAll('a'),
     ).map((a) => a.getAttribute('href'));
     expect(dockLinks).not.toContain('/app/now');
 
     // Klik mini player -> membuka Main Player overlay (<dialog> layar penuh).
     expect(player.nowOpen).toBe(false);
-    await user.click(screen.getByRole('button', { name: /Buka pemutar utama: Eternal Sunshine/i }));
+    await user.click(screen.getByRole('button', { name: /Open full player: Eternal Sunshine/i }));
     expect(player.nowOpen).toBe(true);
 
-    const closeBtn = await screen.findByRole('button', { name: 'Tutup pemutar' });
+    const closeBtn = await screen.findByRole('button', { name: 'Close player' });
     expect(closeBtn).toBeInTheDocument();
     await user.click(closeBtn);
     expect(player.nowOpen).toBe(false);
@@ -240,23 +240,23 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     const surface = container.querySelector('.dap-controls-surface');
     expect(surface).toHaveAttribute('data-wheel-mode', 'transport');
 
-    const openQuickMenuBtn = screen.getByRole('button', { name: 'Buka menu aksi cepat' });
+    const openQuickMenuBtn = screen.getByRole('button', { name: 'Open quick actions' });
     expect(openQuickMenuBtn).toHaveAttribute('aria-pressed', 'false');
     await user.click(openQuickMenuBtn);
 
     expect(surface).toHaveAttribute('data-wheel-mode', 'utility');
-    const backToTransportBtn = screen.getByRole('button', { name: 'Kembali ke kontrol putar' });
+    const backToTransportBtn = screen.getByRole('button', { name: 'Back to playback controls' });
     expect(backToTransportBtn).toHaveAttribute('aria-pressed', 'true');
 
-    expect(screen.getAllByRole('button', { name: 'Favorit' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Simpan offline' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: /^Mode ulang:/i })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Tampilkan lirik' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Tampilkan antrean' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Favorite' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Save offline' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Repeat mode:/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Show lyrics' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Show queue' })).toHaveLength(1);
 
     await user.click(backToTransportBtn);
     expect(surface).toHaveAttribute('data-wheel-mode', 'transport');
-    expect(screen.getByRole('button', { name: 'Buka menu aksi cepat' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Open quick actions' })).toHaveAttribute(
       'aria-pressed',
       'false',
     );
@@ -309,33 +309,33 @@ describe('NowPlayingPage & App mini-player visibility', () => {
     render(App);
 
     await user.click(
-      await screen.findByRole('button', { name: /Buka pemutar utama: Eternal Sunshine/i }),
+      await screen.findByRole('button', { name: /Open full player: Eternal Sunshine/i }),
     );
     expect(player.nowOpen).toBe(true);
 
     // Buka Antrean dari Main Player -> tampilkan layout pendamping antrean bernomor.
-    const queueBtn = await screen.findByRole('button', { name: 'Tampilkan antrean' });
+    const queueBtn = await screen.findByRole('button', { name: 'Show queue' });
     await user.click(queueBtn);
 
-    const closeQueueBtn = await screen.findByRole('button', { name: 'Tutup antrean putar' });
+    const closeQueueBtn = await screen.findByRole('button', { name: 'Close playback queue' });
     const queueSheet = closeQueueBtn.closest('dialog')!;
-    expect(within(queueSheet).getByRole('button', { name: 'Tambah ke favorit' })).toBeInTheDocument();
-    expect(within(queueSheet).getByRole('button', { name: 'Unduh lagu offline' })).toBeInTheDocument();
+    expect(within(queueSheet).getByRole('button', { name: 'Add to favorites' })).toBeInTheDocument();
+    expect(within(queueSheet).getByRole('button', { name: 'Download for offline' })).toBeInTheDocument();
     expect(within(queueSheet).getByText('1')).toBeInTheDocument();
     expect(within(queueSheet).getByText('2')).toBeInTheDocument();
     expect(within(queueSheet).getByText('We Can’t Be Friends')).toBeInTheDocument();
 
     // Pindah langsung ke Lirik dari tombol switch di mini-bar bawah companion sheet.
-    await user.click(within(queueSheet).getByRole('button', { name: 'Buka lirik lagu' }));
-    expect(screen.queryByRole('button', { name: 'Tutup antrean putar' })).not.toBeInTheDocument();
+    await user.click(within(queueSheet).getByRole('button', { name: 'Open lyrics' }));
+    expect(screen.queryByRole('button', { name: 'Close playback queue' })).not.toBeInTheDocument();
 
-    const closeLyricsBtn = await screen.findByRole('button', { name: 'Tutup lirik lagu' });
+    const closeLyricsBtn = await screen.findByRole('button', { name: 'Close track lyrics' });
     const lyricsSheet = closeLyricsBtn.closest('dialog')!;
-    expect(within(lyricsSheet).getByRole('button', { name: 'Buka antrean putar' })).toBeInTheDocument();
+    expect(within(lyricsSheet).getByRole('button', { name: 'Open play queue' })).toBeInTheDocument();
 
     // Klik mini-bar track untuk kembali ke Main Player deck.
-    await user.click(within(lyricsSheet).getByTitle('Kembali ke tampilan putar utama'));
-    expect(screen.queryByRole('button', { name: 'Tutup lirik lagu' })).not.toBeInTheDocument();
+    await user.click(within(lyricsSheet).getByTitle('Return to now playing'));
+    expect(screen.queryByRole('button', { name: 'Close track lyrics' })).not.toBeInTheDocument();
     expect(player.nowOpen).toBe(true);
   });
 });

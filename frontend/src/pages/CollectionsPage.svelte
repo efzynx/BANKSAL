@@ -12,6 +12,7 @@
     type ApiPlaylist,
   } from '../lib/api';
   import { formatAudioBadge, formatDuration } from '../lib/format';
+  import { tr } from '../lib/i18n.svelte';
   import { player, playTrack, toggleTrackFavorite } from '../lib/player.svelte';
   import { saveTracksOffline } from '../lib/offline.svelte';
   import { showToast } from '../lib/toast.svelte';
@@ -44,7 +45,7 @@
       favorites = favRes.tracks ?? [];
       history = histRes.history ?? [];
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat koleksi.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load collections.', 'Gagal memuat koleksi.');
     } finally {
       loading = false;
     }
@@ -60,7 +61,7 @@
       selectedPlaylist = res.playlist;
       playlistTracks = res.tracks ?? [];
     } catch {
-      showToast('Gagal memuat isi playlist.', 'error');
+      showToast(tr('Failed to load playlist tracks.', 'Gagal memuat isi playlist.'), 'error');
     }
   }
 
@@ -73,10 +74,10 @@
       await api.createPlaylist({ name, description: newDesc.trim() });
       newName = '';
       newDesc = '';
-      showToast('Playlist baru dibuat.', 'success');
+      showToast(tr('Playlist created.', 'Playlist baru dibuat.'), 'success');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof ApiError ? err.detail || err.message : 'Gagal membuat playlist.', 'error');
+      showToast(err instanceof ApiError ? err.detail || err.message : tr('Failed to create playlist.', 'Gagal membuat playlist.'), 'error');
     } finally {
       creating = false;
     }
@@ -92,10 +93,10 @@
         selectedPlaylist = null;
         playlistTracks = [];
       }
-      showToast('Playlist dihapus.', 'info');
+      showToast(tr('Playlist deleted.', 'Playlist dihapus.'), 'info');
       await loadAll();
     } catch {
-      showToast('Gagal menghapus playlist.', 'error');
+      showToast(tr('Failed to delete playlist.', 'Gagal menghapus playlist.'), 'error');
     }
   }
 
@@ -106,26 +107,26 @@
       await openPlaylist(selectedPlaylist);
       await loadAll();
     } catch {
-      showToast('Gagal menghapus track dari playlist.', 'error');
+      showToast(tr('Failed to remove track from playlist.', 'Gagal menghapus track dari playlist.'), 'error');
     }
   }
 
   async function handleOfflinePlaylist() {
     if (playlistTracks.length === 0) return;
     const res = await saveTracksOffline(playlistTracks);
-    showToast(`${res.saved} track playlist tersimpan offline.`, 'success');
+    showToast(tr(`${res.saved} playlist tracks saved offline.`, `${res.saved} track playlist tersimpan offline.`), 'success');
   }
 </script>
 
 <AppShell nav="player" active="koleksi">
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-md">Koleksi</h1>
+      <h1 class="t-display-md">{tr('Collections', 'Koleksi')}</h1>
     </div>
   </div>
 
   <div class="scope-strip">
-    <div class="tactile-segment" role="group" aria-label="Pilih tab koleksi">
+    <div class="tactile-segment" role="group" aria-label={tr('Collection tabs', 'Pilih tab koleksi')}>
       <button
         type="button"
         class="tactile-segment__btn"
@@ -133,7 +134,7 @@
         onclick={() => { tab = 'playlists'; selectedPlaylist = null; }}
       >
         <Icon name="queue_music" size={15} />
-        <span>Playlist ({playlists.length})</span>
+        <span>{tr('Playlists', 'Playlist')} ({playlists.length})</span>
       </button>
       <button
         type="button"
@@ -142,7 +143,7 @@
         onclick={() => (tab = 'favorites')}
       >
         <Icon name="favorite" size={15} />
-        <span>Favorit ({favorites.length})</span>
+        <span>{tr('Favorites', 'Favorit')} ({favorites.length})</span>
       </button>
       <button
         type="button"
@@ -151,7 +152,7 @@
         onclick={() => (tab = 'history')}
       >
         <Icon name="history" size={15} />
-        <span>Riwayat ({history.length})</span>
+        <span>{tr('History', 'Riwayat')} ({history.length})</span>
       </button>
     </div>
   </div>
@@ -161,14 +162,14 @@
   {/if}
 
   {#if loading}
-    <div class="loading-shell">Memuat koleksi...</div>
+    <div class="loading-shell">{tr('Loading collections...', 'Memuat koleksi...')}</div>
   {:else if tab === 'playlists'}
     {#if selectedPlaylist}
       <section class="card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
           <div style="display:flex;align-items:center;gap:12px;">
             <button type="button" class="btn btn--secondary" onclick={() => (selectedPlaylist = null)}>
-              Semua Playlist
+              {tr('All Playlists', 'Semua Playlist')}
             </button>
             <div>
               <h2 class="t-headline-md">{selectedPlaylist.name}</h2>
@@ -185,7 +186,7 @@
                 onclick={() => void playTrack(playlistTracks[0], playlistTracks)}
               >
                 <Icon name="play" size={16} />
-                <span>Putar Playlist</span>
+                <span>{tr('Play Playlist', 'Putar Playlist')}</span>
               </button>
               <button
                 type="button"
@@ -193,7 +194,7 @@
                 onclick={() => void handleOfflinePlaylist()}
               >
                 <Icon name="offline_pin" size={16} />
-                <span>Simpan Offline</span>
+                <span>{tr('Save Offline', 'Simpan Offline')}</span>
               </button>
             {/if}
             <button
@@ -202,13 +203,13 @@
               onclick={() => (deleteTarget = selectedPlaylist)}
             >
               <Icon name="delete" size={15} />
-              <span>Hapus</span>
+              <span>{tr('Delete', 'Hapus')}</span>
             </button>
           </div>
         </div>
 
         {#if playlistTracks.length === 0}
-          <p class="muted">Playlist ini masih kosong. Tambahkan lagu dari halaman Jelajah Pustaka.</p>
+          <p class="muted">{tr('This playlist is empty. Add tracks from Browse Library.', 'Playlist ini masih kosong. Tambahkan lagu dari halaman Jelajah Pustaka.')}</p>
         {:else}
           <div class="track-list">
             {#each playlistTracks as t, idx (`${t.id}-${idx}`)}
@@ -237,7 +238,7 @@
                 <button
                   type="button"
                   class="tactile-icon-btn"
-                  aria-label={`Hapus ${t.title} dari playlist`}
+                  aria-label={tr(`Remove ${t.title} from playlist`, `Hapus ${t.title} dari playlist`)}
                   onclick={() => void removeTrackAt(idx)}
                 >
                   <Icon name="close" size={15} />
@@ -252,11 +253,11 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Playlist</h2>
+              <h2 class="t-title-lg">{tr('Playlists', 'Playlist')}</h2>
             </div>
           </div>
           {#if playlists.length === 0}
-            <p class="muted">Belum ada playlist. Buat playlist pertamamu di sebelah kanan.</p>
+            <p class="muted">{tr('No playlists yet. Create your first playlist on the right.', 'Belum ada playlist. Buat playlist pertama Anda di sebelah kanan.')}</p>
           {:else}
             <div class="track-list">
               {#each playlists as pl (pl.id)}
@@ -268,7 +269,7 @@
                   >
                     <div class="track-row__title">{pl.name}</div>
                     <div class="track-row__sub">
-                      {pl.track_count} lagu · {formatDuration(pl.duration_ms / 1000)}
+                      {pl.track_count} {tr(pl.track_count === 1 ? 'track' : 'tracks', 'lagu')} · {formatDuration(pl.duration_ms / 1000)}
                       {pl.description ? ` · ${pl.description}` : ''}
                     </div>
                   </button>
@@ -278,12 +279,12 @@
                     style="padding:7px 12px;font-size:12.5px;"
                     onclick={() => void openPlaylist(pl)}
                   >
-                    Buka
+                    {tr('Open', 'Buka')}
                   </button>
                   <button
                     type="button"
                     class="tactile-icon-btn"
-                    aria-label={`Hapus playlist ${pl.name}`}
+                    aria-label={tr(`Delete playlist ${pl.name}`, `Hapus playlist ${pl.name}`)}
                     onclick={() => (deleteTarget = pl)}
                   >
                     <Icon name="delete" size={16} />
@@ -297,23 +298,23 @@
         <section class="card">
           <div class="card__head">
             <div class="card__text">
-              <h2 class="t-title-lg">Buat Playlist Baru</h2>
-              <p class="t-body-md muted">Gabungkan track Global dan Vault Pribadi sesukamu.</p>
+              <h2 class="t-title-lg">{tr('New Playlist', 'Buat Playlist Baru')}</h2>
+              <p class="t-body-md muted">{tr('Combine Global and Personal Vault tracks in one playlist.', 'Gabungkan track Global dan Vault Pribadi dalam satu playlist.')}</p>
             </div>
           </div>
           <form onsubmit={handleCreatePlaylist} class="stack gap-16">
             <label class="field">
-              <span class="field__label">Nama playlist</span>
-              <input type="text" class="input" placeholder="Mis. Late Night Lossless" bind:value={newName} required />
+              <span class="field__label">{tr('Playlist name', 'Nama playlist')}</span>
+              <input type="text" class="input" placeholder={tr('e.g. Late Night Lossless', 'Mis. Late Night Lossless')} bind:value={newName} required />
             </label>
             <label class="field">
-              <span class="field__label">Catatan (opsional)</span>
-              <input type="text" class="input" placeholder="Koleksi santai 24-bit" bind:value={newDesc} />
+              <span class="field__label">{tr('Note (optional)', 'Catatan (opsional)')}</span>
+              <input type="text" class="input" placeholder={tr('Relaxing 24-bit collection', 'Koleksi santai 24-bit')} bind:value={newDesc} />
             </label>
             <div class="form-actions">
               <button type="submit" class="btn btn--primary" disabled={creating || !newName.trim()}>
                 <Icon name="add" size={15} />
-                <span>{creating ? 'Membuat...' : 'Buat Playlist'}</span>
+                <span>{creating ? tr('Creating...', 'Membuat...') : tr('Create Playlist', 'Buat Playlist')}</span>
               </button>
             </div>
           </form>
@@ -324,8 +325,8 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Lagu Favorit</h2>
-          <p class="t-body-md muted">{favorites.length} lagu disukai</p>
+          <h2 class="t-title-lg">{tr('Favorite Tracks', 'Lagu Favorit')}</h2>
+          <p class="t-body-md muted">{favorites.length} {tr(favorites.length === 1 ? 'liked track' : 'liked tracks', 'lagu disukai')}</p>
         </div>
         {#if favorites.length > 0}
           <button
@@ -334,12 +335,12 @@
             onclick={() => void playTrack(favorites[0], favorites)}
           >
             <Icon name="play" size={16} />
-            <span>Putar Semua</span>
+            <span>{tr('Play All', 'Putar Semua')}</span>
           </button>
         {/if}
       </div>
       {#if favorites.length === 0}
-        <p class="muted">Belum ada lagu favorit. Klik ikon hati pada lagu mana pun untuk menyimpannya di sini.</p>
+        <p class="muted">{tr('No favorite tracks yet. Click the heart icon on any track to save it here.', 'Belum ada lagu favorit. Klik ikon hati pada lagu mana pun untuk menyimpannya di sini.')}</p>
       {:else}
         <div class="track-list">
           {#each favorites as t (t.id)}
@@ -360,7 +361,7 @@
               <button
                 type="button"
                 class="tactile-icon-btn tactile-icon-btn--active"
-                aria-label="Hapus dari favorit"
+                aria-label={tr('Remove from favorites', 'Hapus dari favorit')}
                 onclick={async () => {
                   await toggleTrackFavorite(t);
                   favorites = favorites.filter((x) => x.id !== t.id);
@@ -377,11 +378,11 @@
     <section class="card">
       <div class="card__head">
         <div class="card__text">
-          <h2 class="t-title-lg">Riwayat Putar</h2>
+          <h2 class="t-title-lg">{tr('Playback History', 'Riwayat Putar')}</h2>
         </div>
       </div>
       {#if history.length === 0}
-        <p class="muted">Belum ada riwayat putar.</p>
+        <p class="muted">{tr('No playback history yet.', 'Belum ada riwayat putar.')}</p>
       {:else}
         <div class="track-list">
           {#each history as item (item.id)}
@@ -410,7 +411,7 @@
               <button
                 type="button"
                 class="tactile-icon-btn"
-                aria-label="Putar ulang"
+                aria-label={tr('Play again', 'Putar ulang')}
                 onclick={() => void playTrack(item.track, history.map((h) => h.track))}
               >
                 <Icon name="play" size={17} />
@@ -424,9 +425,12 @@
 
   <ConfirmDialog
     open={Boolean(deleteTarget)}
-    title="Hapus playlist?"
-    message={`Playlist "${deleteTarget?.name ?? ''}" akan dihapus permanen. File audio di pustaka tidak ikut terhapus.`}
-    confirmLabel="Hapus Playlist"
+    title={tr('Delete playlist?', 'Hapus playlist?')}
+    message={tr(
+      `Playlist "${deleteTarget?.name ?? ''}" will be permanently deleted. Audio files in your library are unaffected.`,
+      `Playlist "${deleteTarget?.name ?? ''}" akan dihapus permanen. File audio di pustaka tidak ikut terhapus.`,
+    )}
+    confirmLabel={tr('Delete Playlist', 'Hapus Playlist')}
     destructive
     onConfirm={confirmDeletePlaylist}
     onCancel={() => (deleteTarget = null)}

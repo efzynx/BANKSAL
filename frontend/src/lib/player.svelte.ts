@@ -12,6 +12,7 @@ import {
 } from './api';
 import { getOfflineAudioBlobUrl, isTrackOffline } from './offline.svelte';
 import { showToast } from './toast.svelte';
+import { tr } from './i18n.svelte';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -88,7 +89,12 @@ let streamRetryTrackId = '';
 let streamRetryUsed = false;
 
 const STREAM_REFRESH_MARGIN_MS = 15_000;
-const AUDIO_LOAD_ERROR = 'Gagal memuat aliran audio. Periksa koneksi atau coba putar ulang.';
+function audioLoadError(): string {
+  return tr(
+    'Failed to load audio stream. Check your connection or try playing again.',
+    'Gagal memuat aliran audio. Periksa koneksi atau coba putar ulang.',
+  );
+}
 
 function isExpiringStream(stream: ApiStreamResponse): boolean {
   if (stream.direct) return true;
@@ -234,14 +240,14 @@ function ensureAudio(): HTMLAudioElement | null {
       const savedTime = el.currentTime || player.currentTime || 0;
       void refreshStreamAndResume(savedTime).then((result) => {
         if (result === 'failed' && seq === loadSeq && player.current?.id === trackId) {
-          player.error = AUDIO_LOAD_ERROR;
+          player.error = audioLoadError();
         }
       });
       return;
     }
     player.playing = false;
     player.buffering = false;
-    player.error = AUDIO_LOAD_ERROR;
+    player.error = audioLoadError();
   });
 
   bindMediaSessionHandlers();
@@ -403,7 +409,8 @@ async function loadAndPlay(track: ApiPlayerTrack) {
     if (seq !== loadSeq) return;
     player.playing = false;
     player.buffering = false;
-    player.error = err instanceof Error ? err.message : 'Gagal memutar track ini.';
+    player.error =
+      err instanceof Error ? err.message : tr('Failed to play this track.', 'Gagal memutar track ini.');
   }
 }
 
@@ -513,7 +520,7 @@ export async function resumePlay() {
       streamRetryTrackId = trackId;
       streamRetryUsed = false;
     } else if (result === 'failed' && seq === loadSeq && player.current?.id === trackId) {
-      player.error = AUDIO_LOAD_ERROR;
+      player.error = audioLoadError();
     }
     return;
   }
@@ -534,7 +541,7 @@ export async function resumePlay() {
       streamRetryUsed = false;
       return;
     }
-    player.error = AUDIO_LOAD_ERROR;
+    player.error = audioLoadError();
     return;
   }
   try {
@@ -669,7 +676,7 @@ export async function toggleTrackFavorite(track: ApiPlayerTrack): Promise<boolea
     for (const q of player.queue) {
       if (q.id === track.id) q.favorite = !nextVal;
     }
-    showToast('Gagal memperbarui favorit.', 'error');
+    showToast(tr('Failed to update favorite.', 'Gagal memperbarui favorit.'), 'error');
     return !nextVal;
   }
 }

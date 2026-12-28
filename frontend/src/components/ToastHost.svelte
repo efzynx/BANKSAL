@@ -7,6 +7,7 @@
     scheduleDismiss,
     type ToastItem,
   } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   function iconFor(kind: ToastItem['kind']): string {
     switch (kind) {
@@ -66,7 +67,7 @@
   <div
     class="toast-region"
     role="region"
-    aria-label="Notifikasi"
+    aria-label={tr('Notifications', 'Notifikasi')}
     popover="manual"
     use:popoverAction
   >
@@ -86,7 +87,7 @@
         <button
           type="button"
           class="toast-popover__close"
-          aria-label="Tutup notifikasi"
+          aria-label={tr('Dismiss notification', 'Tutup notifikasi')}
           onclick={(e) => handleDismiss(item.id, idx, e)}
         >
           <Icon name="close" size={14} />

@@ -1,5 +1,6 @@
 import { api, ApiError, type ApiIndexJob } from './api';
 import { showToast } from './toast.svelte';
+import { tr } from './i18n.svelte';
 
 // Store global untuk job indeks storage agar proses polling tetap berjalan
 // mulus saat pengguna berpindah halaman SPA maupun setelah reload browser.
@@ -86,27 +87,38 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
       if (snap.status === 'done') {
         showToast(
           isOrg
-            ? `${snap.ok} berkas selesai dirapikan ke folder Artis / Album.`
-            : `${snap.ok} objek selesai diindeks.`,
+            ? tr(
+                `${snap.ok} files organized into Artist / Album folders.`,
+                `${snap.ok} berkas selesai dirapikan ke folder Artis / Album.`,
+              )
+            : tr(`${snap.ok} objects indexed.`, `${snap.ok} objek selesai diindeks.`),
           'success',
         );
       } else if (snap.status === 'partial') {
         showToast(
           isOrg
-            ? `${snap.ok} berkas dirapikan, ${snap.failed} gagal.`
-            : `${snap.ok} objek diindeks, ${snap.failed} gagal.`,
+            ? tr(`${snap.ok} files organized, ${snap.failed} failed.`, `${snap.ok} berkas dirapikan, ${snap.failed} gagal.`)
+            : tr(`${snap.ok} objects indexed, ${snap.failed} failed.`, `${snap.ok} objek diindeks, ${snap.failed} gagal.`),
           'warning',
         );
       } else if (snap.status === 'canceled') {
         showToast(
           isOrg
-            ? `Auto-sync dibatalkan (${snap.ok} berkas sudah dipindahkan).`
-            : `Indeks dibatalkan (${snap.ok} objek sudah tersimpan).`,
+            ? tr(
+                `Auto-sync cancelled (${snap.ok} files already moved).`,
+                `Auto-sync dibatalkan (${snap.ok} berkas sudah dipindahkan).`,
+              )
+            : tr(
+                `Indexing cancelled (${snap.ok} objects already saved).`,
+                `Indeks dibatalkan (${snap.ok} objek sudah tersimpan).`,
+              ),
           'info',
         );
       } else {
         showToast(
-          isOrg ? `Auto-sync gagal (${snap.failed} berkas).` : `Indeks gagal (${snap.failed} objek).`,
+          isOrg
+            ? tr(`Auto-sync failed (${snap.failed} files).`, `Auto-sync gagal (${snap.failed} berkas).`)
+            : tr(`Indexing failed (${snap.failed} objects).`, `Indeks gagal (${snap.failed} objek).`),
           'error',
         );
       }
@@ -122,7 +134,9 @@ export async function pollStorageJob(jobId: string, opts?: { silent?: boolean })
       return;
     }
     storageJob.error =
-      err instanceof ApiError ? err.detail || err.message : 'Gagal membaca progres job.';
+      err instanceof ApiError
+        ? err.detail || err.message
+        : tr('Failed to read job progress.', 'Gagal membaca progres job.');
   }
 }
 
@@ -149,12 +163,20 @@ export async function startStorageJob(input: {
   } catch (err) {
     if (gen !== jobGen) return;
     if (err instanceof ApiError && err.status === 409 && err.jobId) {
-      showToast('Melanjutkan pemantauan job indeks yang masih berjalan.', 'info');
+      showToast(
+        tr(
+          'Resuming monitoring of the running indexing job.',
+          'Melanjutkan pemantauan job indeks yang masih berjalan.',
+        ),
+        'info',
+      );
       saveJobId(err.jobId);
       void pollStorageJob(err.jobId);
     } else {
       storageJob.error =
-        err instanceof ApiError ? err.detail || err.message : 'Gagal memulai indeks.';
+        err instanceof ApiError
+          ? err.detail || err.message
+          : tr('Failed to start indexing.', 'Gagal memulai indeks.');
     }
   } finally {
     if (gen === jobGen) {
@@ -172,7 +194,14 @@ export async function startStorageOrganizeJob(prefix?: string): Promise<boolean>
     const res = await api.startStorageOrganize(prefix);
     if (gen !== jobGen) return false;
     if (res.already_organized || !res.job) {
-      showToast(res.message || 'Semua lagu terindeks sudah rapi di folder Artis / Album.', 'info');
+      showToast(
+        res.message ||
+          tr(
+            'All indexed tracks are already organized into Artist / Album folders.',
+            'Semua lagu terindeks sudah rapi di folder Artis / Album.',
+          ),
+        'info',
+      );
       return false;
     }
     storageJob.active = res.job;
@@ -187,12 +216,20 @@ export async function startStorageOrganizeJob(prefix?: string): Promise<boolean>
   } catch (err) {
     if (gen !== jobGen) return false;
     if (err instanceof ApiError && err.status === 409 && err.jobId) {
-      showToast('Melanjutkan pemantauan job penyimpanan yang masih berjalan.', 'info');
+      showToast(
+        tr(
+          'Resuming monitoring of the running storage job.',
+          'Melanjutkan pemantauan job penyimpanan yang masih berjalan.',
+        ),
+        'info',
+      );
       saveJobId(err.jobId);
       void pollStorageJob(err.jobId);
     } else {
       storageJob.error =
-        err instanceof ApiError ? err.detail || err.message : 'Gagal memulai auto-sync folder.';
+        err instanceof ApiError
+          ? err.detail || err.message
+          : tr('Failed to start folder auto-sync.', 'Gagal memulai auto-sync folder.');
     }
     return false;
   } finally {
@@ -218,18 +255,26 @@ export async function cancelStorageJob() {
     showToast(
       snap.ok > 0
         ? isOrg
-          ? `Auto-sync dibatalkan (${snap.ok} berkas yang sudah pindah tetap rapi).`
-          : `Indeks dibatalkan (${snap.ok} berkas yang selesai tetap tersimpan).`
+          ? tr(
+              `Auto-sync cancelled (${snap.ok} already moved files remain organized).`,
+              `Auto-sync dibatalkan (${snap.ok} berkas yang sudah pindah tetap rapi).`,
+            )
+          : tr(
+              `Indexing cancelled (${snap.ok} completed files remain saved).`,
+              `Indeks dibatalkan (${snap.ok} berkas yang selesai tetap tersimpan).`,
+            )
         : isOrg
-          ? 'Auto-sync dibatalkan.'
-          : 'Indeks dibatalkan.',
+          ? tr('Auto-sync cancelled.', 'Auto-sync dibatalkan.')
+          : tr('Indexing cancelled.', 'Indeks dibatalkan.'),
       'info',
     );
     notifyFinished();
   } catch (err) {
     if (gen !== jobGen) return;
     storageJob.error =
-      err instanceof ApiError ? err.detail || err.message : 'Gagal membatalkan job indeks.';
+      err instanceof ApiError
+        ? err.detail || err.message
+        : tr('Failed to cancel indexing job.', 'Gagal membatalkan job indeks.');
     if (storageJob.active?.status === 'running') {
       schedulePoll(storageJob.active.id, gen, POLL_INTERVAL_MS);
     }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import CompanionPlayerSheet from './CompanionPlayerSheet.svelte';
   import Icon from './Icon.svelte';
+  import { tr } from '../lib/i18n.svelte';
   import { player, activeLyricLineIndex, seekTo } from '../lib/player.svelte';
 
   let lyricsListEl: HTMLDivElement | undefined = $state();
@@ -11,7 +12,6 @@
       : [],
   );
 
-  // Auto-scroll lembut ke baris LRC yang aktif saat waktu putar berjalan.
   $effect(() => {
     if (!player.lyricsOpen || activeIdx < 0 || !lyricsListEl) return;
     const node = lyricsListEl.querySelector<HTMLElement>(`[data-lyric-idx="${activeIdx}"]`);
@@ -32,15 +32,15 @@
 
 <CompanionPlayerSheet
   open={player.lyricsOpen}
-  ariaLabel="Lirik lagu"
-  emptyTitle="Lirik"
+  ariaLabel={tr('Track lyrics', 'Lirik lagu')}
+  emptyTitle={tr('Lyrics', 'Lirik')}
   switchTarget="queue"
   onClose={closeLyrics}
   onSwitch={switchToQueue}
 >
   <div class="lyrics-sheet__body" bind:this={lyricsListEl}>
     {#if player.lyricsLoading}
-      <p class="muted" style="text-align:center;margin:auto;">Memuat lirik...</p>
+      <p class="muted" style="text-align:center;margin:auto;">{tr('Loading lyrics...', 'Memuat lirik...')}</p>
     {:else if player.lyricsSynced && player.lyricsLines.length > 0}
       {#each player.lyricsLines as line, idx (`${line.time_ms}-${idx}`)}
         <button
@@ -60,9 +60,9 @@
     {:else}
       <div class="empty" style="margin:auto;">
         <Icon name="lyrics" size={32} />
-        <p class="t-title-md">Lirik belum tersedia</p>
+        <p class="t-title-md">{tr('No lyrics available', 'Lirik belum tersedia')}</p>
         <p class="t-body-md muted">
-          Track ini belum memiliki tag lirik tertanam atau file .lrc pendamping.
+          {tr('This track has no embedded lyrics tag or companion .lrc file yet.', 'Track ini belum memiliki tag lirik tertanam atau file .lrc pendamping.')}
         </p>
       </div>
     {/if}

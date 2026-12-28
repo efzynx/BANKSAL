@@ -29,6 +29,7 @@
     removeTrackOffline,
   } from '../lib/offline.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   let scope = $state<LibraryScope>('all');
   let query = $state('');
@@ -67,7 +68,7 @@
       tracks = trkRes.tracks ?? [];
       totalTracks = trkRes.total ?? tracks.length;
     } catch (err) {
-      errorMsg = err instanceof ApiError ? err.detail || err.message : 'Gagal memuat pustaka audio.';
+      errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load audio library.', 'Gagal memuat pustaka audio.');
     } finally {
       loading = false;
     }
@@ -93,13 +94,13 @@
       const res = await api.getLibraryTrack(trackId);
       if (res?.track) {
         await playTrack(res.track);
-        showToast(`Memutar "${res.track.title}" dari tautan.`, 'info');
+        showToast(tr(`Playing "${res.track.title}" from link.`, `Memutar "${res.track.title}" dari tautan.`), 'info');
         sp.delete('track');
         const qs = sp.toString();
         window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
       }
     } catch {
-      showToast('Lagu pada tautan tidak ditemukan atau tidak dapat diakses.', 'error');
+      showToast(tr('Track from link not found or inaccessible.', 'Lagu pada tautan tidak ditemukan atau tidak dapat diakses.'), 'error');
       sp.delete('track');
       const qs = sp.toString();
       window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
@@ -137,7 +138,7 @@
       });
       albumTracks = res.tracks ?? [];
     } catch {
-      showToast('Gagal memuat daftar lagu album.', 'error');
+      showToast(tr('Failed to load album tracks.', 'Gagal memuat daftar lagu album.'), 'error');
       albumTracks = [];
     } finally {
       albumLoading = false;
@@ -151,8 +152,8 @@
       const res = await saveTracksOffline(albumTracks);
       showToast(
         res.failed > 0
-          ? `${res.saved} track tersimpan offline, ${res.failed} gagal.`
-          : `${res.saved} track disimpan untuk putar offline.`,
+          ? tr(`${res.saved} tracks saved offline, ${res.failed} failed.`, `${res.saved} track tersimpan offline, ${res.failed} gagal.`)
+          : tr(`${res.saved} tracks saved for offline playback.`, `${res.saved} track disimpan untuk putar offline.`),
         res.failed > 0 ? 'warning' : 'success',
       );
     } finally {
@@ -163,14 +164,14 @@
   async function toggleOfflineTrack(t: ApiPlayerTrack) {
     if (isTrackOffline(t.id)) {
       await removeTrackOffline(t.id);
-      showToast(`"${t.title}" dihapus dari cache offline.`, 'info');
+      showToast(tr(`"${t.title}" removed from offline cache.`, `"${t.title}" dihapus dari cache offline.`), 'info');
       return;
     }
     try {
       await saveTrackOffline(t);
-      showToast(`"${t.title}" tersimpan untuk putar offline.`, 'success');
+      showToast(tr(`"${t.title}" saved for offline playback.`, `"${t.title}" tersimpan untuk putar offline.`), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menyimpan offline.', 'error');
+      showToast(err instanceof Error ? err.message : tr('Failed to save offline.', 'Gagal menyimpan offline.'), 'error');
     }
   }
 
@@ -189,10 +190,10 @@
     if (!playlistTargetTrack) return;
     try {
       await api.addPlaylistTrack(pl.id, playlistTargetTrack.id);
-      showToast(`Ditambahkan ke playlist "${pl.name}".`, 'success');
+      showToast(tr(`Added to playlist "${pl.name}".`, `Ditambahkan ke playlist "${pl.name}".`), 'success');
       playlistModalOpen = false;
     } catch {
-      showToast('Gagal menambahkan track ke playlist.', 'error');
+      showToast(tr('Failed to add track to playlist.', 'Gagal menambahkan track ke playlist.'), 'error');
     }
   }
 
@@ -205,9 +206,9 @@
       await api.addPlaylistTrack(created.playlist.id, playlistTargetTrack.id);
       newPlaylistName = '';
       playlistModalOpen = false;
-      showToast(`Playlist "${name}" dibuat & track ditambahkan.`, 'success');
+      showToast(tr(`Playlist "${name}" created and track added.`, `Playlist "${name}" dibuat & track ditambahkan.`), 'success');
     } catch {
-      showToast('Gagal membuat playlist.', 'error');
+      showToast(tr('Failed to create playlist.', 'Gagal membuat playlist.'), 'error');
     }
   }
 
@@ -228,9 +229,9 @@
   {#if !selectedAlbum}
     <div class="page-head">
       <div class="page-head__text">
-        <h1 class="t-display-md">Pustaka</h1>
+        <h1 class="t-display-md">{tr('Library', 'Pustaka')}</h1>
         <p class="t-label-sm muted">
-          {albums.length} album · {rp(totalTracks)} lagu
+          {albums.length} {tr(albums.length === 1 ? 'album' : 'albums', 'album')} · {rp(totalTracks)} {tr(totalTracks === 1 ? 'track' : 'tracks', 'lagu')}
         </p>
       </div>
       {#if tracks.length > 0}
@@ -240,13 +241,13 @@
           onclick={() => void playTrack(tracks[0], tracks)}
         >
           <Icon name="play" size={16} />
-          <span>Putar semua ({rp(totalTracks)})</span>
+          <span>{tr('Play all', 'Putar semua')} ({rp(totalTracks)})</span>
         </button>
       {/if}
     </div>
 
     <div class="scope-strip">
-      <div class="tactile-segment" role="group" aria-label="Filter sumber pustaka">
+      <div class="tactile-segment" role="group" aria-label={tr('Library source filter', 'Filter sumber pustaka')}>
         <button
           type="button"
           class="tactile-segment__btn"
@@ -254,7 +255,7 @@
           onclick={() => (scope = 'all')}
         >
           <Icon name="library_music" size={15} />
-          <span>Semua</span>
+          <span>{tr('All', 'Semua')}</span>
         </button>
         <button
           type="button"
@@ -272,7 +273,7 @@
           onclick={() => (scope = 'personal')}
         >
           <Icon name="lock" size={15} />
-          <span>Vault Pribadi</span>
+          <span>{tr('Personal Vault', 'Vault Pribadi')}</span>
         </button>
       </div>
 
@@ -281,8 +282,8 @@
         <input
           type="search"
           class="search-pill__input"
-          placeholder="Cari judul, artis, atau album..."
-          aria-label="Cari pustaka audio"
+          placeholder={tr('Search title, artist, or album...', 'Cari judul, artis, atau album...')}
+          aria-label={tr('Search audio library', 'Cari pustaka audio')}
           value={query}
           oninput={onSearchInput}
         />
@@ -290,7 +291,7 @@
           <button
             type="button"
             class="search-pill__clear"
-            aria-label="Hapus pencarian"
+            aria-label={tr('Clear search', 'Hapus pencarian')}
             onclick={clearSearch}
           >
             <Icon name="close" size={14} />
@@ -310,7 +311,7 @@
         <button
           type="button"
           class="now-topbar__btn"
-          aria-label="Kembali ke Album"
+          aria-label={tr('Back to Albums', 'Kembali ke Album')}
           onclick={() => (selectedAlbum = null)}
         >
           <Icon name="chevron_left" size={20} />
@@ -319,7 +320,7 @@
           {selectedAlbum.artist} · {selectedAlbum.album}
         </span>
         <span class="track-spec-text">
-          {selectedAlbum.year ? `${selectedAlbum.year} · ` : ''}{selectedAlbum.track_count} lagu
+          {selectedAlbum.year ? `${selectedAlbum.year} · ` : ''}{selectedAlbum.track_count} {tr(selectedAlbum.track_count === 1 ? 'track' : 'tracks', 'lagu')}
         </span>
       </div>
 
@@ -327,8 +328,8 @@
         <button
           type="button"
           class="tactile-round album-hero__action"
-          aria-label="Putar album"
-          title="Putar Album"
+          aria-label={tr('Play album', 'Putar album')}
+          title={tr('Play Album', 'Putar Album')}
           disabled={albumTracks.length === 0}
           onclick={() => albumTracks[0] && void playTrack(albumTracks[0], albumTracks)}
         >
@@ -337,7 +338,7 @@
 
         <div class="album-hero__cover">
           {#if selectedAlbum.cover_url}
-            <img src={apiAssetUrl(selectedAlbum.cover_url)} alt={`Sampul ${selectedAlbum.album}`} />
+            <img src={apiAssetUrl(selectedAlbum.cover_url)} alt={tr(`Cover ${selectedAlbum.album}`, `Sampul ${selectedAlbum.album}`)} />
           {:else}
             <div class="album-card__fallback">
               <Icon name="album" size={44} />
@@ -349,8 +350,8 @@
           type="button"
           class="tactile-round album-hero__action"
           class:tactile-round--active={albumAllOffline}
-          aria-label="Simpan album offline"
-          title={savingAlbumOffline ? 'Menyimpan...' : albumAllOffline ? 'Tersimpan offline' : 'Simpan Offline'}
+          aria-label={tr('Save album offline', 'Simpan album offline')}
+          title={savingAlbumOffline ? tr('Saving...', 'Menyimpan...') : albumAllOffline ? tr('Saved offline', 'Tersimpan offline') : tr('Save Offline', 'Simpan Offline')}
           disabled={albumTracks.length === 0 || savingAlbumOffline}
           onclick={() => void handleSaveAlbumOffline()}
         >
@@ -364,9 +365,9 @@
       </div>
 
       {#if albumLoading}
-        <div class="loading-shell">Memuat daftar lagu album...</div>
+        <div class="loading-shell">{tr('Loading album tracks...', 'Memuat daftar lagu album...')}</div>
       {:else if albumTracks.length === 0}
-        <p class="muted">Tidak ada track ditemukan di album ini.</p>
+        <p class="muted">{tr('No tracks found in this album.', 'Tidak ada track ditemukan di album ini.')}</p>
       {:else}
         <div class="track-list album-detail-list">
           {#each albumTracks as t, idx (t.id)}
@@ -377,7 +378,7 @@
               <button
                 type="button"
                 class="album-track-num"
-                aria-label={`Putar track ${t.track_no || idx + 1}: ${t.title}`}
+                aria-label={tr(`Play track ${t.track_no || idx + 1}: ${t.title}`, `Putar track ${t.track_no || idx + 1}: ${t.title}`)}
                 onclick={() => handleRowPlay(t, albumTracks)}
               >
                 {#if isCurrent && player.playing}
@@ -406,7 +407,7 @@
                   type="button"
                   class="tactile-icon-btn"
                   class:tactile-icon-btn--active={t.favorite}
-                  aria-label="Favorit"
+                  aria-label={tr('Favorite', 'Favorit')}
                   onclick={() => void toggleTrackFavorite(t)}
                 >
                   <Icon name={t.favorite ? 'favorite' : 'favorite_border'} size={17} />
@@ -414,7 +415,7 @@
                 <button
                   type="button"
                   class="tactile-icon-btn"
-                  aria-label="Tambah ke playlist"
+                  aria-label={tr('Add to playlist', 'Tambah ke playlist')}
                   onclick={() => void openPlaylistPicker(t)}
                 >
                   <Icon name="playlist_add" size={17} />
@@ -423,8 +424,8 @@
                   type="button"
                   class="tactile-icon-btn"
                   class:tactile-icon-btn--vault={cached}
-                  aria-label={cached ? 'Hapus dari cache offline' : 'Simpan offline'}
-                  title={dlPct !== undefined ? `Mengunduh ${dlPct}%` : cached ? 'Tersimpan offline' : 'Simpan offline'}
+                  aria-label={cached ? tr('Remove from offline cache', 'Hapus dari cache offline') : tr('Save offline', 'Simpan offline')}
+                  title={dlPct !== undefined ? tr(`Downloading ${dlPct}%`, `Mengunduh ${dlPct}%`) : cached ? tr('Saved offline', 'Tersimpan offline') : tr('Save offline', 'Simpan offline')}
                   onclick={() => void toggleOfflineTrack(t)}
                 >
                   <Icon name={cached ? 'offline_pin' : 'download'} size={17} />
@@ -436,20 +437,20 @@
       {/if}
     </section>
   {:else if loading}
-    <div class="loading-shell">Memuat katalog lossless...</div>
+    <div class="loading-shell">{tr('Loading lossless catalog...', 'Memuat katalog lossless...')}</div>
   {:else if albums.length === 0 && tracks.length === 0}
     <section class="card" style="text-align:center;padding:42px 24px;">
       <div style="display:inline-grid;place-items:center;width:54px;height:54px;border-radius:18px;background:var(--base);box-shadow:var(--tactile-extrude);color:var(--accent);margin-bottom:14px;">
         <Icon name="library_music" size={24} />
       </div>
-      <h2 class="t-title-lg">Belum ada lagu pada filter ini</h2>
+      <h2 class="t-title-lg">{tr('No tracks match this filter', 'Belum ada lagu pada filter ini')}</h2>
       <p class="t-body-md muted" style="margin-top:6px;">
         {#if scope === 'personal'}
-          Unggah koleksi FLAC pribadimu di halaman Vault Pribadi atau hubungkan bucket BYO R2.
+          {tr('Upload your FLAC collection in Personal Vault or connect a BYO R2 bucket.', 'Unggah koleksi FLAC pribadi Anda di halaman Vault Pribadi atau hubungkan bucket BYO R2.')}
         {:else if query}
-          Tidak ditemukan lagu yang cocok dengan kata kunci "{query}".
+          {tr(`No tracks matched "${query}".`, `Tidak ditemukan lagu yang cocok dengan kata kunci "${query}".`)}
         {:else}
-          Indeks koleksi dari Panel Admin Penyimpanan atau unggah file FLAC pertamamu di Vault Pribadi.
+          {tr('Index tracks from Admin Storage or upload your first FLAC file in Personal Vault.', 'Indeks koleksi dari Panel Admin Penyimpanan atau unggah file FLAC pertama Anda di Vault Pribadi.')}
         {/if}
       </p>
     </section>
@@ -458,19 +459,19 @@
       <section class="stack gap-16">
         <div class="section-head">
           <div>
-            <h2 class="t-title-lg">Album</h2>
-            <p class="t-label-sm muted">{albums.length} album tersedia</p>
+            <h2 class="t-title-lg">{tr('Albums', 'Album')}</h2>
+            <p class="t-label-sm muted">{albums.length} {tr(albums.length === 1 ? 'album available' : 'albums available', 'album tersedia')}</p>
           </div>
           <div class="select-wrap" style="min-width:160px;">
             <select
               class="select"
-              aria-label="Urutkan album"
+              aria-label={tr('Sort albums', 'Urutkan album')}
               bind:value={sort}
             >
-              <option value="recent">Terbaru</option>
-              <option value="name">Nama Album</option>
-              <option value="artist">Artis</option>
-              <option value="year">Tahun</option>
+              <option value="recent">{tr('Recently Added', 'Terbaru')}</option>
+              <option value="name">{tr('Album Name', 'Nama Album')}</option>
+              <option value="artist">{tr('Artist', 'Artis')}</option>
+              <option value="year">{tr('Year', 'Tahun')}</option>
             </select>
             <Icon name="expand_more" size={15} />
           </div>
@@ -492,7 +493,7 @@
           >
             <div class="album-card__art">
               {#if alb.cover_url}
-                <img src={apiAssetUrl(alb.cover_url)} alt={`Sampul ${alb.album}`} loading="lazy" />
+                <img src={apiAssetUrl(alb.cover_url)} alt={tr(`Cover for ${alb.album}`, `Sampul ${alb.album}`)} loading="lazy" />
               {:else}
                 <div class="album-card__fallback">
                   <Icon name="album" size={40} />
@@ -504,7 +505,7 @@
               class="album-card__sub"
               class:album-card__sub--vault={alb.scope === 'personal'}
             >
-              {alb.artist} · {alb.scope === 'personal' ? 'Vault' : alb.year ? alb.year : `${alb.track_count} lagu`}
+              {alb.artist} · {alb.scope === 'personal' ? 'Vault' : alb.year ? alb.year : tr(`${alb.track_count} ${alb.track_count === 1 ? 'track' : 'tracks'}`, `${alb.track_count} lagu`)}
             </div>
           </div>
         {/each}
@@ -516,8 +517,8 @@
       <section class="stack gap-16">
         <div class="section-head">
           <div>
-            <h2 class="t-title-lg">Track</h2>
-            <p class="t-label-sm muted">Menampilkan {tracks.length} dari {rp(totalTracks)} lagu</p>
+            <h2 class="t-title-lg">{tr('Tracks', 'Track')}</h2>
+            <p class="t-label-sm muted">{tr(`Showing ${tracks.length} of ${rp(totalTracks)} tracks`, `Menampilkan ${tracks.length} dari ${rp(totalTracks)} lagu`)}</p>
           </div>
         </div>
 
@@ -530,7 +531,7 @@
             <button
               type="button"
               class="track-row__cover"
-              aria-label={`Putar ${t.title}`}
+              aria-label={tr(`Play ${t.title}`, `Putar ${t.title}`)}
               onclick={() => handleRowPlay(t, tracks)}
             >
               {#if t.cover_url}
@@ -571,7 +572,7 @@
                 type="button"
                 class="tactile-icon-btn"
                 class:tactile-icon-btn--active={t.favorite}
-                aria-label={t.favorite ? 'Hapus favorit' : 'Tandai favorit'}
+                aria-label={t.favorite ? tr('Remove favorite', 'Hapus favorit') : tr('Mark favorite', 'Tandai favorit')}
                 onclick={() => void toggleTrackFavorite(t)}
               >
                 <Icon name={t.favorite ? 'favorite' : 'favorite_border'} size={17} />
@@ -579,8 +580,8 @@
               <button
                 type="button"
                 class="tactile-icon-btn"
-                title="Putar berikutnya"
-                aria-label="Putar berikutnya"
+                title={tr('Play next', 'Putar berikutnya')}
+                aria-label={tr('Play next', 'Putar berikutnya')}
                 onclick={() => enqueueNext(t)}
               >
                 <Icon name="queue_music" size={17} />
@@ -588,8 +589,8 @@
               <button
                 type="button"
                 class="tactile-icon-btn"
-                title="Tambah ke playlist"
-                aria-label="Tambah ke playlist"
+                title={tr('Add to playlist', 'Tambah ke playlist')}
+                aria-label={tr('Add to playlist', 'Tambah ke playlist')}
                 onclick={() => void openPlaylistPicker(t)}
               >
                 <Icon name="playlist_add" size={17} />
@@ -598,8 +599,8 @@
                 type="button"
                 class="tactile-icon-btn"
                 class:tactile-icon-btn--vault={cached}
-                title={dlPct !== undefined ? `Mengunduh ${dlPct}%` : cached ? 'Tersimpan offline' : 'Simpan offline'}
-                aria-label={cached ? 'Hapus cache offline' : 'Simpan offline'}
+                title={dlPct !== undefined ? tr(`Downloading ${dlPct}%`, `Mengunduh ${dlPct}%`) : cached ? tr('Saved offline', 'Tersimpan offline') : tr('Save offline', 'Simpan offline')}
+                aria-label={cached ? tr('Remove offline cache', 'Hapus cache offline') : tr('Save offline', 'Simpan offline')}
                 onclick={() => void toggleOfflineTrack(t)}
               >
                 <Icon name={cached ? 'offline_pin' : 'download'} size={17} />
@@ -614,7 +615,7 @@
 
   <ModalDialog
     open={playlistModalOpen}
-    title="Tambah ke Playlist"
+    title={tr('Add to Playlist', 'Tambah ke Playlist')}
     subtitle={playlistTargetTrack ? `${playlistTargetTrack.title} · ${playlistTargetTrack.artist}` : ''}
     icon="playlist_add"
     size="sm"
@@ -631,7 +632,7 @@
               onclick={() => void addToPlaylist(pl)}
             >
               <span>{pl.name}</span>
-              <span class="t-label-sm muted">{pl.track_count} lagu</span>
+              <span class="t-label-sm muted">{pl.track_count} {tr(pl.track_count === 1 ? 'track' : 'tracks', 'lagu')}</span>
             </button>
           {/each}
         </div>
@@ -641,11 +642,11 @@
         <input
           type="text"
           class="input"
-          placeholder="Nama playlist baru..."
+          placeholder={tr('New playlist name...', 'Nama playlist baru...')}
           bind:value={newPlaylistName}
         />
         <button type="submit" class="btn btn--primary" disabled={!newPlaylistName.trim()}>
-          Buat
+          {tr('Create', 'Buat')}
         </button>
       </form>
     </div>

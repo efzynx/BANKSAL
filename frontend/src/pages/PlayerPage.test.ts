@@ -108,7 +108,7 @@ describe('PlayerPage (BANKSAL v2 Hybrid Library)', () => {
     expect(await screen.findByText('High School in Jakarta')).toBeInTheDocument();
     expect(screen.getByText('24/96')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Vault Pribadi/i }));
+    await user.click(screen.getByRole('button', { name: /Personal Vault/i }));
     expect(await screen.findByText('Bye')).toBeInTheDocument();
     expect(screen.getByText('Eternal Sunshine')).toBeInTheDocument();
   });
@@ -208,10 +208,10 @@ describe('PlayerPage (BANKSAL v2 Hybrid Library)', () => {
     const albumCard = await screen.findByText('Nicole');
     await user.click(albumCard);
 
-    expect(await screen.findByRole('button', { name: 'Kembali ke Album' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Putar album' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Simpan album offline' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Putar track 1: Before' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Putar track 2: High School in Jakarta' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Back to Albums' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play album' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save album offline' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play track 1: Before' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play track 2: High School in Jakarta' })).toBeInTheDocument();
   });
 });

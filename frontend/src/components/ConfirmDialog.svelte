@@ -1,6 +1,7 @@
 <script lang="ts">
   import ModalDialog from './ModalDialog.svelte';
   import Icon from './Icon.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   interface Props {
     open: boolean;
@@ -20,8 +21,8 @@
     title,
     message,
     details = [],
-    confirmLabel = 'Konfirmasi',
-    cancelLabel = 'Batal',
+    confirmLabel = tr('Confirm', 'Konfirmasi'),
+    cancelLabel = tr('Cancel', 'Batal'),
     destructive = true,
     busy = false,
     onConfirm,
@@ -64,7 +65,7 @@
       onclick={onConfirm}
     >
       <Icon name={destructive ? 'delete_forever' : 'check'} size={15} />
-      <span>{busy ? 'Memproses...' : confirmLabel}</span>
+      <span>{busy ? tr('Processing...', 'Memproses...') : confirmLabel}</span>
     </button>
   </div>
 </ModalDialog>

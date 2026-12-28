@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import type { ApiBillingOrder, ApiUser } from './api';
+import { dateLocale, i18n, tr } from './i18n.svelte';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -20,7 +21,7 @@ function fmtIDR(v: number): string {
 
 function fmtDate(epochSec?: number): string {
   if (!epochSec) return '-';
-  return new Date(epochSec * 1000).toLocaleDateString('id-ID', {
+  return new Date(epochSec * 1000).toLocaleDateString(dateLocale(), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -29,7 +30,7 @@ function fmtDate(epochSec?: number): string {
 
 function fmtDateTime(epochSec?: number): string {
   if (!epochSec) return '-';
-  return new Date(epochSec * 1000).toLocaleString('id-ID', {
+  return new Date(epochSec * 1000).toLocaleString(dateLocale(), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -40,21 +41,21 @@ function fmtDateTime(epochSec?: number): string {
 
 function methodLabel(order: ApiBillingOrder): string {
   if (order.provider === 'qris_manual' || order.channel_code === 'qris_manual') {
-    return 'QRIS Mandiri';
+    return tr('Direct QRIS', 'QRIS Mandiri');
   }
-  return order.channel_code ? order.channel_code.toUpperCase() : 'Pembayaran';
+  return order.channel_code ? order.channel_code.toUpperCase() : tr('Payment', 'Pembayaran');
 }
 
 function itemLabel(order: ApiBillingOrder): string {
-  if (order.kind === 'donation') return 'Donatur Sukarela BANKSAL';
+  if (order.kind === 'donation') return tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL');
   const tier = (order.tier_slug || '-').toUpperCase();
   const period =
     order.billing_period === 'yearly'
-      ? 'Tahunan (365 hari)'
+      ? tr('Yearly (365 days)', 'Tahunan (365 hari)')
       : order.billing_period === 'monthly'
-        ? 'Bulanan (30 hari)'
+        ? tr('Monthly (30 days)', 'Bulanan (30 hari)')
         : order.billing_period || '-';
-  return `Langganan Tier ${tier} · ${period}`;
+  return tr(`Tier ${tier} Subscription · ${period}`, `Langganan Tier ${tier} · ${period}`);
 }
 
 /**
@@ -64,15 +65,15 @@ function itemLabel(order: ApiBillingOrder): string {
 export function printBillingReceipt(order: ApiBillingOrder, user: ApiUser | null): void {
   const baseAmt = order.base_amount_idr && order.base_amount_idr > 0 ? order.base_amount_idr : order.amount_idr;
   const uniqueCode = order.unique_code ?? 0;
-  const buyerDisplay = user ? user.display || user.username : 'Pengguna BANKSAL';
+  const buyerDisplay = user ? user.display || user.username : tr('BANKSAL User', 'Pengguna BANKSAL');
   const buyerHandle = user ? `@${user.username} · ID ${user.id}` : '-';
   const txRef = order.mayar_transaction_id || order.id;
 
   const html = `<!doctype html>
-<html lang="id">
+<html lang="${i18n.lang}">
 <head>
 <meta charset="utf-8" />
-<title>Struk BANKSAL - ${escapeHtml(order.id)}</title>
+<title>${escapeHtml(tr('BANKSAL Receipt', 'Struk BANKSAL'))} - ${escapeHtml(order.id)}</title>
 <style>
   @page { size: auto; margin: 14mm; }
   * { box-sizing: border-box; }
@@ -202,41 +203,41 @@ export function printBillingReceipt(order: ApiBillingOrder, user: ApiUser | null
         <div class="r-mark">B</div>
         <div>
           <div class="r-wordmark">BANKSAL</div>
-          <div class="r-sub">Bukti Pembayaran Resmi</div>
+          <div class="r-sub">${escapeHtml(tr('Official Payment Receipt', 'Bukti Pembayaran Resmi'))}</div>
         </div>
       </div>
-      <span class="r-stamp">LUNAS</span>
+      <span class="r-stamp">${escapeHtml(tr('PAID', 'LUNAS'))}</span>
     </header>
     <div class="r-body">
       <div class="r-total-box">
-        <span class="r-total-label">Total Dibayar</span>
+        <span class="r-total-label">${escapeHtml(tr('Total Paid', 'Total Dibayar'))}</span>
         <span class="r-total-val">${escapeHtml(fmtIDR(order.amount_idr))}</span>
       </div>
       <div class="r-row"><span class="r-key">Order ID</span><span class="r-val mono">${escapeHtml(order.id)}</span></div>
-      <div class="r-row"><span class="r-key">ID Transaksi</span><span class="r-val mono">${escapeHtml(txRef)}</span></div>
-      <div class="r-row"><span class="r-key">Waktu Verifikasi</span><span class="r-val">${escapeHtml(fmtDateTime(order.reviewed_at || order.updated_at || order.created_at))}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Transaction ID', 'ID Transaksi'))}</span><span class="r-val mono">${escapeHtml(txRef)}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Verified At', 'Waktu Verifikasi'))}</span><span class="r-val">${escapeHtml(fmtDateTime(order.reviewed_at || order.updated_at || order.created_at))}</span></div>
       <hr class="r-divider" />
-      <div class="r-row"><span class="r-key">Pembeli</span><span class="r-val">${escapeHtml(buyerDisplay)}</span></div>
-      <div class="r-row"><span class="r-key">Akun</span><span class="r-val mono">${escapeHtml(buyerHandle)}</span></div>
-      <div class="r-row"><span class="r-key">Layanan</span><span class="r-val">${escapeHtml(itemLabel(order))}</span></div>
-      <div class="r-row"><span class="r-key">Metode</span><span class="r-val">${escapeHtml(methodLabel(order))}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Buyer', 'Pembeli'))}</span><span class="r-val">${escapeHtml(buyerDisplay)}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Account', 'Akun'))}</span><span class="r-val mono">${escapeHtml(buyerHandle)}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Item', 'Layanan'))}</span><span class="r-val">${escapeHtml(itemLabel(order))}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Method', 'Metode'))}</span><span class="r-val">${escapeHtml(methodLabel(order))}</span></div>
       ${
         order.kind === 'subscription'
-          ? `<div class="r-row"><span class="r-key">Masa Aktif</span><span class="r-val">${escapeHtml(fmtDate(order.period_start))} – ${escapeHtml(fmtDate(order.period_end))}</span></div>`
+          ? `<div class="r-row"><span class="r-key">${escapeHtml(tr('Active Period', 'Masa Aktif'))}</span><span class="r-val">${escapeHtml(fmtDate(order.period_start))} – ${escapeHtml(fmtDate(order.period_end))}</span></div>`
           : ''
       }
       <hr class="r-divider" />
-      <div class="r-row"><span class="r-key">Nominal Dasar</span><span class="r-val">${escapeHtml(fmtIDR(baseAmt))}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Base Amount', 'Nominal Dasar'))}</span><span class="r-val">${escapeHtml(fmtIDR(baseAmt))}</span></div>
       ${
         uniqueCode > 0
-          ? `<div class="r-row"><span class="r-key">Kode Unik</span><span class="r-val mono">+${escapeHtml(String(uniqueCode))}</span></div>`
+          ? `<div class="r-row"><span class="r-key">${escapeHtml(tr('Unique Code', 'Kode Unik'))}</span><span class="r-val mono">+${escapeHtml(String(uniqueCode))}</span></div>`
           : ''
       }
-      <div class="r-row"><span class="r-key">Total Akhir</span><span class="r-val">${escapeHtml(fmtIDR(order.amount_idr))}</span></div>
+      <div class="r-row"><span class="r-key">${escapeHtml(tr('Final Total', 'Total Akhir'))}</span><span class="r-val">${escapeHtml(fmtIDR(order.amount_idr))}</span></div>
     </div>
     <footer class="r-foot">
-      Terima kasih telah mendukung <strong>BANKSAL</strong>.<br />
-      Simpan struk ini sebagai referensi pembayaran sah Anda.
+      ${tr('Thank you for supporting', 'Terima kasih telah mendukung')} <strong>BANKSAL</strong>.<br />
+      ${escapeHtml(tr('Keep this receipt as your valid payment reference.', 'Simpan struk ini sebagai referensi pembayaran sah Anda.'))}
     </footer>
   </article>
 </body>
@@ -300,7 +301,7 @@ export async function downloadQRISPaymentCard(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas tidak didukung browser.');
+  if (!ctx) throw new Error(tr('Canvas is not supported by this browser.', 'Canvas tidak didukung browser.'));
 
   // Latar putih bersih agar semua aplikasi bank/e-wallet mudah memindai dari galeri.
   ctx.fillStyle = '#FFFFFF';
@@ -344,18 +345,18 @@ export async function downloadQRISPaymentCard(
       const el = new Image();
       el.crossOrigin = 'anonymous';
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Gagal memuat gambar QRIS.'));
+      el.onerror = () => reject(new Error(tr('Failed to load QRIS image.', 'Gagal memuat gambar QRIS.')));
       el.src = fallbackImageUrl;
     });
     ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
   } else {
-    throw new Error('Data QRIS tidak tersedia.');
+    throw new Error(tr('QRIS data is unavailable.', 'Data QRIS tidak tersedia.'));
   }
 
   // Nominal tepat & rincian.
   ctx.fillStyle = '#6B6458';
   ctx.font = '600 20px system-ui, -apple-system, sans-serif';
-  ctx.fillText('TOTAL BAYAR TEPAT', width / 2, 728);
+  ctx.fillText(tr('EXACT TOTAL DUE', 'TOTAL BAYAR TEPAT'), width / 2, 728);
 
   ctx.fillStyle = '#171411';
   ctx.font = '800 54px system-ui, -apple-system, sans-serif';
@@ -364,7 +365,14 @@ export async function downloadQRISPaymentCard(
   if (order.unique_code && order.unique_code > 0) {
     ctx.fillStyle = '#B45309';
     ctx.font = '600 18px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Termasuk kode unik +${order.unique_code} (bayar sesuai nominal tepat)`, width / 2, 826);
+    ctx.fillText(
+      tr(
+        `Includes unique code +${order.unique_code} (pay the exact amount)`,
+        `Termasuk kode unik +${order.unique_code} (bayar sesuai nominal tepat)`,
+      ),
+      width / 2,
+      826,
+    );
   }
 
   // Garis pemisah & footer order.
@@ -386,7 +394,14 @@ export async function downloadQRISPaymentCard(
   if (expMs > 0) {
     ctx.fillStyle = '#756C5E';
     ctx.font = '500 16px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Batas waktu: ${fmtDateTime(Math.floor(expMs / 1000))}`, width / 2, 922);
+    ctx.fillText(
+      tr(
+        `Time limit: ${fmtDateTime(Math.floor(expMs / 1000))}`,
+        `Batas waktu: ${fmtDateTime(Math.floor(expMs / 1000))}`,
+      ),
+      width / 2,
+      922,
+    );
   }
 
   const dataUrl = canvas.toDataURL('image/png');

@@ -20,6 +20,7 @@
   import { navigate } from '../lib/router.svelte';
   import { themeState, toggleTheme, toggleDepthAura } from '../lib/theme.svelte';
   import { showToast } from '../lib/toast.svelte';
+  import { tr } from '../lib/i18n.svelte';
 
   interface Props {
     onClose: () => void;
@@ -142,13 +143,13 @@
     if (!cur) return;
     if (cached) {
       await removeTrackOffline(cur.id);
-      showToast('Dihapus dari cache offline.', 'info');
+      showToast(tr('Removed from offline cache.', 'Dihapus dari cache offline.'), 'info');
     } else {
       try {
         await saveTrackOffline(cur);
-        showToast('Track disimpan untuk putar offline.', 'success');
+        showToast(tr('Track saved for offline playback.', 'Track disimpan untuk putar offline.'), 'success');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Gagal menyimpan offline.', 'error');
+        showToast(err instanceof Error ? err.message : tr('Failed to save offline.', 'Gagal menyimpan offline.'), 'error');
       }
     }
   }
@@ -198,13 +199,13 @@
       <button
         type="button"
         class="now-topbar__btn"
-        aria-label="Tutup pemutar"
+        aria-label={tr('Close player', 'Tutup pemutar')}
         onclick={onClose}
       >
         <span class="now-topbar__back-circle">
           <Icon name="chevron_left" size={20} />
         </span>
-        <span class="now-topbar__back-text">Pustaka</span>
+        <span class="now-topbar__back-text">{tr('Library', 'Pustaka')}</span>
       </button>
       <span></span>
       <span></span>
@@ -217,32 +218,32 @@
           <span class="dap-disc__spindle" aria-hidden="true"></span>
         </div>
       </div>
-      <h1 class="t-headline-md">Belum ada lagu diputar</h1>
-      <p class="t-body-md muted">Pilih album atau lagu dari Pustaka untuk mulai memutar.</p>
+      <h1 class="t-headline-md">{tr('Nothing playing yet', 'Belum ada lagu diputar')}</h1>
+      <p class="t-body-md muted">{tr('Select an album or track from your Library to begin listening.', 'Pilih album atau lagu dari Pustaka untuk mulai memutar.')}</p>
       <div class="form-actions" style="justify-content:center;">
         <button type="button" class="btn btn--primary" onclick={handleBrowseLibrary}>
           <Icon name="library_music" size={16} />
-          <span>Jelajah Pustaka</span>
+          <span>{tr('Browse Library', 'Jelajah Pustaka')}</span>
         </button>
       </div>
     </section>
   {:else}
     <section
       class="dap-chassis"
-      aria-label="Deck Now Playing"
+      aria-label={tr('Now Playing Deck', 'Deck Now Playing')}
     >
       <!-- Mobile Topbar / Desktop Stage Topbar -->
       <header class="now-topbar">
         <button
           type="button"
           class="now-topbar__btn"
-          aria-label="Tutup pemutar"
+          aria-label={tr('Close player', 'Tutup pemutar')}
           onclick={onClose}
         >
           <span class="now-topbar__back-circle">
             <Icon name="chevron_left" size={20} />
           </span>
-          <span class="now-topbar__back-text">Pustaka</span>
+          <span class="now-topbar__back-text">{tr('Library', 'Pustaka')}</span>
         </button>
 
         <div class="now-topbar__context">
@@ -263,7 +264,7 @@
             <button
               type="button"
               class="now-topbar__btn now-topbar__btn--icon-only"
-              aria-label="Opsi pemutar"
+              aria-label={tr('Player options', 'Opsi pemutar')}
               onclick={handleMenuButtonClick}
               {...popoverTriggerAttrs}
             >
@@ -279,7 +280,7 @@
             >
               <div class="now-menu-popover__specs">
                 <span class="t-label-sm muted">
-                  {cur.scope === 'personal' ? 'Vault Pribadi' : 'Katalog Global'}
+                  {cur.scope === 'personal' ? tr('Personal Vault', 'Vault Pribadi') : tr('Global Catalog', 'Katalog Global')}
                   {#if player.fromOfflineCache} · Offline{/if}
                 </span>
                 <strong>{formatAudioSpecs(cur)}</strong>
@@ -300,13 +301,13 @@
                 onclick={toggleDepthAura}
               >
                 <Icon name="album" size={16} />
-                <span>Latar kedalaman</span>
-                <span class="now-menu-popover__status">{themeState.depthAura ? 'Aktif' : 'Mati'}</span>
+                <span>{tr('Depth aura', 'Latar kedalaman')}</span>
+                <span class="now-menu-popover__status">{themeState.depthAura ? tr('On', 'Aktif') : tr('Off', 'Mati')}</span>
               </button>
 
               <button type="button" class="now-menu-popover__item" onclick={handleBrowseLibrary}>
                 <Icon name="library_music" size={16} />
-                <span>Jelajah Pustaka</span>
+                <span>{tr('Browse Library', 'Jelajah Pustaka')}</span>
               </button>
             </div>
           </div>
@@ -319,7 +320,7 @@
           <div class="dap-disc-well">
             <div class="dap-disc" class:dap-disc--playing={player.playing}>
               {#if coverSrc}
-                <img src={coverSrc} alt={`Sampul ${cur.album || cur.title}`} />
+                <img src={coverSrc} alt={tr(`Cover ${cur.album || cur.title}`, `Sampul ${cur.album || cur.title}`)} />
               {:else}
                 <div class="album-card__fallback">
                   <Icon name="album" size={64} />
@@ -331,7 +332,7 @@
 
             <div class="dap-sleeve">
               {#if coverSrc}
-                <img src={coverSrc} alt={`Sampul ${cur.album || cur.title}`} />
+                <img src={coverSrc} alt={tr(`Cover ${cur.album || cur.title}`, `Sampul ${cur.album || cur.title}`)} />
               {:else}
                 <div class="album-card__fallback">
                   <Icon name="album" size={64} />
@@ -399,7 +400,7 @@
               type="range"
               class="dap-groove dap-groove--vol"
               aria-label="Volume"
-              aria-valuetext={`${Math.round(effectiveVol * 100)} persen`}
+              aria-valuetext={tr(`${Math.round(effectiveVol * 100)} percent`, `${Math.round(effectiveVol * 100)} persen`)}
               min={0}
               max={1}
               step={0.02}
@@ -411,7 +412,7 @@
           <button
             type="button"
             class="tactile-icon-btn"
-            aria-label={player.muted ? 'Nyalakan suara' : 'Bisukan suara'}
+            aria-label={player.muted ? tr('Unmute audio', 'Nyalakan suara') : tr('Mute audio', 'Bisukan suara')}
             onclick={toggleMute}
           >
             <Icon name={player.muted || player.volume === 0 ? 'volume_off' : 'volume_up'} size={17} />
@@ -438,7 +439,7 @@
 
         <!-- Inline Queue / Synced Lyrics Tabs (Desktop) -->
         <div class="turntable-tabs-panel">
-          <div class="turntable-tabs" role="tablist" aria-label="Panel putar">
+          <div class="turntable-tabs" role="tablist" aria-label={tr('Playback panel', 'Panel putar')}>
             <button
               type="button"
               role="tab"
@@ -446,7 +447,7 @@
               aria-selected={desktopTab === 'queue'}
               onclick={() => (desktopTab = 'queue')}
             >
-              ANTREAN{#if player.queue.length > 0} ({player.queue.length}){/if}
+              {tr('QUEUE', 'ANTREAN')}{#if player.queue.length > 0} ({player.queue.length}){/if}
             </button>
             <button
               type="button"
@@ -455,14 +456,14 @@
               aria-selected={desktopTab === 'lyrics'}
               onclick={() => (desktopTab = 'lyrics')}
             >
-              LIRIK
+              {tr('LYRICS', 'LIRIK')}
             </button>
           </div>
 
           <div class="turntable-tab-body">
             {#if desktopTab === 'queue'}
               {#if player.queue.length === 0}
-                <p class="muted t-body-md">Belum ada lagu di antrean.</p>
+                <p class="muted t-body-md">{tr('Your queue is empty.', 'Belum ada lagu di antrean.')}</p>
               {:else}
                 <div class="turntable-queue-list">
                   {#each player.queue as item, idx (`${item.id}-${idx}`)}
@@ -499,7 +500,7 @@
             {:else}
               <div class="turntable-lyrics-list" bind:this={desktopLyricsEl}>
                 {#if player.lyricsLoading}
-                  <p class="muted t-body-md">Memuat lirik...</p>
+                  <p class="muted t-body-md">{tr('Loading lyrics...', 'Memuat lirik...')}</p>
                 {:else if player.lyricsSynced && player.lyricsLines.length > 0}
                   {#each player.lyricsLines as line, idx (`${line.time_ms}-${idx}`)}
                     <button
@@ -518,7 +519,7 @@
                     <p class="lyric-line lyric-line--plain">{line}</p>
                   {/each}
                 {:else}
-                  <p class="muted t-body-md">Lirik belum tersedia untuk lagu ini.</p>
+                  <p class="muted t-body-md">{tr('No lyrics available for this track.', 'Lirik belum tersedia untuk lagu ini.')}</p>
                 {/if}
               </div>
             {/if}
@@ -547,8 +548,8 @@
             <input
               type="range"
               class="dap-groove"
-              aria-label="Posisi lagu"
-              aria-valuetext={`${formatDuration(player.currentTime)} dari ${formatDuration(player.duration || cur.duration)}`}
+              aria-label={tr('Track position', 'Posisi lagu')}
+              aria-valuetext={`${formatDuration(player.currentTime)} / ${formatDuration(player.duration || cur.duration)}`}
               min={0}
               max={seekMax}
               step={0.25}
@@ -568,7 +569,7 @@
                 type="button"
                 class="tactile-round tactile-round--sm wheel-transport wheel-shuffle"
                 class:tactile-round--active={player.shuffle}
-                aria-label="Acak antrean"
+                aria-label={tr('Shuffle queue', 'Acak antrean')}
                 aria-pressed={player.shuffle}
                 onclick={toggleShuffle}
               >
@@ -577,7 +578,7 @@
               <button
                 type="button"
                 class="tactile-round wheel-transport wheel-prev"
-                aria-label="Lagu sebelumnya"
+                aria-label={tr('Previous track', 'Lagu sebelumnya')}
                 onclick={() => void prevTrack()}
               >
                 <Icon name="skip_previous" size={22} />
@@ -585,7 +586,7 @@
               <button
                 type="button"
                 class="click-wheel__hub"
-                aria-label={wheelMode === 'utility' ? 'Kembali ke kontrol putar' : 'Buka menu aksi cepat'}
+                aria-label={wheelMode === 'utility' ? tr('Back to playback controls', 'Kembali ke kontrol putar') : tr('Open quick actions', 'Buka menu aksi cepat')}
                 aria-pressed={wheelMode === 'utility'}
                 onclick={toggleWheelMode}
               >
@@ -598,7 +599,7 @@
               <button
                 type="button"
                 class="tactile-round tactile-round--play wheel-transport wheel-play"
-                aria-label={player.playing ? 'Jeda' : 'Putar'}
+                aria-label={player.playing ? tr('Pause', 'Jeda') : tr('Play', 'Putar')}
                 onclick={() => void togglePlay()}
               >
                 <Icon name={player.playing ? 'pause' : 'play'} size={26} />
@@ -606,7 +607,7 @@
               <button
                 type="button"
                 class="tactile-round wheel-transport wheel-next"
-                aria-label="Lagu berikutnya"
+                aria-label={tr('Next track', 'Lagu berikutnya')}
                 onclick={() => void nextTrack()}
               >
                 <Icon name="skip_next" size={22} />
@@ -619,7 +620,7 @@
                   type="button"
                   class="tactile-icon-btn wheel-util wheel-util--fav"
                   class:tactile-icon-btn--active={cur.favorite}
-                  aria-label="Favorit"
+                  aria-label={tr('Favorite', 'Favorit')}
                   aria-pressed={cur.favorite}
                   onclick={() => void toggleTrackFavorite(cur)}
                 >
@@ -629,7 +630,7 @@
                   type="button"
                   class="tactile-icon-btn wheel-util wheel-util--offline"
                   class:tactile-icon-btn--vault={cached}
-                  aria-label={cached ? 'Hapus cache offline' : 'Simpan offline'}
+                  aria-label={cached ? tr('Remove offline copy', 'Hapus cache offline') : tr('Save offline', 'Simpan offline')}
                   aria-pressed={cached}
                   onclick={() => void handleOfflineToggle()}
                 >
@@ -639,7 +640,7 @@
                   type="button"
                   class="tactile-icon-btn wheel-util wheel-util--repeat"
                   class:tactile-icon-btn--active={player.repeat !== 'off'}
-                  aria-label={`Mode ulang: ${player.repeat}`}
+                  aria-label={tr(`Repeat mode: ${player.repeat}`, `Mode ulang: ${player.repeat}`)}
                   aria-pressed={player.repeat !== 'off'}
                   onclick={cycleRepeat}
                 >
@@ -649,23 +650,23 @@
                   type="button"
                   class="dap-utility-btn wheel-util wheel-util--lyrics"
                   class:dap-utility-btn--active={player.lyricsOpen}
-                  aria-label="Tampilkan lirik"
+                  aria-label={tr('Show lyrics', 'Tampilkan lirik')}
                   aria-pressed={player.lyricsOpen}
                   onclick={openLyricsFromDeck}
                 >
                   <Icon name="lyrics" size={16} />
-                  <span class="wheel-util-label">Lirik</span>
+                  <span class="wheel-util-label">{tr('Lyrics', 'Lirik')}</span>
                 </button>
                 <button
                   type="button"
                   class="dap-utility-btn wheel-util wheel-util--queue"
                   class:dap-utility-btn--active={player.queueOpen}
-                  aria-label="Tampilkan antrean"
+                  aria-label={tr('Show queue', 'Tampilkan antrean')}
                   aria-pressed={player.queueOpen}
                   onclick={openQueueFromDeck}
                 >
                   <Icon name="queue_music" size={16} />
-                  <span class="wheel-util-label">Antrean{#if player.queue.length > 0} ({player.queue.length}){/if}</span>
+                  <span class="wheel-util-label">{tr('Queue', 'Antrean')}{#if player.queue.length > 0} ({player.queue.length}){/if}</span>
                 </button>
               </div>
             </div>

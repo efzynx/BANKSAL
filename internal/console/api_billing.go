@@ -90,7 +90,7 @@ func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request
 		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
 		writeJSON(w, http.StatusTooManyRequests, apiError{
 			Error:  "rate limited",
-			Detail: "Terlalu banyak permintaan daftar metode pembayaran. Coba lagi sebentar.",
+			Detail: trReq(r, "Too many requests for payment methods. Please try again shortly.", "Terlalu banyak permintaan daftar metode pembayaran. Coba lagi sebentar."),
 		})
 		return
 	}
@@ -99,7 +99,7 @@ func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request
 		slogWarn(r, err)
 		writeJSON(w, http.StatusBadGateway, apiError{
 			Error:  "channels unavailable",
-			Detail: "Daftar metode pembayaran sedang tidak dapat dimuat. Coba lagi sebentar.",
+			Detail: trReq(r, "Unable to load payment methods right now. Please try again shortly.", "Daftar metode pembayaran sedang tidak dapat dimuat. Coba lagi sebentar."),
 		})
 		return
 	}
@@ -114,7 +114,7 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 	if s.billing == nil || !s.billing.Enabled() {
 		writeJSON(w, http.StatusServiceUnavailable, apiError{
 			Error:  "billing disabled",
-			Detail: "Pembayaran belum diaktifkan pada server ini.",
+			Detail: trReq(r, "Payments are not enabled on this server yet.", "Pembayaran belum diaktifkan pada server ini."),
 		})
 		return
 	}
@@ -147,12 +147,12 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, billing.ErrNotConfigured):
 			writeJSON(w, http.StatusServiceUnavailable, apiError{
 				Error:  "billing disabled",
-				Detail: "Pembayaran belum diaktifkan pada server ini.",
+				Detail: trReq(r, "Payments are not enabled on this server yet.", "Pembayaran belum diaktifkan pada server ini."),
 			})
 		case errors.Is(err, store.ErrUserHasActiveOrder):
 			payload := map[string]any{
 				"error":  "active order exists",
-				"detail": "Anda masih memiliki transaksi aktif. Selesaikan atau batalkan transaksi sebelumnya terlebih dahulu sebelum membuat pesanan baru.",
+				"detail": trReq(r, "You already have an active transaction. Complete or cancel it before creating a new order.", "Anda masih memiliki transaksi aktif. Selesaikan atau batalkan transaksi sebelumnya terlebih dahulu sebelum membuat pesanan baru."),
 			}
 			if order != nil {
 				payload["active_order"] = order
@@ -161,34 +161,34 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 		case errors.Is(err, store.ErrCheckoutInProgress):
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "checkout in progress",
-				Detail: "Transaksi yang sama sedang diproses. Mohon tunggu sebentar.",
+				Detail: trReq(r, "An identical transaction is already being processed. Please wait a moment.", "Transaksi yang sama sedang diproses. Mohon tunggu sebentar."),
 			})
 		case errors.Is(err, store.ErrNoUniqueCodeAvailable):
 			writeJSON(w, http.StatusServiceUnavailable, apiError{
 				Error:  "unique code exhausted",
-				Detail: "Slot kode unik QRIS sedang penuh. Mohon coba lagi beberapa menit lagi.",
+				Detail: trReq(r, "All QRIS unique code slots are currently busy. Please try again in a few minutes.", "Slot kode unik QRIS sedang penuh. Mohon coba lagi beberapa menit lagi."),
 			})
 		case errors.Is(err, store.ErrTooManyActiveOrders):
 			writeJSON(w, http.StatusTooManyRequests, apiError{
 				Error:  "too many active orders",
-				Detail: "Anda masih memiliki terlalu banyak transaksi QRIS aktif. Selesaikan atau tunggu transaksi sebelumnya berakhir.",
+				Detail: trReq(r, "You have too many active QRIS transactions. Complete them or wait for them to expire.", "Anda masih memiliki terlalu banyak transaksi QRIS aktif. Selesaikan atau tunggu transaksi sebelumnya berakhir."),
 			})
 		case errors.Is(err, store.ErrAmountInUse):
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "amount in use",
-				Detail: "Nominal ini sedang digunakan transaksi QRIS aktif pengguna lain. Coba lagi sebentar atau hubungi admin untuk mengaktifkan kode unik.",
+				Detail: trReq(r, "This exact amount is currently reserved by another active QRIS order. Try again shortly or ask an admin to enable unique codes.", "Nominal ini sedang digunakan transaksi QRIS aktif pengguna lain. Coba lagi sebentar atau hubungi admin untuk mengaktifkan kode unik."),
 			})
 		case errors.Is(err, billing.ErrInvalidQRIS):
 			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidQRIS.Error()+": ")
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid qris",
-				Detail: "Konfigurasi QRIS belum valid: " + msg,
+				Detail: trReq(r, "Invalid QRIS configuration: "+msg, "Konfigurasi QRIS belum valid: "+msg),
 			})
 		case errors.Is(err, billing.ErrInvalidProvider):
 			slogWarn(r, err)
 			writeJSON(w, http.StatusBadGateway, apiError{
 				Error:  "invalid provider response",
-				Detail: "Respons dari provider pembayaran tidak lengkap. Periksa riwayat transaksi sebelum mencoba ulang.",
+				Detail: trReq(r, "Incomplete response from the payment provider. Check your transaction history before retrying.", "Respons dari provider pembayaran tidak lengkap. Periksa riwayat transaksi sebelum mencoba ulang."),
 			})
 		case errors.Is(err, billing.ErrInvalidCheckout):
 			msg := strings.TrimPrefix(err.Error(), billing.ErrInvalidCheckout.Error()+": ")
@@ -197,7 +197,7 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 			w.Header().Set("Retry-After", "60")
 			writeJSON(w, http.StatusTooManyRequests, apiError{
 				Error:  "duplicate checkout",
-				Detail: "Permintaan yang sama baru saja dibuat. Mohon tunggu sekitar 1 menit sebelum mencoba ulang.",
+				Detail: trReq(r, "An identical request was just created. Please wait about 1 minute before retrying.", "Permintaan yang sama baru saja dibuat. Mohon tunggu sekitar 1 menit sebelum mencoba ulang."),
 			})
 		case errors.Is(err, billing.ErrRateLimited):
 			var apiErr *billing.APIError
@@ -210,7 +210,7 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 			}
 			writeJSON(w, http.StatusTooManyRequests, apiError{
 				Error:  "rate limited",
-				Detail: "Sistem pembayaran sedang padat. Coba lagi beberapa saat.",
+				Detail: trReq(r, "The payment system is busy. Please try again shortly.", "Sistem pembayaran sedang padat. Coba lagi beberapa saat."),
 			})
 		default:
 			var apiErr *billing.APIError
@@ -224,7 +224,7 @@ func (s *server) handleAPIBillingCheckout(w http.ResponseWriter, r *http.Request
 			slogError(r, err)
 			writeJSON(w, http.StatusBadGateway, apiError{
 				Error:  "checkout failed",
-				Detail: "Gagal membuat transaksi pembayaran. Silakan coba lagi.",
+				Detail: trReq(r, "Failed to create payment transaction. Please try again.", "Gagal membuat transaksi pembayaran. Silakan coba lagi."),
 			})
 		}
 		return
@@ -331,7 +331,7 @@ func (s *server) handleAPIBillingOrderCancel(w http.ResponseWriter, r *http.Requ
 		if errors.Is(err, store.ErrCannotCancelOrder) {
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "cannot cancel",
-				Detail: "Hanya transaksi QRIS Mandiri yang belum dibayar atau dikonfirmasi yang dapat dibatalkan.",
+				Detail: trReq(r, "Only unpaid, unconfirmed Direct QRIS transactions can be cancelled.", "Hanya transaksi QRIS Mandiri yang belum dibayar atau dikonfirmasi yang dapat dibatalkan."),
 			})
 			return
 		}
@@ -417,13 +417,13 @@ func (s *server) handleAPIBillingOrderConfirm(w http.ResponseWriter, r *http.Req
 		if errors.Is(err, store.ErrOrderExpired) {
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "order expired",
-				Detail: "Waktu konfirmasi QRIS sudah berakhir. Jika Anda sudah terlanjur membayar, hubungi admin untuk persetujuan manual.",
+				Detail: trReq(r, "The QRIS confirmation window has expired. If you already transferred funds, contact an admin for manual approval.", "Waktu konfirmasi QRIS sudah berakhir. Jika Anda sudah terlanjur membayar, hubungi admin untuk persetujuan manual."),
 			})
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, apiError{
 			Error:  "cannot confirm",
-			Detail: "Order tidak dapat dikonfirmasi (mungkin sudah diproses atau bukan QRIS Mandiri).",
+			Detail: trReq(r, "This order cannot be confirmed (it may already be processed or is not a Direct QRIS order).", "Order tidak dapat dikonfirmasi (mungkin sudah diproses atau bukan QRIS Mandiri)."),
 		})
 		return
 	}
@@ -524,7 +524,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid ttl",
 				Field:  "qris_ttl_minutes",
-				Detail: "Durasi timer QRIS harus antara 5 sampai 120 menit.",
+				Detail: trReq(r, "QRIS timer duration must be between 5 and 120 minutes.", "Durasi timer QRIS harus antara 5 sampai 120 menit."),
 			})
 			return
 		}
@@ -541,7 +541,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid qris",
 				Field:  "qris_static_payload",
-				Detail: "Payload QRIS tidak valid: " + msg,
+				Detail: trReq(r, "Invalid QRIS payload: "+msg, "Payload QRIS tidak valid: "+msg),
 			})
 			return
 		}
@@ -550,7 +550,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid qris",
 				Field:  "qris_static_payload",
-				Detail: "Payload QRIS tidak dapat diubah menjadi dinamis: " + msg,
+				Detail: trReq(r, "Unable to convert QRIS payload to dynamic QRIS: "+msg, "Payload QRIS tidak dapat diubah menjadi dinamis: "+msg),
 			})
 			return
 		}
@@ -560,7 +560,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "missing qris",
 				Field:  "qris_static_payload",
-				Detail: "Upload foto QRIS atau tempel string QRIS statis sebelum mengaktifkan QRIS Mandiri.",
+				Detail: trReq(r, "Upload a QRIS image or paste a static QRIS string before enabling Direct QRIS.", "Upload foto QRIS atau tempel string QRIS statis sebelum mengaktifkan QRIS Mandiri."),
 			})
 			return
 		}
@@ -569,7 +569,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid qris",
 				Field:  "qris_static_payload",
-				Detail: "Payload QRIS tidak valid: " + msg,
+				Detail: trReq(r, "Invalid QRIS payload: "+msg, "Payload QRIS tidak valid: "+msg),
 			})
 			return
 		}
@@ -578,7 +578,7 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 			writeJSON(w, http.StatusBadRequest, apiError{
 				Error:  "invalid qris",
 				Field:  "qris_static_payload",
-				Detail: "Payload QRIS tidak dapat diubah menjadi dinamis: " + msg,
+				Detail: trReq(r, "Unable to convert QRIS payload to dynamic QRIS: "+msg, "Payload QRIS tidak dapat diubah menjadi dinamis: "+msg),
 			})
 			return
 		}
@@ -620,7 +620,7 @@ func (s *server) handleAPIAdminBillingApprove(w http.ResponseWriter, r *http.Req
 		if errors.Is(err, store.ErrOrderExpired) {
 			writeJSON(w, http.StatusConflict, apiError{
 				Error:  "order expired",
-				Detail: "Order sudah melewati batas waktu. Gunakan konfirmasi persetujuan terlambat jika dana benar-benar masuk.",
+				Detail: trReq(r, "This order has expired. Use late approval if the funds have actually arrived.", "Order sudah melewati batas waktu. Gunakan konfirmasi persetujuan terlambat jika dana benar-benar masuk."),
 			})
 			return
 		}

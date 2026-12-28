@@ -149,7 +149,7 @@ describe('VaultPage BYO R2 upload and guide', () => {
     });
 
     const { container } = render(VaultPage);
-    const select = (await screen.findByLabelText('Tujuan unggah')) as HTMLSelectElement;
+    const select = (await screen.findByLabelText('Upload destination')) as HTMLSelectElement;
     expect(select.value).toBe('byo-1');
 
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
@@ -171,18 +171,18 @@ describe('VaultPage BYO R2 upload and guide', () => {
     mockVaultEndpoints({ quotaBytes: 0 });
 
     render(VaultPage);
-    await screen.findByLabelText('Tujuan unggah');
+    await screen.findByLabelText('Upload destination');
 
     await user.click(screen.getByRole('button', { name: 'BYO R2' }));
     expect(
-      await screen.findByRole('heading', { name: /Upload & File di BYO R2/i }),
+      await screen.findByRole('heading', { name: /Upload & Files in BYO R2/i }),
     ).toBeInTheDocument();
     expect(await screen.findByText('Lagu BYO')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Cara dapat kredensial R2/i }));
-    expect(await screen.findByText('Cara Mendapatkan Kredensial Cloudflare R2')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /How to get R2 credentials/i }));
+    expect(await screen.findByText('How to Get Cloudflare R2 Credentials')).toBeInTheDocument();
     expect(screen.getAllByText(/Manage R2 API Tokens/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole('link', { name: /Buka Cloudflare Dashboard/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Open Cloudflare Dashboard/i })).toHaveAttribute(
       'href',
       'https://dash.cloudflare.com/',
     );
@@ -295,15 +295,15 @@ describe('VaultPage BYO R2 upload and guide', () => {
     });
 
     render(VaultPage);
-    const select = (await screen.findByLabelText('Tujuan unggah')) as HTMLSelectElement;
+    const select = (await screen.findByLabelText('Upload destination')) as HTMLSelectElement;
     expect(select.value).toBe('');
-    expect(screen.getByText(/Belum ada bucket BYO R2 berstatus/i)).toBeInTheDocument();
+    expect(screen.getByText(/No BYO R2 bucket is/i)).toBeInTheDocument();
 
-    await user.click(screen.getByLabelText('Pilih semua'));
-    expect(screen.getByText('2 dipilih')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Select all'));
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Vault Server \(1\)/i }));
-    expect(screen.queryByText('2 dipilih')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Server Vault \(1\)/i }));
+    expect(screen.queryByText('2 selected')).not.toBeInTheDocument();
   });
 });
 
@@ -422,6 +422,34 @@ describe('VaultPage edit metadata', () => {
     });
   }
 
+  async function expandTrackFolder(user: ReturnType<typeof userEvent.setup>, artist: string, album: string) {
+    const artistBtn = await screen.findByRole('button', { name: new RegExp(artist) });
+    if (artistBtn.getAttribute('aria-expanded') === 'false') {
+      await user.click(artistBtn);
+    }
+    const albumBtn = await screen.findByRole('button', { name: new RegExp(album) });
+    if (albumBtn.getAttribute('aria-expanded') === 'false') {
+      await user.click(albumBtn);
+    }
+  }
+
+  it('collapses folders by default and auto-expands matching tracks on search', async () => {
+    const user = userEvent.setup();
+    setupMock({ track: { title: 'Lagu Lama', artist: 'Artis Solo', album: 'Album Kolab' } });
+    render(VaultPage);
+
+    const artistBtn = await screen.findByRole('button', { name: /Artis Solo/i });
+    expect(artistBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Lagu Lama')).not.toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText('Search Vault tracks');
+    await user.type(searchInput, 'Lagu Lama');
+    expect(await screen.findByText('Lagu Lama')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Clear Vault search' }));
+    expect(screen.queryByText('Lagu Lama')).not.toBeInTheDocument();
+  });
+
   it('menyimpan edit metadata, mengirim album_artist, dan mengelompokkan ulang folder tanpa reload penuh', async () => {
     const user = userEvent.setup();
     let patchBody: Record<string, unknown> | null = null;
@@ -449,14 +477,14 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
-    expect(await screen.findByText('Artis Solo')).toBeInTheDocument();
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     const initialQuotaCalls = quotaCalls;
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const titleInput = await screen.findByLabelText('Judul');
-    const artistInput = screen.getByLabelText('Artis');
-    const albumArtistInput = screen.getByLabelText('Album Artist (opsional)');
-    const trackNoInput = screen.getByLabelText('No. Track');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Title');
+    const artistInput = screen.getByLabelText('Artist');
+    const albumArtistInput = screen.getByLabelText('Album Artist (optional)');
+    const trackNoInput = screen.getByLabelText('Track No.');
 
     await user.clear(titleInput);
     await user.type(titleInput, 'Lagu Baru');
@@ -467,7 +495,7 @@ describe('VaultPage edit metadata', () => {
     await user.clear(trackNoInput);
     await user.type(trackNoInput, '5');
 
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(patchBody).toEqual({
@@ -481,6 +509,7 @@ describe('VaultPage edit metadata', () => {
 
     expect(await screen.findByText('Various Artists')).toBeInTheDocument();
     expect(screen.queryByText('Artis Solo')).not.toBeInTheDocument();
+    await expandTrackFolder(user, 'Various Artists', 'Album Kolab');
     expect(screen.getByText('Lagu Baru')).toBeInTheDocument();
     expect(quotaCalls).toBe(initialQuotaCalls);
   });
@@ -496,13 +525,14 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    await user.click(await screen.findByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    await user.click(await screen.findByRole('button', { name: 'Save metadata' }));
 
     expect(await screen.findByText('title tidak boleh kosong')).toBeInTheDocument();
-    expect(screen.getByText('Edit Metadata Track')).toBeInTheDocument();
+    expect(screen.getByText('Edit Track Metadata')).toBeInTheDocument();
   });
 
   it('menjaga validasi dasar sebelum mengirim PATCH ke server', async () => {
@@ -519,23 +549,24 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const titleInput = await screen.findByLabelText('Judul');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Title');
     await user.clear(titleInput);
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
-    expect(await screen.findByText('Judul lagu wajib diisi.')).toBeInTheDocument();
+    expect(await screen.findByText('Track title is required.')).toBeInTheDocument();
     expect(patchCalled).toBe(false);
 
     await user.type(titleInput, 'Judul Valid');
-    const trackNoInput = screen.getByLabelText('No. Track');
+    const trackNoInput = screen.getByLabelText('Track No.');
     await user.clear(trackNoInput);
     await user.type(trackNoInput, '0');
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
-    expect(await screen.findByText('Nomor track harus antara 1 dan 9999.')).toBeInTheDocument();
+    expect(await screen.findByText('Track number must be between 1 and 9999.')).toBeInTheDocument();
     expect(patchCalled).toBe(false);
   });
 
@@ -554,12 +585,13 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Various Artists', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const albumArtistInput = await screen.findByLabelText('Album Artist (opsional)');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const albumArtistInput = await screen.findByLabelText('Album Artist (optional)');
     await user.clear(albumArtistInput);
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(bodies.length).toBe(1);
@@ -582,13 +614,14 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Lama', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const artistInput = await screen.findByLabelText('Artis');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const artistInput = await screen.findByLabelText('Artist');
     await user.clear(artistInput);
     await user.type(artistInput, 'Artis Baru');
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(bodies.length).toBe(1);
@@ -612,13 +645,14 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Various Artists', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const artistInput = await screen.findByLabelText('Artis');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const artistInput = await screen.findByLabelText('Artist');
     await user.clear(artistInput);
     await user.type(artistInput, 'Artis B');
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(bodies.length).toBe(1);
@@ -641,12 +675,13 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const trackNoInput = await screen.findByLabelText('No. Track');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const trackNoInput = await screen.findByLabelText('Track No.');
     await user.clear(trackNoInput);
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(bodies.length).toBe(1);
@@ -684,14 +719,15 @@ describe('VaultPage edit metadata', () => {
     });
 
     const { container } = render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    await user.click(await screen.findByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    await user.click(await screen.findByRole('button', { name: 'Save metadata' }));
 
     const dialog = container.querySelector('dialog[open]') as HTMLDialogElement;
     expect(dialog).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'Tutup dialog' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Close dialog' })).toBeDisabled();
     const cancelEv = new Event('cancel', { cancelable: true });
     fireEvent(dialog, cancelEv);
     expect(cancelEv.defaultPrevented).toBe(true);
@@ -705,7 +741,7 @@ describe('VaultPage edit metadata', () => {
 
     expect(await screen.findByText('Simpan gagal di server')).toBeInTheDocument();
     expect(dialog.hasAttribute('open')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Tutup dialog' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Close dialog' })).not.toBeDisabled();
   });
 
   it('tidak menimpa hasil edit dengan respons refresh lama yang datang terlambat', async () => {
@@ -758,23 +794,25 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByLabelText('Pilih Lagu Lama'));
-    await user.selectOptions(screen.getByLabelText('Visibilitas'), 'public_stream');
-    await user.click(screen.getByRole('button', { name: 'Terapkan' }));
+    await user.click(screen.getByLabelText('Select Lagu Lama'));
+    await user.selectOptions(screen.getByLabelText('Visibility'), 'public_stream');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => {
       expect(listCall).toBe(2);
     });
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const titleInput = await screen.findByLabelText('Judul');
-    const albumArtistInput = screen.getByLabelText('Album Artist (opsional)');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Title');
+    const albumArtistInput = screen.getByLabelText('Album Artist (optional)');
     await user.clear(titleInput);
     await user.type(titleInput, 'Judul Terbaru');
     await user.clear(albumArtistInput);
     await user.type(albumArtistInput, 'Album Baru');
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
+    await expandTrackFolder(user, 'Album Baru', 'Album Kolab');
     expect(await screen.findByText('Judul Terbaru')).toBeInTheDocument();
 
     resolveDelayedList(
@@ -807,13 +845,14 @@ describe('VaultPage edit metadata', () => {
     });
 
     render(VaultPage);
+    await expandTrackFolder(user, 'Artis Solo', 'Album Kolab');
     await screen.findByText('Lagu Lama');
 
-    await user.click(screen.getByRole('button', { name: 'Edit metadata Lagu Lama' }));
-    const titleInput = await screen.findByLabelText('Judul');
+    await user.click(screen.getByRole('button', { name: 'Edit metadata for Lagu Lama' }));
+    const titleInput = await screen.findByLabelText('Title');
     await user.clear(titleInput);
     await user.type(titleInput, 'Judul Playing Baru');
-    await user.click(screen.getByRole('button', { name: 'Simpan metadata' }));
+    await user.click(screen.getByRole('button', { name: 'Save metadata' }));
 
     await waitFor(() => {
       expect(player.current?.title).toBe('Judul Playing Baru');
