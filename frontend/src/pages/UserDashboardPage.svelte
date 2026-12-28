@@ -8,7 +8,7 @@
   import TierBadge from '../components/TierBadge.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import { api, ApiError, type ApiMeOverview, type ApiActiveTokenSummary } from '../lib/api';
-  import { session, signOut } from '../lib/session.svelte';
+  import { session } from '../lib/session.svelte';
   import { linkClick, navigate } from '../lib/router.svelte';
   import { showToast } from '../lib/toast.svelte';
   import { formatBytes, gb, pct, rp } from '../lib/format';
@@ -156,11 +156,6 @@
     }
   }
 
-  async function handleLogout() {
-    await signOut();
-    navigate('/masuk', { replace: true });
-  }
-
   let vaultPct = $derived(
     overview && !overview.vault.unlimited
       ? pct(overview.vault.used_bytes, overview.vault.quota_bytes || 1)
@@ -188,12 +183,6 @@
           · <span class="cell-key" title={tr('Permanent User ID', 'User ID permanen')}>ID {session.user.id}</span>
         {/if}.
       </p>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button type="button" class="btn btn--ghost" onclick={handleLogout}>
-        <Icon name="logout" size={15} />
-        <span>{tr('Sign Out', 'Keluar')}</span>
-      </button>
     </div>
   </div>
 

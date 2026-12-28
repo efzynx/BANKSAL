@@ -318,15 +318,6 @@
           <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={16} />
         </button>
 
-        <span
-          class="spatial-topbar__ver spatial-topbar__mobile-only"
-          title={session.healthy
-            ? tr('BANKSAL server connected', 'Server BANKSAL terhubung')
-            : tr('Server unreachable', 'Server tidak terjangkau')}
-        >
-          v{session.server.version}
-        </span>
-
         {#if session.user}
           <button
             type="button"
@@ -393,6 +384,24 @@
   >
     <Icon name="offline_pin" size={18} />
     <span>Offline</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/app/saya"
+    aria-current={active === 'saya' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/app/saya')}
+  >
+    <Icon name="monitoring" filled={active === 'saya'} size={18} />
+    <span>{tr('Dashboard', 'Dashboard')}</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/app/saya/pengaturan"
+    aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
+  >
+    <Icon name="tune" filled={active === 'saya_pengaturan'} size={18} />
+    <span>{tr('Settings', 'Pengaturan')}</span>
   </a>
   {#if owner}
     <a
