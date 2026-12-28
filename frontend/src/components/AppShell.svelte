@@ -352,6 +352,8 @@
   <a
     class="keycap-btn"
     href="/app/player"
+    title={tr('Browse', 'Jelajah')}
+    aria-label={tr('Browse', 'Jelajah')}
     aria-current={active === 'player' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/player')}
   >
@@ -361,6 +363,8 @@
   <a
     class="keycap-btn"
     href="/app/koleksi"
+    title={tr('Collections', 'Koleksi')}
+    aria-label={tr('Collections', 'Koleksi')}
     aria-current={active === 'koleksi' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/koleksi')}
   >
@@ -370,6 +374,8 @@
   <a
     class="keycap-btn"
     href="/app/vault"
+    title="Vault"
+    aria-label="Vault"
     aria-current={active === 'vault' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/vault')}
   >
@@ -379,6 +385,8 @@
   <a
     class="keycap-btn"
     href="/app/offline"
+    title="Offline"
+    aria-label="Offline"
     aria-current={active === 'offline' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/offline')}
   >
@@ -388,6 +396,8 @@
   <a
     class="keycap-btn"
     href="/app/saya"
+    title={tr('Dashboard', 'Dashboard')}
+    aria-label={tr('Dashboard', 'Dashboard')}
     aria-current={active === 'saya' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/saya')}
   >
@@ -397,6 +407,8 @@
   <a
     class="keycap-btn"
     href="/app/saya/pengaturan"
+    title={tr('Settings', 'Pengaturan')}
+    aria-label={tr('Settings', 'Pengaturan')}
     aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
   >
@@ -407,6 +419,8 @@
     <a
       class="keycap-btn"
       href="/app/admin"
+      title="Admin"
+      aria-label="Admin"
       aria-current={nav === 'admin' ? 'page' : undefined}
       onclick={(e) => linkClick(e, '/app/admin')}
     >
