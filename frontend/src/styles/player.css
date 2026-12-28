@@ -2732,16 +2732,16 @@ progress.quota-progress::-moz-progress-bar {
   }
   .keycap-dock {
     position: fixed;
-    left: 10px;
-    right: 10px;
+    left: 8px;
+    right: 8px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     z-index: 45;
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
-    gap: 8px;
-    padding: 8px;
-    border-radius: 22px;
+    gap: 4px;
+    padding: 5px;
+    border-radius: 20px;
     background: var(--glass-strong);
     backdrop-filter: blur(18px);
     border: 1px solid var(--border-solid);
@@ -2753,15 +2753,24 @@ progress.quota-progress::-moz-progress-bar {
     align-items: center;
     justify-content: center;
     gap: 3px;
-    height: 50px;
+    min-width: 0;
+    height: 48px;
+    padding: 0 2px;
     border-radius: 14px;
     background: var(--base);
     color: var(--soft);
     box-shadow: var(--tactile-extrude);
     border: 1px solid var(--border);
-    font-size: 10.5px;
+    font-size: 9.5px;
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
     transition: transform 120ms var(--ease), box-shadow 140ms var(--ease), color 140ms var(--ease);
+  }
+  .keycap-btn span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .keycap-btn[aria-current="page"] {
     color: var(--accent);
@@ -2784,6 +2793,21 @@ progress.quota-progress::-moz-progress-bar {
   }
   .dap-utility-volume {
     flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 440px) {
+  .keycap-dock {
+    left: 6px;
+    right: 6px;
+    gap: 3px;
+    padding: 4px;
+  }
+  .keycap-btn {
+    height: 44px;
+  }
+  .keycap-btn span {
+    display: none;
   }
 }
 

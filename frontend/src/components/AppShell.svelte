@@ -318,15 +318,6 @@
           <Icon name={themeState.resolved === 'dark' ? 'light_mode' : 'dark_mode'} size={16} />
         </button>
 
-        <span
-          class="spatial-topbar__ver spatial-topbar__mobile-only"
-          title={session.healthy
-            ? tr('BANKSAL server connected', 'Server BANKSAL terhubung')
-            : tr('Server unreachable', 'Server tidak terjangkau')}
-        >
-          v{session.server.version}
-        </span>
-
         {#if session.user}
           <button
             type="button"
@@ -361,6 +352,8 @@
   <a
     class="keycap-btn"
     href="/app/player"
+    title={tr('Browse', 'Jelajah')}
+    aria-label={tr('Browse', 'Jelajah')}
     aria-current={active === 'player' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/player')}
   >
@@ -370,6 +363,8 @@
   <a
     class="keycap-btn"
     href="/app/koleksi"
+    title={tr('Collections', 'Koleksi')}
+    aria-label={tr('Collections', 'Koleksi')}
     aria-current={active === 'koleksi' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/koleksi')}
   >
@@ -379,6 +374,8 @@
   <a
     class="keycap-btn"
     href="/app/vault"
+    title="Vault"
+    aria-label="Vault"
     aria-current={active === 'vault' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/vault')}
   >
@@ -388,16 +385,42 @@
   <a
     class="keycap-btn"
     href="/app/offline"
+    title="Offline"
+    aria-label="Offline"
     aria-current={active === 'offline' ? 'page' : undefined}
     onclick={(e) => linkClick(e, '/app/offline')}
   >
     <Icon name="offline_pin" size={18} />
     <span>Offline</span>
   </a>
+  <a
+    class="keycap-btn"
+    href="/app/saya"
+    title={tr('Dashboard', 'Dashboard')}
+    aria-label={tr('Dashboard', 'Dashboard')}
+    aria-current={active === 'saya' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/app/saya')}
+  >
+    <Icon name="monitoring" filled={active === 'saya'} size={18} />
+    <span>{tr('Dashboard', 'Dashboard')}</span>
+  </a>
+  <a
+    class="keycap-btn"
+    href="/app/saya/pengaturan"
+    title={tr('Settings', 'Pengaturan')}
+    aria-label={tr('Settings', 'Pengaturan')}
+    aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
+    onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
+  >
+    <Icon name="tune" filled={active === 'saya_pengaturan'} size={18} />
+    <span>{tr('Settings', 'Pengaturan')}</span>
+  </a>
   {#if owner}
     <a
       class="keycap-btn"
       href="/app/admin"
+      title="Admin"
+      aria-label="Admin"
       aria-current={nav === 'admin' ? 'page' : undefined}
       onclick={(e) => linkClick(e, '/app/admin')}
     >

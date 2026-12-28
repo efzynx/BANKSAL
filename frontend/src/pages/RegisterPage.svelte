@@ -122,7 +122,7 @@
 <main class="auth" id="main">
   <div style="display:flex;align-items:center;justify-content:space-between;width:min(420px,100%);gap:12px;">
     <span class="t-label-sm muted" style="font-family:var(--font-mono);" title={session.healthy ? tr('API reachable', 'API terjangkau') : tr('API unreachable', 'API tidak terjangkau')}>
-      BANKSAL v{session.server.version}
+      BANKSAL
     </span>
     <LangSwitcher />
   </div>

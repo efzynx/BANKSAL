@@ -1,6 +1,5 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import LangSwitcher from './LangSwitcher.svelte';
   import { apiAssetUrl, ApiError, type ApiSessionAccount } from '../lib/api';
   import { tr } from '../lib/i18n.svelte';
   import {
@@ -53,16 +52,6 @@
   function goProfile() {
     onClose();
     navigate('/app/saya/profil');
-  }
-
-  function goDashboard() {
-    onClose();
-    navigate('/app/saya');
-  }
-
-  function goSettings() {
-    onClose();
-    navigate('/app/saya/pengaturan');
   }
 
   function goAddAccount() {
@@ -182,12 +171,9 @@
   >
     <div class="acct-pop__head">
       <span class="acct-pop__title">{tr('Accounts', 'Kelola Akun')}</span>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <LangSwitcher />
-        <button type="button" class="acct-pop__close" aria-label={tr('Close account menu', 'Tutup menu akun')} onclick={onClose}>
-          <Icon name="close" size={13} />
-        </button>
-      </div>
+      <button type="button" class="acct-pop__close" aria-label={tr('Close account menu', 'Tutup menu akun')} onclick={onClose}>
+        <Icon name="close" size={13} />
+      </button>
     </div>
 
     {#if activeAccount || session.user}
@@ -266,47 +252,42 @@
     {/if}
 
     <div class="acct-actions">
-      <button
-        type="button"
-        class="btn btn--primary btn--block acct-cta"
-        disabled={busyId !== null || !canAddMore}
-        onclick={goAddAccount}
-        title={canAddMore ? tr('Sign in to another account without signing out', 'Masuk ke akun lain tanpa keluar') : tr('Maximum 5 accounts per session', 'Maksimal 5 akun per sesi')}
-      >
-        <Icon name="person_add" size={15} />
-        <span>{canAddMore ? tr('Add Account', 'Tambah Akun') : tr('5-Account Limit Reached', 'Batas 5 Akun Tercapai')}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn--secondary btn--block acct-cta"
-        disabled={busyId !== null}
-        onclick={goDashboard}
-      >
-        <Icon name="monitoring" size={15} />
-        <span>{tr('Dashboard', 'Dashboard')}</span>
-      </button>
-      <button
-        type="button"
-        class="btn btn--secondary btn--block acct-cta"
-        disabled={busyId !== null}
-        onclick={goSettings}
-      >
-        <Icon name="tune" size={15} />
-        <span>{tr('Settings', 'Pengaturan')}</span>
-      </button>
-    </div>
-
-    <div class="acct-foot">
-      {#if totalAccounts > 1 && activeAccount}
+      <div class="acct-actions-row">
         <button
           type="button"
-          class="acct-logout-btn"
-          disabled={busyId !== null}
-          onclick={() => void handleRemoveOne(activeAccount!)}
+          class="btn btn--primary acct-cta"
+          disabled={busyId !== null || !canAddMore}
+          onclick={goAddAccount}
+          title={canAddMore ? tr('Sign in to another account without signing out', 'Masuk ke akun lain tanpa keluar') : tr('Maximum 5 accounts per session', 'Maksimal 5 akun per sesi')}
         >
-          <Icon name="logout" size={14} />
-          <span>{tr(`Sign out @${activeAccount.username}`, `Keluar dari @${activeAccount.username}`)}</span>
+          <Icon name="person_add" size={15} />
+          <span>{canAddMore ? tr('Add Account', 'Tambah Akun') : tr('5-Account Limit Reached', 'Batas 5 Akun Tercapai')}</span>
         </button>
+        {#if totalAccounts > 1 && activeAccount}
+          <button
+            type="button"
+            class="acct-logout-icon"
+            disabled={busyId !== null}
+            title={tr(`Sign out @${activeAccount.username}`, `Keluar dari @${activeAccount.username}`)}
+            aria-label={tr(`Sign out @${activeAccount.username}`, `Keluar dari @${activeAccount.username}`)}
+            onclick={() => void handleRemoveOne(activeAccount!)}
+          >
+            <Icon name="logout" size={15} />
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="acct-logout-icon"
+            disabled={busyId !== null}
+            title={tr('Sign Out', 'Keluar')}
+            aria-label={tr('Sign Out', 'Keluar')}
+            onclick={() => void handleLogoutAll()}
+          >
+            <Icon name="logout" size={15} />
+          </button>
+        {/if}
+      </div>
+      {#if totalAccounts > 1 && activeAccount}
         <button
           type="button"
           class="acct-logout-all"
@@ -314,16 +295,6 @@
           onclick={() => void handleLogoutAll()}
         >
           {tr(`Sign out all (${totalAccounts})`, `Keluar semua (${totalAccounts})`)}
-        </button>
-      {:else}
-        <button
-          type="button"
-          class="acct-logout-btn"
-          disabled={busyId !== null}
-          onclick={() => void handleLogoutAll()}
-        >
-          <Icon name="logout" size={14} />
-          <span>{busyId === 'logout' ? tr('Signing out...', 'Mengakhiri sesi...') : tr('Sign Out', 'Keluar')}</span>
         </button>
       {/if}
     </div>
@@ -533,39 +504,43 @@
     border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 6px;
   }
 
+  .acct-actions-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .acct-cta {
+    flex: 1;
+    min-width: 0;
     height: 36px;
     font-size: 12.5px;
     justify-content: center;
     gap: 7px;
   }
 
-  .acct-foot {
-    padding-top: 6px;
-    border-top: 1px solid var(--border-soft);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .acct-logout-btn {
-    width: 100%;
-    height: 32px;
+  .acct-logout-icon {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
     border-radius: 10px;
+    border: 1px solid var(--error-30);
+    background: transparent;
+    color: var(--error);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--error);
+    cursor: pointer;
+    transition: background 140ms var(--ease), border-color 140ms var(--ease);
   }
-  .acct-logout-btn:hover:not(:disabled) {
+  .acct-logout-icon:hover:not(:disabled) {
     background: color-mix(in srgb, var(--error) 12%, transparent);
+    border-color: var(--error);
   }
 
   .acct-logout-all {
