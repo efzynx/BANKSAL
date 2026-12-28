@@ -187,9 +187,9 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px var(--gutter) 10px;
-  max-width: calc(var(--content) + 2 * var(--gutter));
+  max-width: none;
   width: 100%;
-  margin: 0 auto;
+  margin: 0;
 }
 
 .spatial-topbar__brand {
@@ -233,8 +233,8 @@
 
 .spatial-content {
   width: 100%;
-  max-width: calc(var(--content) + 2 * var(--gutter));
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 8px var(--gutter) 32px;
   display: flex;
   flex-direction: column;

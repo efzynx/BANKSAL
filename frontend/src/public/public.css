@@ -71,7 +71,7 @@
   --font-ui: "Chivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Chivo Mono", ui-monospace, "SFMono-Regular", "Menlo", monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --max-w: min(1420px, 92vw);
+  --max-w: 100%;
   --header-h: 64px;
 }
 
@@ -176,14 +176,14 @@ table {
   width: 100%;
   max-width: var(--max-w);
   margin: 0 auto;
-  padding: 0 clamp(16px, 2.2vw, 32px);
+  padding-inline: clamp(16px, 2.5vw, 40px);
 }
 
 .site-main {
   display: flex;
   flex-direction: column;
   gap: clamp(48px, 5vw, 84px);
-  padding: clamp(32px, 3.6vw, 56px) 0 clamp(56px, 5vw, 84px);
+  padding-block: clamp(32px, 3.6vw, 56px) clamp(56px, 5vw, 84px);
 }
 
 .site-main--compact {
@@ -1101,7 +1101,7 @@ table {
   gap: clamp(28px, 3.6vw, 56px);
   align-items: start;
   width: 100%;
-  max-width: 1180px;
+  max-width: none;
   margin: 0 auto;
 }
 .legal-aside {
@@ -1308,11 +1308,11 @@ table {
 
 @media (max-width: 640px) {
   .wrap {
-    padding: 0 18px;
+    padding-inline: 18px;
   }
   .site-main {
     gap: 36px;
-    padding: 24px 0 44px;
+    padding-block: 24px 44px;
   }
   .hero__actions {
     gap: 10px;
