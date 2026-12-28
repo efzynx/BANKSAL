@@ -19,7 +19,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -540,6 +540,23 @@ CREATE INDEX IF NOT EXISTS tracks_album_lookup
 	{ddl: `
 CREATE INDEX IF NOT EXISTS play_history_played_at
   ON play_history(played_at DESC);
+`,
+	},
+	// → versi 17: event stream addon server-side (terpisah dari play_history per akun).
+	{ddl: `
+CREATE TABLE IF NOT EXISTS addon_stream_events (
+  id          INTEGER PRIMARY KEY,
+  key_id      INTEGER REFERENCES keys(id) ON DELETE SET NULL,
+  user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ip_hash     TEXT NOT NULL,
+  track_id    TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  played_at   INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS addon_stream_events_played_at
+  ON addon_stream_events(played_at DESC);
+CREATE INDEX IF NOT EXISTS addon_stream_events_dedupe
+  ON addon_stream_events(key_id, ip_hash, track_id, played_at DESC);
 `,
 	},
 }

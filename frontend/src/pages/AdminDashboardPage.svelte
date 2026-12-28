@@ -56,6 +56,8 @@
     switch (src) {
       case 'desktop':
         return 'Desktop Player';
+      case 'native':
+        return 'Native Player';
       case 'android':
         return 'Android Player';
       case 'pwa':
@@ -163,7 +165,7 @@
     <div class="page-head__text">
       <h1 class="t-display-lg">{tr('Overview', 'Ringkasan')}</h1>
       <p class="t-body-md muted">
-        {tr('Live global playback across native players, Web, OpenSubsonic, and addon.', 'Statistik pemutaran global lintas player native, Web, OpenSubsonic, dan addon.')}
+        {tr('Global playback across native players, Web, OpenSubsonic scrobbles, and deduplicated addon stream starts.', 'Statistik pemutaran global lintas player native, Web, scrobble OpenSubsonic, dan stream start addon terdeduplikasi.')}
       </p>
     </div>
     <div class="dash-head-actions">
@@ -307,8 +309,8 @@
           <strong class="cell-key">{rp(pb.unique_albums)}</strong>
         </div>
         <div>
-          <span class="t-label-sm muted">{tr('Combined Today', 'Gabungan Hari Ini')}</span>
-          <strong class="cell-key">{rp(pb.combined_today)}</strong>
+          <span class="t-label-sm muted">{tr('Plays Today', 'Putar Hari Ini')}</span>
+          <strong class="cell-key">{rp(pb.today_plays)}</strong>
         </div>
       </div>
 
@@ -370,7 +372,7 @@
             <div class="card__text">
               <h2 class="t-title-lg" id="sources-title">{tr('Client Sources', 'Sumber Klien')}</h2>
               <p class="t-label-sm muted">
-                {tr('Native players, OpenSubsonic, and addon combined.', 'Player native, OpenSubsonic, dan addon digabung.')}
+                {tr('History-reporting players, OpenSubsonic scrobbles, and addon stream starts (estimated duration).', 'Player pelapor riwayat, scrobble OpenSubsonic, dan stream start addon (durasi estimasi).')}
               </p>
             </div>
           </div>
@@ -414,7 +416,7 @@
               <div class="card__text">
                 <h2 class="t-title-lg" id="pb-chart-title">{tr('Global Playback Activity', 'Aktivitas Pemutaran Global')}</h2>
                 <p class="t-label-sm muted">
-                  {tr('Recorded plays and listening time across all accounts.', 'Total pemutaran dan durasi dengar di seluruh akun.')}
+                  {tr('Recorded plays and deduplicated addon stream starts. Un-scrobbled OpenSubsonic streams and pre-upgrade quota counters are excluded.', 'Pemutaran tercatat dan stream start addon terdeduplikasi. Stream OpenSubsonic tanpa scrobble dan kuota lama sebelum upgrade tidak dicampur.')}
                 </p>
               </div>
               {#if pbHasSeries}
@@ -567,7 +569,7 @@
         </div>
         <span class="kpi__value">{rp(stats.today.tracks)}</span>
         <div class="kpi__delta">
-          <span class="muted">{rp(stats.today.unique_ips)} {tr('unique IP addresses', 'alamat IP unik')}</span>
+          <span class="muted">{rp(stats.today.unique_ips)} {tr('unique IPs · quota-booked', 'IP unik · tercatat kuota')}</span>
         </div>
       </div>
 

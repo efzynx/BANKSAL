@@ -38,12 +38,14 @@ type ActiveListenerStat struct {
 	ActiveStream bool
 }
 
-// GlobalPlaybackStats aggregates native player, web, and OpenSubsonic playback
-// across all users while keeping other users' private Vault track metadata masked.
+// GlobalPlaybackStats aggregates history-reporting clients (native player, web,
+// OpenSubsonic scrobbles) and deduplicated addon stream-start events across all
+// users while keeping other users' private Vault track metadata masked.
 type GlobalPlaybackStats struct {
 	Period           StatsPeriod
 	TotalPlays       int64
 	TodayPlays       int64
+	AddonPlays       int64
 	TotalListenMS    int64
 	TodayListenMS    int64
 	TodayActiveUsers int64
@@ -70,6 +72,122 @@ type GlobalPlaybackStats struct {
 	Sources          []SourceClientStat
 	Series           []ListeningChartPoint
 	ActiveListeners  []ActiveListenerStat
+}
+
+// RecordAddonStreamEvent inserts a deduplicated stream-start event for a Global
+// catalog track served by the addon listener. Repeated requests for the same
+// key/IP/track within a short window are ignored so URL probes and retries do
+// not inflate counts, while replays and unlimited keys are still recorded.
+func RecordAddonStreamEvent(
+	db *sql.DB,
+	keyID int64,
+	userID *int64,
+	ipHash string,
+	trackID string,
+	durationMS int64,
+	now time.Time,
+) (bool, error) {
+	if db == nil {
+		return false, errors.New("store: RecordAddonStreamEvent: db nil")
+	}
+	ipHash = strings.TrimSpace(ipHash)
+	trackID = strings.TrimSpace(trackID)
+	if ipHash == "" || trackID == "" {
+		return false, fmt.Errorf("%w: ip_hash atau track_id kosong", ErrInvalid)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	dedupeSecs := int64(60)
+	if durationMS > 0 {
+		dedupeSecs = durationMS / 2000
+		if dedupeSecs < 30 {
+			dedupeSecs = 30
+		} else if dedupeSecs > 120 {
+			dedupeSecs = 120
+		}
+	}
+	nowUnix := now.Unix()
+	cutoff := nowUnix - dedupeSecs
+
+	var keyArg any
+	if keyID > 0 {
+		keyArg = keyID
+	}
+	var userArg any
+	if userID != nil && *userID > 0 {
+		userArg = *userID
+	}
+
+	res, err := db.Exec(`
+		INSERT INTO addon_stream_events (key_id, user_id, ip_hash, track_id, played_at, duration_ms)
+		SELECT ?, ?, ?, tracks.id, ?, ?
+		FROM tracks
+		WHERE tracks.id = ?
+		  AND COALESCE(tracks.scope, 'global') IN ('', 'global')
+		  AND NOT EXISTS (
+		    SELECT 1 FROM addon_stream_events e
+		    WHERE e.key_id IS ?
+		      AND e.ip_hash = ?
+		      AND e.track_id = tracks.id
+		      AND e.played_at >= ?
+		  )`,
+		keyArg, userArg, ipHash, nowUnix, durationMS,
+		trackID,
+		keyArg, ipHash, cutoff,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: catat addon stream event: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// allPlaysCTE returns a WITH clause combining play_history (sanitizing any
+// client-supplied addon labels) and server-recorded addon_stream_events, with
+// range predicates pushed into both branches for index usage.
+func allPlaysCTE(hasRange bool, startUnix, endUnix int64) (string, []any) {
+	histWhere := ""
+	addonWhere := ""
+	var args []any
+	if hasRange {
+		histWhere = "WHERE h.played_at >= ? AND h.played_at < ?"
+		addonWhere = "WHERE e.played_at >= ? AND e.played_at < ?"
+		args = []any{startUnix, endUnix, startUnix, endUnix}
+	}
+	cte := `WITH all_plays AS (
+		SELECT
+			h.played_at AS played_at,
+			h.duration_played_ms AS duration_played_ms,
+			CASE
+				WHEN LOWER(TRIM(h.source_client)) LIKE '%addon%' OR LOWER(TRIM(h.source_client)) LIKE '%bitchord%'
+				THEN 'other'
+				ELSE h.source_client
+			END AS source_client,
+			h.track_id AS track_id,
+			'u:' || CAST(h.user_id AS TEXT) AS listener_key
+		FROM play_history h
+		` + histWhere + `
+		UNION ALL
+		SELECT
+			e.played_at AS played_at,
+			e.duration_ms AS duration_played_ms,
+			'addon' AS source_client,
+			e.track_id AS track_id,
+			CASE
+				WHEN e.user_id IS NOT NULL THEN 'u:' || CAST(e.user_id AS TEXT)
+				ELSE 'ip:' || e.ip_hash
+			END AS listener_key
+		FROM addon_stream_events e
+		` + addonWhere + `
+	) `
+	return cte, args
 }
 
 const (
@@ -212,20 +330,12 @@ func GetGlobalPlaybackStats(
 		}
 	}
 
-	whereAll := "1=1"
-	allArgs := make([]any, 0, 4)
-	if hasRange {
-		whereAll = "h.played_at >= ? AND h.played_at < ?"
-		allArgs = append(allArgs, startUnix, endUnix)
-	}
+	ctePeriod, cteArgs := allPlaysCTE(hasRange, startUnix, endUnix)
+	cteToday, todayArgs := allPlaysCTE(true, todayStart.Unix(), todayEnd.Unix())
 
-	whereMeta := adminPublicMetaWhere
-	metaArgs := make([]any, 0, 5)
+	metaArgs := make([]any, 0, len(cteArgs)+1)
+	metaArgs = append(metaArgs, cteArgs...)
 	metaArgs = append(metaArgs, viewerID)
-	if hasRange {
-		whereMeta += " AND h.played_at >= ? AND h.played_at < ?"
-		metaArgs = append(metaArgs, startUnix, endUnix)
-	}
 
 	stats := &GlobalPlaybackStats{
 		Period:   period,
@@ -234,35 +344,35 @@ func GetGlobalPlaybackStats(
 		Series:   series,
 	}
 
-	// Today totals across all play_history entries (independent of selected period).
-	_ = db.QueryRow(`
+	// Today totals across play_history and addon_stream_events (independent of selected period).
+	_ = db.QueryRow(cteToday+`
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(`+adminDurExpr+`), 0),
-			COUNT(DISTINCT h.user_id)
-		FROM play_history h
-		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.played_at >= ? AND h.played_at < ?`,
-		todayStart.Unix(), todayEnd.Unix(),
+			COUNT(DISTINCT h.listener_key)
+		FROM all_plays h
+		JOIN tracks ON tracks.id = h.track_id`,
+		todayArgs...,
 	).Scan(&stats.TodayPlays, &stats.TodayListenMS, &stats.TodayActiveUsers)
 
-	// Period totals + anonymous Global vs Vault breakdown.
-	if err := db.QueryRow(`
+	// Period totals + anonymous Global vs Vault + addon breakdown.
+	if err := db.QueryRow(ctePeriod+`
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(`+adminDurExpr+`), 0),
-			COUNT(DISTINCT h.user_id),
+			COUNT(DISTINCT h.listener_key),
+			COALESCE(SUM(CASE WHEN h.source_client = 'addon' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (`+adminIsPersonalExpr+`) = 0 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (`+adminIsPersonalExpr+`) = 0 THEN (`+adminDurExpr+`) ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (`+adminIsPersonalExpr+`) = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN (`+adminIsPersonalExpr+`) = 1 THEN (`+adminDurExpr+`) ELSE 0 END), 0)
-		FROM play_history h
-		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereAll, allArgs...,
+		FROM all_plays h
+		JOIN tracks ON tracks.id = h.track_id`, cteArgs...,
 	).Scan(
 		&stats.TotalPlays,
 		&stats.TotalListenMS,
 		&stats.UniqueListeners,
+		&stats.AddonPlays,
 		&stats.GlobalPlays,
 		&stats.GlobalListenMS,
 		&stats.VaultPlays,
@@ -275,14 +385,35 @@ func GetGlobalPlaybackStats(
 	cutoff := now.Unix() - 300
 	liveRows, err := db.Query(`
 		SELECT
-			u.id, u.username, u.display_name, h.source_client, h.played_at,
+			u.id, u.username, u.display_name, ev.src, ev.played_at,
 			tracks.title, tracks.artist, tracks.scope, tracks.visibility, tracks.owner_user_id
-		FROM play_history h
-		JOIN users u ON u.id = h.user_id
-		JOIN tracks ON tracks.id = h.track_id
-		WHERE h.played_at >= ?
-		ORDER BY h.played_at DESC, h.id DESC
-		LIMIT 100`, cutoff,
+		FROM (
+			SELECT
+				h.user_id AS user_id,
+				h.track_id AS track_id,
+				CASE
+					WHEN LOWER(TRIM(h.source_client)) LIKE '%addon%' OR LOWER(TRIM(h.source_client)) LIKE '%bitchord%'
+					THEN 'other'
+					ELSE h.source_client
+				END AS src,
+				h.played_at AS played_at,
+				h.id AS sort_id
+			FROM play_history h
+			WHERE h.played_at >= ?
+			UNION ALL
+			SELECT
+				e.user_id AS user_id,
+				e.track_id AS track_id,
+				'addon' AS src,
+				e.played_at AS played_at,
+				e.id AS sort_id
+			FROM addon_stream_events e
+			WHERE e.user_id IS NOT NULL AND e.played_at >= ?
+		) ev
+		JOIN users u ON u.id = ev.user_id
+		JOIN tracks ON tracks.id = ev.track_id
+		ORDER BY ev.played_at DESC, ev.sort_id DESC
+		LIMIT 100`, cutoff, cutoff,
 	)
 	if err == nil {
 		defer liveRows.Close()
@@ -326,7 +457,7 @@ func GetGlobalPlaybackStats(
 
 	// Catalog-safe quality & distinct metadata counters.
 	var metaPlays int64
-	if err := db.QueryRow(`
+	if err := db.QueryRow(ctePeriod+`
 		SELECT
 			COUNT(*),
 			COUNT(DISTINCT h.track_id),
@@ -334,9 +465,9 @@ func GetGlobalPlaybackStats(
 			COUNT(DISTINCT LOWER(TRIM(CASE WHEN COALESCE(tracks.album, '') = '' THEN 'Single / Tanpa Album' ELSE tracks.album END))),
 			COALESCE(SUM(`+adminHiResExpr+`), 0),
 			COALESCE(SUM(`+adminLosslessExpr+`), 0)
-		FROM play_history h
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereMeta, metaArgs...,
+		WHERE `+adminPublicMetaWhere, metaArgs...,
 	).Scan(
 		&metaPlays,
 		&stats.UniqueTracks,
@@ -354,17 +485,16 @@ func GetGlobalPlaybackStats(
 
 	// Time-series and peak listening hour bucketed in 15-minute SQL slots for DST accuracy.
 	hourCounts := [24]int64{}
-	sRows, err := db.Query(`
+	sRows, err := db.Query(ctePeriod+`
 		SELECT
 			CAST(h.played_at / 900 AS INTEGER) AS slot_15m,
 			COUNT(*),
 			COALESCE(SUM(`+adminDurExpr+`), 0),
 			COALESCE(SUM(`+adminHiResExpr+`), 0),
 			COALESCE(SUM(CASE WHEN (`+adminHiResExpr+`) = 1 THEN (`+adminDurExpr+`) ELSE 0 END), 0)
-		FROM play_history h
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereAll+`
-		GROUP BY slot_15m`, allArgs...,
+		GROUP BY slot_15m`, cteArgs...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: global playback series: %w", err)
@@ -404,27 +534,26 @@ func GetGlobalPlaybackStats(
 	}
 
 	// Client source breakdown.
-	srcRows, err := db.Query(`
-		SELECT h.source_client, h.user_id, COUNT(*), COALESCE(SUM(`+adminDurExpr+`), 0)
-		FROM play_history h
+	srcRows, err := db.Query(ctePeriod+`
+		SELECT h.source_client, h.listener_key, COUNT(*), COALESCE(SUM(`+adminDurExpr+`), 0)
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereAll+`
-		GROUP BY LOWER(TRIM(h.source_client)), h.user_id`, allArgs...,
+		GROUP BY LOWER(TRIM(h.source_client)), h.listener_key`, cteArgs...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("store: global playback sources: %w", err)
 	}
 	defer srcRows.Close()
 	srcMap := make(map[string]*SourceClientStat)
-	srcUsers := make(map[string]map[int64]struct{})
+	srcUsers := make(map[string]map[string]struct{})
 	for srcRows.Next() {
 		var (
-			raw      string
-			uid      int64
-			plays    int64
-			listenMS int64
+			raw         string
+			listenerKey string
+			plays       int64
+			listenMS    int64
 		)
-		if err := srcRows.Scan(&raw, &uid, &plays, &listenMS); err != nil {
+		if err := srcRows.Scan(&raw, &listenerKey, &plays, &listenMS); err != nil {
 			return nil, err
 		}
 		norm := NormalizeClientSource(raw)
@@ -432,11 +561,11 @@ func GetGlobalPlaybackStats(
 		if !ok {
 			entry = &SourceClientStat{Source: norm}
 			srcMap[norm] = entry
-			srcUsers[norm] = make(map[int64]struct{})
+			srcUsers[norm] = make(map[string]struct{})
 		}
 		entry.Plays += plays
 		entry.ListenMS += listenMS
-		srcUsers[norm][uid] = struct{}{}
+		srcUsers[norm][listenerKey] = struct{}{}
 	}
 	if err := srcRows.Err(); err != nil {
 		return nil, err
@@ -457,13 +586,13 @@ func GetGlobalPlaybackStats(
 
 	// Top artists (public + viewer's own tracks only).
 	artArgs := append(append([]any{}, metaArgs...), topLimit)
-	artRows, err := db.Query(`
+	artRows, err := db.Query(ctePeriod+`
 		SELECT
 			CASE WHEN TRIM(COALESCE(tracks.artist, '')) = '' THEN 'Unknown Artist' ELSE TRIM(tracks.artist) END AS art_disp,
 			COUNT(*) AS cnt
-		FROM play_history h
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereMeta+`
+		WHERE `+adminPublicMetaWhere+`
 		GROUP BY LOWER(art_disp)
 		ORDER BY cnt DESC, art_disp COLLATE NOCASE ASC
 		LIMIT ?`, artArgs...,
@@ -494,15 +623,15 @@ func GetGlobalPlaybackStats(
 
 	// Top albums (public + viewer's own tracks only).
 	albArgs := append(append([]any{}, metaArgs...), topLimit)
-	albRows, err := db.Query(`
+	albRows, err := db.Query(ctePeriod+`
 		SELECT
 			CASE WHEN TRIM(COALESCE(tracks.album, '')) = '' THEN 'Single / Tanpa Album' ELSE TRIM(tracks.album) END AS alb_disp,
 			CASE WHEN TRIM(COALESCE(tracks.artist, '')) = '' THEN 'Unknown Artist' ELSE TRIM(tracks.artist) END AS art_disp,
 			COUNT(*) AS cnt,
 			COALESCE(SUM(`+adminDurExpr+`), 0) AS listen_ms
-		FROM play_history h
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereMeta+`
+		WHERE `+adminPublicMetaWhere+`
 		GROUP BY LOWER(art_disp), LOWER(alb_disp)
 		ORDER BY cnt DESC, alb_disp COLLATE NOCASE ASC
 		LIMIT ?`, albArgs...,
@@ -538,11 +667,11 @@ func GetGlobalPlaybackStats(
 
 	// Top songs (public + viewer's own tracks only).
 	songArgs := append(append([]any{}, metaArgs...), topLimit)
-	songRows, err := db.Query(`
+	songRows, err := db.Query(ctePeriod+`
 		SELECT COUNT(*) AS cnt, `+trackColumnsQualified+`
-		FROM play_history h
+		FROM all_plays h
 		JOIN tracks ON tracks.id = h.track_id
-		WHERE `+whereMeta+`
+		WHERE `+adminPublicMetaWhere+`
 		GROUP BY tracks.id
 		ORDER BY cnt DESC, tracks.title COLLATE NOCASE ASC
 		LIMIT ?`, songArgs...,

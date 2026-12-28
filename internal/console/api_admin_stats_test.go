@@ -214,6 +214,15 @@ func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create user alice2 = %d %s", resp.StatusCode, body)
 	}
+	var aliceResp struct {
+		User struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(body), &aliceResp); err != nil || aliceResp.User.ID == 0 {
+		t.Fatalf("decode alice2: err=%v body=%s", err, body)
+	}
+	alice2ID := aliceResp.User.ID
 	alice.login("alice2", "strong-pass-123")
 
 	now := time.Now().Unix()
@@ -257,19 +266,63 @@ func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
 		}
 	}
 
-	// Seed daily addon quota usage; it must appear only on period=day.
+	// Seed daily addon quota usage; it must NEVER be mixed into play totals or sources.
 	dayKey := config.WIBDay(time.Now())
 	if _, err := h.db.Exec(
-		`INSERT INTO usage_ip (day, ip_hash, tracks, bytes) VALUES (?, 'ip-hash-1', 5, 1024)`,
+		`INSERT INTO usage_ip (day, ip_hash, tracks, bytes) VALUES (?, 'ip-hash-quota', 5, 1024)`,
 		dayKey,
 	); err != nil {
 		t.Fatalf("seed usage_ip: %v", err)
 	}
 
-	fetchSources := func(period string) map[string]struct {
-		Plays int64 `json:"plays"`
-		Users int64 `json:"users"`
-	} {
+	// Record real server-side addon stream events:
+	// - duplicate retry on same key+IP within window must be deduped
+	// - replay after window must count
+	// - different key behind same IP must count
+	// - private Vault track must be refused
+	baseTime := time.Now().Add(-3 * time.Minute)
+	if recorded, err := store.RecordAddonStreamEvent(h.db, 0, nil, "ip-a", "gl-src-1", 120_000, baseTime); err != nil || !recorded {
+		t.Fatalf("first addon event: recorded=%v err=%v", recorded, err)
+	}
+	if recorded, err := store.RecordAddonStreamEvent(h.db, 0, nil, "ip-a", "gl-src-1", 120_000, baseTime.Add(20*time.Second)); err != nil || recorded {
+		t.Fatalf("duplicate addon retry should be skipped: recorded=%v err=%v", recorded, err)
+	}
+	if recorded, err := store.RecordAddonStreamEvent(h.db, 0, nil, "ip-a", "gl-src-1", 120_000, baseTime.Add(2*time.Minute)); err != nil || !recorded {
+		t.Fatalf("addon replay after dedupe window should count: recorded=%v err=%v", recorded, err)
+	}
+	// Seed a private vault track to confirm RecordAddonStreamEvent refuses it.
+	if _, err := store.UpsertTrack(h.db, store.Track{
+		ID:          "pv-addon-secret",
+		Path:        "vault/secret-addon.flac",
+		Title:       "Private Secret",
+		Artist:      "Hidden",
+		Codec:       "flac",
+		Scope:       store.TrackScopePersonal,
+		Visibility:  store.TrackVisibilityPrivate,
+		OwnerUserID: &alice2ID,
+		ContentHash: "h-pv-addon-secret",
+		AddedAt:     now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("upsert private vault track: %v", err)
+	}
+	if recorded, err := store.RecordAddonStreamEvent(h.db, 0, nil, "ip-a", "pv-addon-secret", 120_000, baseTime); err != nil || recorded {
+		t.Fatalf("private vault track must not be recorded as addon event: recorded=%v err=%v", recorded, err)
+	}
+
+	type statsSnapshot struct {
+		TotalPlays    int64
+		TodayPlays    int64
+		AddonPlays    int64
+		AddonQuota    int64
+		CombinedToday int64
+		Sources       map[string]struct {
+			Plays    int64
+			Users    int64
+			ListenMS int64
+		}
+	}
+	fetchStats := func(period string) statsSnapshot {
 		t.Helper()
 		resp, body := owner.do(http.MethodGet, "/api/v1/stats?period="+period+"&tz=Asia/Jakarta", nil, nil)
 		if resp.StatusCode != http.StatusOK {
@@ -277,10 +330,16 @@ func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
 		}
 		var out struct {
 			Playback struct {
-				Sources []struct {
-					Source string `json:"source"`
-					Plays  int64  `json:"plays"`
-					Users  int64  `json:"users"`
+				TotalPlays       int64 `json:"total_plays"`
+				TodayPlays       int64 `json:"today_plays"`
+				AddonPlays       int64 `json:"addon_plays"`
+				AddonTracksToday int64 `json:"addon_tracks_today"`
+				CombinedToday    int64 `json:"combined_today"`
+				Sources          []struct {
+					Source   string `json:"source"`
+					Plays    int64  `json:"plays"`
+					Users    int64  `json:"users"`
+					ListenMS int64  `json:"listen_ms"`
 				} `json:"sources"`
 			} `json:"playback"`
 		}
@@ -288,34 +347,49 @@ func TestAPIStatsSourceNormalizationAndAddonGuard(t *testing.T) {
 			t.Fatalf("decode stats %s: %v", period, err)
 		}
 		m := make(map[string]struct {
-			Plays int64 `json:"plays"`
-			Users int64 `json:"users"`
+			Plays    int64
+			Users    int64
+			ListenMS int64
 		})
 		for _, s := range out.Playback.Sources {
 			m[s.Source] = struct {
-				Plays int64 `json:"plays"`
-				Users int64 `json:"users"`
-			}{Plays: s.Plays, Users: s.Users}
+				Plays    int64
+				Users    int64
+				ListenMS int64
+			}{Plays: s.Plays, Users: s.Users, ListenMS: s.ListenMS}
 		}
-		return m
+		return statsSnapshot{
+			TotalPlays:    out.Playback.TotalPlays,
+			TodayPlays:    out.Playback.TodayPlays,
+			AddonPlays:    out.Playback.AddonPlays,
+			AddonQuota:    out.Playback.AddonTracksToday,
+			CombinedToday: out.Playback.CombinedToday,
+			Sources:       m,
+		}
 	}
 
-	week := fetchSources("week")
-	if got := week["desktop"]; got.Plays != 2 || got.Users != 2 {
-		t.Fatalf("week desktop expected plays=2 users=2, got %+v (all=%+v)", got, week)
+	week := fetchStats("week")
+	if got := week.Sources["desktop"]; got.Plays != 2 || got.Users != 2 {
+		t.Fatalf("week desktop expected plays=2 users=2, got %+v (all=%+v)", got, week.Sources)
 	}
-	if got := week["native"]; got.Plays != 1 || got.Users != 1 {
-		t.Fatalf("week native expected plays=1 users=1, got %+v (all=%+v)", got, week)
+	if got := week.Sources["native"]; got.Plays != 1 || got.Users != 1 {
+		t.Fatalf("week native expected plays=1 users=1, got %+v (all=%+v)", got, week.Sources)
 	}
-	if got := week["other"]; got.Plays != 1 || got.Users != 1 {
-		t.Fatalf("week other (sanitized addon) expected plays=1 users=1, got %+v (all=%+v)", got, week)
+	if got := week.Sources["other"]; got.Plays != 1 || got.Users != 1 {
+		t.Fatalf("week other (sanitized addon) expected plays=1 users=1, got %+v (all=%+v)", got, week.Sources)
 	}
-	if _, hasAddon := week["addon"]; hasAddon {
-		t.Fatalf("week stats must not mix daily addon quota count: %+v", week)
+	if got := week.Sources["addon"]; got.Plays != 2 || got.Users != 1 || got.ListenMS != 240_000 {
+		t.Fatalf("week addon expected plays=2 users=1 listen_ms=240000, got %+v (all=%+v)", got, week.Sources)
+	}
+	if week.TotalPlays != 6 || week.AddonPlays != 2 || week.AddonQuota != 5 || week.CombinedToday != 6 {
+		t.Fatalf("unexpected week totals: %+v", week)
 	}
 
-	day := fetchSources("day")
-	if got := day["addon"]; got.Plays != 5 {
-		t.Fatalf("day addon expected plays=5, got %+v (all=%+v)", got, day)
+	day := fetchStats("day")
+	if got := day.Sources["addon"]; got.Plays != 2 || got.Users != 1 || got.ListenMS != 240_000 {
+		t.Fatalf("day addon must use stream events, not quota count=5: got %+v (all=%+v)", got, day.Sources)
+	}
+	if day.TotalPlays != 6 || day.TodayPlays != 6 || day.CombinedToday != 6 || day.AddonQuota != 5 {
+		t.Fatalf("day must not double-count quota usage_ip: %+v", day)
 	}
 }

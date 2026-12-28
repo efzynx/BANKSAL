@@ -1023,12 +1023,8 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 				Plays:     it.Plays,
 			})
 		}
-		sources := make([]apiPBSource, 0, len(pb.Sources)+1)
+		sources := make([]apiPBSource, 0, len(pb.Sources))
 		for _, src := range pb.Sources {
-			// Skip client-reported "addon" entries to keep quota addon stats separate.
-			if src.Source == "addon" {
-				continue
-			}
 			sources = append(sources, apiPBSource{
 				Source:   src.Source,
 				Plays:    src.Plays,
@@ -1037,26 +1033,11 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 				Ratio:    src.Ratio,
 			})
 		}
-		if pb.Period == store.StatsPeriodDay && vm.TracksToday > 0 {
-			sources = append(sources, apiPBSource{
-				Source: "addon",
-				Plays:  vm.TracksToday,
-				Users:  vm.UniqueIPs,
-			})
-		}
-		var maxSrc int64
-		for _, src := range sources {
-			if src.Plays > maxSrc {
-				maxSrc = src.Plays
-			}
-		}
-		if maxSrc > 0 {
-			for i := range sources {
-				sources[i].Ratio = float64(sources[i].Plays) / float64(maxSrc)
-			}
-		}
 		sort.Slice(sources, func(i, j int) bool {
-			return sources[i].Plays > sources[j].Plays
+			if sources[i].Plays != sources[j].Plays {
+				return sources[i].Plays > sources[j].Plays
+			}
+			return sources[i].Source < sources[j].Source
 		})
 
 		pbSeries := make([]apiPBSeries, 0, len(pb.Series))
@@ -1075,8 +1056,9 @@ func (s *server) handleAPIStats(w http.ResponseWriter, r *http.Request, _ auth.S
 			"period":             string(pb.Period),
 			"total_plays":        pb.TotalPlays,
 			"today_plays":        pb.TodayPlays,
+			"addon_plays":        pb.AddonPlays,
 			"addon_tracks_today": vm.TracksToday,
-			"combined_today":     pb.TodayPlays + vm.TracksToday,
+			"combined_today":     pb.TodayPlays,
 			"total_listen_ms":    pb.TotalListenMS,
 			"today_listen_ms":    pb.TodayListenMS,
 			"today_active_users": pb.TodayActiveUsers,

@@ -109,6 +109,9 @@ describe('AdminDashboardPage global playback & live stats', () => {
     expect(screen.getAllByText('Night Drive').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Desktop Player').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('BitChord Addon')).toBeInTheDocument();
+    expect(screen.getByText('Plays Today')).toBeInTheDocument();
+    expect(screen.queryByText('Combined Today')).not.toBeInTheDocument();
+    expect(screen.getByText(/quota-booked/)).toBeInTheDocument();
     expect(document.querySelector('.event-scroll-wrap')).toBeInTheDocument();
 
     const callsBefore = fetchMock.mock.calls.length;

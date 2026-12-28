@@ -288,6 +288,7 @@ export interface ApiGlobalPlaybackStats {
   period: 'day' | 'week' | 'month' | 'year' | 'all' | string;
   total_plays: number;
   today_plays: number;
+  addon_plays?: number;
   addon_tracks_today: number;
   combined_today: number;
   total_listen_ms: number;
