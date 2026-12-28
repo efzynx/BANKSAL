@@ -48,8 +48,10 @@
   let afterToken = $state('');
   let data = $state<ApiStorageResponse | null>(null);
   let loadSeq = 0;
+  let activeLoadAbort: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let lastQueriedSearch = '';
+  let pendingSearchQuery: string | null = null;
 
   let selected = $state<string[]>([]);
   let searchQuery = $state('');
@@ -65,21 +67,28 @@
     const list = data?.folders ?? [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return list;
-    return list.filter((f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q));
+    const pfx = data?.prefix ?? '';
+    return list.filter((f) => {
+      const relPath = pfx && f.path.startsWith(pfx) ? f.path.slice(pfx.length) : f.path;
+      return f.name.toLowerCase().includes(q) || relPath.toLowerCase().includes(q);
+    });
   });
 
   let filteredObjects = $derived.by(() => {
     const list = data?.objects ?? [];
     const q = searchQuery.trim().toLowerCase();
     if (!q) return list;
-    return list.filter(
-      (o) =>
-        o.key.toLowerCase().includes(q) ||
-        o.name.toLowerCase().includes(q) ||
+    const pfx = data?.prefix ?? '';
+    return list.filter((o) => {
+      const relKey = pfx && o.key.startsWith(pfx) ? o.key.slice(pfx.length) : o.key;
+      if (relKey.toLowerCase().includes(q) || o.name.toLowerCase().includes(q)) return true;
+      if (o.meta_source === 'inferred') return false;
+      return (
         (o.title ?? '').toLowerCase().includes(q) ||
         (o.artist ?? '').toLowerCase().includes(q) ||
-        (o.album ?? '').toLowerCase().includes(q),
-    );
+        (o.album ?? '').toLowerCase().includes(q)
+      );
+    });
   });
 
   let allObjectKeys = $derived(filteredObjects.map((o) => o.key));
@@ -126,22 +135,30 @@
     nextAfter = afterToken,
     opts?: { preserveSelection?: boolean; q?: string },
   ) {
+    activeLoadAbort?.abort();
+    const controller = new AbortController();
+    activeLoadAbort = controller;
     const mySeq = ++loadSeq;
     const qVal = (opts?.q ?? searchQuery).trim();
+    pendingSearchQuery = qVal;
     loading = true;
     errorMsg = '';
     try {
-      const res = await api.listStorage({
-        prefix: nextPrefix || undefined,
-        status: nextStatus || undefined,
-        after: qVal ? undefined : nextAfter || undefined,
-        q: qVal || undefined,
-      });
-      if (mySeq !== loadSeq) return;
+      const res = await api.listStorage(
+        {
+          prefix: nextPrefix || undefined,
+          status: nextStatus || undefined,
+          after: nextAfter || undefined,
+          q: qVal || undefined,
+        },
+        { signal: controller.signal },
+      );
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
+      if (opts?.q !== undefined && qVal !== searchQuery.trim()) return;
       data = res;
       prefix = res.prefix;
       statusFilter = res.status;
-      afterToken = qVal ? '' : nextAfter;
+      afterToken = nextAfter;
       lastQueriedSearch = qVal;
       if (opts?.preserveSelection) {
         const visible = new Set(res.objects.map((o) => o.key));
@@ -150,22 +167,38 @@
         selected = [];
       }
     } catch (err) {
-      if (mySeq !== loadSeq) return;
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
       errorMsg = err instanceof ApiError ? err.detail || err.message : tr('Failed to load storage contents.', 'Gagal memuat isi storage.');
     } finally {
       if (mySeq === loadSeq) {
+        activeLoadAbort = null;
+        pendingSearchQuery = null;
         loading = false;
       }
     }
   }
 
   function scheduleSearch(val: string) {
-    if (searchTimer) clearTimeout(searchTimer);
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
     const trimmed = val.trim();
-    if (trimmed === lastQueriedSearch) return;
+    if (pendingSearchQuery === trimmed) return;
+    if (trimmed === lastQueriedSearch) {
+      if (pendingSearchQuery !== null) {
+        activeLoadAbort?.abort();
+        activeLoadAbort = null;
+        pendingSearchQuery = null;
+        loadSeq++;
+        loading = false;
+      }
+      return;
+    }
     searchTimer = setTimeout(() => {
+      searchTimer = null;
       void load(prefix, statusFilter, '', { q: trimmed });
-    }, 250);
+    }, 350);
   }
 
   // Gunakan onMount (bukan $effect) agar pembaruan polling storageJob.active
@@ -181,6 +214,7 @@
     });
     return () => {
       if (searchTimer) clearTimeout(searchTimer);
+      activeLoadAbort?.abort();
       unsubJob();
       unsubUpload();
     };
@@ -925,7 +959,7 @@
         </table>
 
         <ul class="keys-cards">
-          {#each data.folders as f (f.path)}
+          {#each filteredFolders as f (f.path)}
             <li class="key-card">
               <div class="key-card__head">
                 <button

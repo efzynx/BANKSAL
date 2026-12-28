@@ -196,7 +196,7 @@ func (lt *liveTracker) recordAndHistory(activeUsers int, activeStreams int64) []
 	nowUnix := lt.nowFn().Unix()
 	cutoff := ((nowUnix / 60) * 60) - int64(liveHistoryMax-1)*60
 	lt.mu.Lock()
-	lt.recordSampleLocked(nowUnix, activeUsers, activeStreams, false)
+	lt.recordSampleLocked(nowUnix, activeUsers, activeStreams, true)
 	out := make([]liveHistoryPoint, 0, len(lt.history))
 	for _, pt := range lt.history {
 		if pt.AtUnix >= cutoff {

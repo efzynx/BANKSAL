@@ -467,8 +467,6 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer release()
-	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
-	defer endLive()
 
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
@@ -505,11 +503,12 @@ func (s *server) handleAPILibraryTrackStream(w http.ResponseWriter, r *http.Requ
 		streamURL = "/api/v1/library/tracks/" + t.ID + "/media"
 	}
 
+	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	defer endLive()
 	// Edge Worker and direct R2 bypass VPS byte counting, so charge SizeBytes once per issuance to preserve daily budgets.
 	if booked := s.lim.BookUser(actor, exempt, t.ID); (direct || workerServed) && booked && t.SizeBytes > 0 {
 		s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 	}
-	s.live.record(u, inferClientSource(r, ""), t)
 
 	container := apiContainerOf(t.Codec)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -572,8 +571,6 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer release()
-	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
-	defer endLive()
 
 	st, err := s.resolveTrackStore(u, t)
 	if err != nil {
@@ -585,6 +582,8 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	proxy := r.URL.Query().Get("proxy") == "1" || denyReason != ""
 	if !proxy {
 		if presigned, ok, perr := st.Presign(r.Context(), t.Path, time.Duration(s.presignTTLSeconds())*time.Second); perr == nil && ok {
+			endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+			defer endLive()
 			if booked := s.lim.BookUser(actor, exempt, t.ID); booked && t.SizeBytes > 0 {
 				s.lim.AddUserBytes(actor, exempt, t.SizeBytes)
 			}
@@ -610,6 +609,8 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 			}
 			defer rc.Close()
 
+			endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+			defer endLive()
 			s.lim.BookUser(actor, exempt, t.ID)
 			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("Cache-Control", "private, max-age=3600")
@@ -636,6 +637,8 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	}
 	defer f.Close()
 
+	endLive := s.live.beginStream(u, inferClientSource(r, ""), t)
+	defer endLive()
 	s.lim.BookUser(actor, exempt, t.ID)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=3600")

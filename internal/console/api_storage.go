@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1118,6 +1120,31 @@ func (s *server) storagePage(ctx context.Context, prefix, token, status string) 
 	return s.storagePageSearch(ctx, prefix, token, status, "")
 }
 
+const searchCursorPrefix = "v1:"
+
+func encodeSearchCursor(pageToken string, skip int) string {
+	if skip <= 0 {
+		return pageToken
+	}
+	return searchCursorPrefix + strconv.Itoa(skip) + ":" + pageToken
+}
+
+func decodeSearchCursor(token string) (pageToken string, skip int) {
+	if !strings.HasPrefix(token, searchCursorPrefix) {
+		return token, 0
+	}
+	rest := strings.TrimPrefix(token, searchCursorPrefix)
+	idx := strings.IndexByte(rest, ':')
+	if idx <= 0 {
+		return "", 0
+	}
+	n, err := strconv.Atoi(rest[:idx])
+	if err != nil || n < 0 {
+		return "", 0
+	}
+	return rest[idx+1:], n
+}
+
 func (s *server) storagePageSearch(ctx context.Context, prefix, token, status, query string) (*storageVM, error) {
 	queryLower := strings.ToLower(strings.TrimSpace(query))
 	if queryLower == "" {
@@ -1152,15 +1179,21 @@ func (s *server) storagePageSearch(ctx context.Context, prefix, token, status, q
 		vm.Segments = append(vm.Segments, storageCrumb{Name: p, Path: cur})
 	}
 
-	// Recursive scan capped at 5000 objects / 200 matches to stay responsive on large buckets.
+	// Recursive scan capped at 5000 objects / 200 matches per request with resumable cursor.
 	const (
 		maxScan    = 5000
 		maxMatches = 200
 	)
+	pageToken, skipInPage := decodeSearchCursor(strings.TrimSpace(token))
 	scanned := 0
-	nextTok := ""
+	seenFolders := make(map[string]struct{})
+	defer func() {
+		sort.Slice(vm.Folders, func(i, j int) bool {
+			return strings.ToLower(vm.Folders[i].Name) < strings.ToLower(vm.Folders[j].Name)
+		})
+	}()
 	for {
-		page, err := browser.List(ctx, prefix, "", nextTok, 500)
+		page, err := browser.List(ctx, prefix, "", pageToken, 500)
 		if err != nil {
 			return vm, err
 		}
@@ -1173,51 +1206,73 @@ func (s *server) storagePageSearch(ctx context.Context, prefix, token, status, q
 			rawObjs = append(rawObjs, o)
 			paths = append(paths, o.Key)
 		}
-		indexed, err := store.TracksMetaByPath(s.db, paths)
+		if skipInPage >= len(rawObjs) {
+			skipInPage = 0
+			if page.Next == "" {
+				break
+			}
+			pageToken = page.Next
+			continue
+		}
+		indexed, err := store.TracksMetaByPath(s.db, paths[skipInPage:])
 		if err != nil {
 			return vm, err
 		}
-		for _, o := range rawObjs {
+		for i := skipInPage; i < len(rawObjs); i++ {
+			o := rawObjs[i]
 			scanned++
+			name := strings.TrimPrefix(o.Key, prefix)
+			if slash := strings.IndexByte(name, '/'); slash > 0 {
+				subName := name[:slash]
+				if strings.Contains(strings.ToLower(subName), queryLower) {
+					subPath := prefix + subName + "/"
+					if _, exists := seenFolders[subPath]; !exists {
+						seenFolders[subPath] = struct{}{}
+						vm.Folders = append(vm.Folders, storageFolderVM{Name: subName, Path: subPath})
+					}
+				}
+			}
 			tr := indexed[o.Key]
 			trackID := tr.ID
 			title, artist, album := tr.Title, tr.Artist, tr.Album
+			searchTitle, searchArtist, searchAlbum := title, artist, album
 			metaSource := "tag"
 			if trackID == "" {
 				title, artist, album = inferMetaFromKey(o.Key)
+				searchTitle, searchArtist, searchAlbum = inferMetaFromKey(name)
 				if artist != "" || album != "" {
 					metaSource = "inferred"
 				} else {
 					metaSource = ""
 				}
 			}
-			name := strings.TrimPrefix(o.Key, prefix)
-			matched := strings.Contains(strings.ToLower(o.Key), queryLower) ||
-				strings.Contains(strings.ToLower(name), queryLower) ||
-				strings.Contains(strings.ToLower(title), queryLower) ||
-				strings.Contains(strings.ToLower(artist), queryLower) ||
-				strings.Contains(strings.ToLower(album), queryLower)
+			// Match only against relative name and non-prefix metadata so searching the current prefix does not return every child object.
+			matched := strings.Contains(strings.ToLower(name), queryLower) ||
+				strings.Contains(strings.ToLower(searchTitle), queryLower) ||
+				strings.Contains(strings.ToLower(searchArtist), queryLower) ||
+				strings.Contains(strings.ToLower(searchAlbum), queryLower)
 			if !matched {
 				continue
+			}
+			include := true
+			switch status {
+			case "belum":
+				include = trackID == ""
+			case "sudah":
+				include = trackID != ""
+			}
+			if include && len(vm.Objects) >= maxMatches {
+				vm.Truncated = true
+				vm.Next = encodeSearchCursor(pageToken, i)
+				return vm, nil
 			}
 			if trackID != "" {
 				vm.CountSudah++
 			} else {
 				vm.CountBelum++
 			}
-			switch status {
-			case "belum":
-				if trackID != "" {
-					continue
-				}
-			case "sudah":
-				if trackID == "" {
-					continue
-				}
-			}
-			if len(vm.Objects) >= maxMatches {
-				vm.Truncated = true
-				return vm, nil
+			if !include {
+				continue
 			}
 			item := storageObjectVM{
 				Key:        o.Key,
@@ -1243,13 +1298,15 @@ func (s *server) storagePageSearch(ctx context.Context, prefix, token, status, q
 			}
 			vm.Objects = append(vm.Objects, item)
 		}
+		skipInPage = 0
 		if page.Next == "" || scanned >= maxScan {
 			if page.Next != "" {
 				vm.Truncated = true
+				vm.Next = page.Next
 			}
 			break
 		}
-		nextTok = page.Next
+		pageToken = page.Next
 	}
 	return vm, nil
 }

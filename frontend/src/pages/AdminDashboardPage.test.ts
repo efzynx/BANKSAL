@@ -89,8 +89,9 @@ describe('AdminDashboardPage global playback & live stats', () => {
                   { user_id: 2, username: 'alice', display_name: 'Alice', source_client: 'desktop', last_active_at: Math.floor(Date.now() / 1000), track_title: 'Midnight Highway', track_artist: 'Synthwave Co', active_stream: true },
                 ],
                 history: [
-                  { at_unix: Math.floor(Date.now() / 1000) - 120, active_users: 1, active_streams: 1 },
-                  { at_unix: Math.floor(Date.now() / 1000) - 60, active_users: 2, active_streams: 2 },
+                  { at_unix: Math.floor(Date.now() / 1000) - 50 * 60, active_users: 1, active_streams: 1 },
+                  { at_unix: Math.floor(Date.now() / 1000) - 10 * 60, active_users: 2, active_streams: 2 },
+                  { at_unix: Math.floor(Date.now() / 1000) - 2 * 60, active_users: 1, active_streams: 1 },
                 ],
                 window_seconds: 300,
                 updated_at: Math.floor(Date.now() / 1000),
@@ -109,6 +110,11 @@ describe('AdminDashboardPage global playback & live stats', () => {
 
     expect(await screen.findByText('Live Listener Trend')).toBeInTheDocument();
     expect(document.querySelector('.live-chart-svg')).toBeInTheDocument();
+    expect(screen.getByText('60 min window')).toBeInTheDocument();
+    const dots = Array.from(document.querySelectorAll('.live-dot-users'));
+    expect(dots).toHaveLength(3);
+    const xs = dots.map((d) => Number(d.getAttribute('cx')));
+    expect(xs[1] - xs[0]).toBeGreaterThan((xs[2] - xs[1]) * 3);
     expect(screen.queryByText('Alice')).not.toBeInTheDocument();
     expect(screen.getAllByText('Midnight Highway').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Synthwave Co').length).toBeGreaterThanOrEqual(1);

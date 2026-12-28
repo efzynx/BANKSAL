@@ -177,31 +177,31 @@
     );
     const peakUsers = pts.reduce((m, pt) => Math.max(m, pt.active_users), 0);
     const peakStreams = pts.reduce((m, pt) => Math.max(m, pt.active_streams), 0);
-    const coords = pts.map((pt, i) => {
-      const x =
-        pts.length === 1
-          ? W / 2
-          : padX + (i / (pts.length - 1)) * innerW;
+    const spanSec = 59 * 60;
+    const latestPointUnix = pts[pts.length - 1]?.at_unix ?? 0;
+    const windowEnd = Math.max(pb?.live.updated_at ?? 0, latestPointUnix);
+    const windowStart = windowEnd - spanSec;
+    const coords = pts.map((pt) => {
+      const clamped = Math.min(windowEnd, Math.max(windowStart, pt.at_unix));
+      const x = windowEnd > windowStart ? padX + ((clamped - windowStart) / spanSec) * innerW : W / 2;
       const yUsers = padTop + innerH - (pt.active_users / maxVal) * innerH;
       const yStreams = padTop + innerH - (pt.active_streams / maxVal) * innerH;
       return { ...pt, x, yUsers, yStreams };
     });
     const usersLine =
-      coords.length === 1
-        ? `M ${padX} ${coords[0].yUsers} L ${W - padX} ${coords[0].yUsers}`
+      coords.length <= 1
+        ? ''
         : coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yUsers.toFixed(1)}`).join(' ');
     const usersArea =
-      coords.length === 1
-        ? `M ${padX} ${padTop + innerH} L ${padX} ${coords[0].yUsers} L ${W - padX} ${coords[0].yUsers} L ${W - padX} ${padTop + innerH} Z`
+      coords.length <= 1
+        ? ''
         : `${usersLine} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`;
     const streamsLine =
-      coords.length === 1
-        ? `M ${padX} ${coords[0].yStreams} L ${W - padX} ${coords[0].yStreams}`
+      coords.length <= 1
+        ? ''
         : coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yStreams.toFixed(1)}`).join(' ');
-    const firstLabel = coords[0] ? formatClock(coords[0].at_unix * 1000).slice(0, 5) : '';
-    const lastLabel = coords[coords.length - 1]
-      ? formatClock(coords[coords.length - 1].at_unix * 1000).slice(0, 5)
-      : '';
+    const firstLabel = windowStart > 0 ? formatClock(windowStart * 1000).slice(0, 5) : '';
+    const lastLabel = windowEnd > 0 ? formatClock(windowEnd * 1000).slice(0, 5) : '';
     return { W, H, padX, padTop, innerH, maxVal, peakUsers, peakStreams, coords, usersLine, usersArea, streamsLine, firstLabel, lastLabel };
   });
 </script>
@@ -394,9 +394,9 @@
               <line x1={liveChart.padX} y1={liveChart.padTop} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop} class="live-grid-line" />
               <line x1={liveChart.padX} y1={liveChart.padTop + liveChart.innerH / 2} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop + liveChart.innerH / 2} class="live-grid-line" />
               <line x1={liveChart.padX} y1={liveChart.padTop + liveChart.innerH} x2={liveChart.W - liveChart.padX} y2={liveChart.padTop + liveChart.innerH} class="live-grid-line" />
-              <path d={liveChart.usersArea} fill="url(#liveUsersFill)" />
-              <path d={liveChart.streamsLine} fill="none" class="live-line-streams" />
-              <path d={liveChart.usersLine} fill="none" class="live-line-users" />
+              {#if liveChart.usersArea}<path d={liveChart.usersArea} fill="url(#liveUsersFill)" />{/if}
+              {#if liveChart.streamsLine}<path d={liveChart.streamsLine} fill="none" class="live-line-streams" />{/if}
+              {#if liveChart.usersLine}<path d={liveChart.usersLine} fill="none" class="live-line-users" />{/if}
               {#each liveChart.coords as pt (pt.at_unix)}
                 <circle cx={pt.x} cy={pt.yUsers} r="3" class="live-dot-users">
                   <title>{`${formatClock(pt.at_unix * 1000)} · ${rp(pt.active_users)} ${tr('listeners', 'pendengar')} · ${rp(pt.active_streams)} ${tr('streams', 'stream')}`}</title>
@@ -405,7 +405,7 @@
             </svg>
             <div class="live-chart-axis t-label-sm muted">
               <span>{liveChart.firstLabel}</span>
-              <span>{livePoints.length === 1 ? tr('Updates every 1 minute', 'Diperbarui tiap 1 menit') : `${livePoints.length} ${tr('min window', 'mnt')}`}</span>
+              <span>{tr('60 min window', 'Jendela 60 mnt')}</span>
               <span>{liveChart.lastLabel}</span>
             </div>
           </div>
