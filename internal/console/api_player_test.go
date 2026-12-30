@@ -1656,6 +1656,9 @@ func TestMediaProxyUsesRangeStreamer(t *testing.T) {
 	if wantCR := fmt.Sprintf("bytes 0-131071/%d", len(payload)); resp.Header.Get("Content-Range") != wantCR {
 		t.Fatalf("Content-Range = %q, want %q", resp.Header.Get("Content-Range"), wantCR)
 	}
+	if resp.Header.Get("Last-Modified") == "" {
+		t.Fatalf("expected Last-Modified header on 206 range response")
+	}
 	if fake.streamRangeCalls != 1 || fake.openCalls != 0 {
 		t.Fatalf("streamRangeCalls=%d openCalls=%d, want 1 and 0", fake.streamRangeCalls, fake.openCalls)
 	}

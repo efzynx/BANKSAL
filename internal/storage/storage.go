@@ -22,6 +22,9 @@ var ErrReadOnly = errors.New("storage: hanya baca")
 // ErrRangeNotSatisfiable menandai rentang byte di luar ukuran objek.
 var ErrRangeNotSatisfiable = errors.New("storage: rentang tidak valid")
 
+// ErrRangeUnsupported menandai upstream mengabaikan header Range (menjawab 200).
+var ErrRangeUnsupported = errors.New("storage: upstream tidak mendukung range")
+
 // Store adalah kontrak minimum yang dibutuhkan addon dan importer.
 type Store interface {
 	// Presign mengembalikan URL yang bisa diambil klien langsung. ok=false

@@ -637,11 +637,13 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 	if r.Method == http.MethodGet && rangeHdr != "" &&
 		r.Header.Get("If-Range") == "" &&
 		r.Header.Get("If-Modified-Since") == "" &&
-		r.Header.Get("If-None-Match") == "" {
+		r.Header.Get("If-Unmodified-Since") == "" &&
+		r.Header.Get("If-None-Match") == "" &&
+		r.Header.Get("If-Match") == "" {
 		if rStart, rEnd, ok := parseSingleForwardByteRange(rangeHdr); ok {
 			if rs, ok := st.(storage.RangeStreamer); ok {
 				res, serr := rs.StreamRange(r.Context(), t.Path, rStart, rEnd)
-				if serr != nil {
+				if serr != nil && !errors.Is(serr, storage.ErrRangeUnsupported) {
 					if errors.Is(serr, storage.ErrNotExist) {
 						writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
 						return
@@ -660,28 +662,33 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 					writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
 					return
 				}
-				defer res.Body.Close()
+				if serr == nil {
+					defer res.Body.Close()
 
-				liveSrc := inferClientSource(r, "")
-				credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
-				endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
-				defer endLive()
-				s.lim.BookUser(actor, exempt, t.ID)
-				w.Header().Set("Content-Type", contentType)
-				w.Header().Set("Accept-Ranges", "bytes")
-				w.Header().Set("Cache-Control", "private, max-age=3600")
-				if res.ContentRange != "" {
-					w.Header().Set("Content-Range", res.ContentRange)
+					liveSrc := inferClientSource(r, "")
+					credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
+					endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
+					defer endLive()
+					s.lim.BookUser(actor, exempt, t.ID)
+					w.Header().Set("Content-Type", contentType)
+					w.Header().Set("Accept-Ranges", "bytes")
+					w.Header().Set("Cache-Control", "private, max-age=3600")
+					if t.UpdatedAt > 0 {
+						w.Header().Set("Last-Modified", time.Unix(t.UpdatedAt, 0).UTC().Format(http.TimeFormat))
+					}
+					if res.ContentRange != "" {
+						w.Header().Set("Content-Range", res.ContentRange)
+					}
+					if res.ContentLength >= 0 {
+						w.Header().Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
+					}
+					w.WriteHeader(res.StatusCode)
+					copyBuf := make([]byte, 256*1024)
+					if n, _ := io.CopyBuffer(w, res.Body, copyBuf); n > 0 {
+						s.lim.AddUserBytes(actor, exempt, n)
+					}
+					return
 				}
-				if res.ContentLength >= 0 {
-					w.Header().Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
-				}
-				w.WriteHeader(res.StatusCode)
-				copyBuf := make([]byte, 256*1024)
-				if n, _ := io.CopyBuffer(w, res.Body, copyBuf); n > 0 {
-					s.lim.AddUserBytes(actor, exempt, n)
-				}
-				return
 			}
 		}
 	}

@@ -438,4 +438,105 @@ func TestStreamRangeAndOpenReuseSingleGET(t *testing.T) {
 	if delta := hits - hitsBeforeOpen; delta != 1 {
 		t.Fatalf("Open sequential 1 MiB made %d GET requests, want 1", delta)
 	}
+	if c.streamHTTP.Timeout != 0 {
+		t.Fatalf("streamHTTP.Timeout = %v, want 0 (no whole-body deadline for long playback)", c.streamHTTP.Timeout)
+	}
+}
+
+func TestStreamRangeRejectsUntrimmed200AndMismatched206(t *testing.T) {
+	payload := []byte("0123456789abcdef")
+	mode := "200"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "200":
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		case "bad206":
+			w.Header().Set("Content-Range", "bytes 4-7/16")
+			w.Header().Set("Content-Length", "4")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[4:8])
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if _, err := c.StreamRange(context.Background(), "a.flac", 0, 3); !errors.Is(err, storage.ErrRangeUnsupported) {
+		t.Fatalf("200 OK StreamRange err = %v, want ErrRangeUnsupported", err)
+	}
+	mode = "bad206"
+	if _, err := c.StreamRange(context.Background(), "a.flac", 0, 3); err == nil {
+		t.Fatal("mismatched Content-Range 206 accepted, want error")
+	}
+}
+
+func TestOpenResumesAfterPrematureEOF(t *testing.T) {
+	payload := bytes.Repeat([]byte("RESUME78"), 16<<10) // 128 KiB
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		var start int64
+		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start)
+		if start >= int64(len(payload)) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		// Hit 1: kirim 40 KiB lalu potong (EOF disertai byte).
+		// Hit 2: kirim 0 byte lalu potong (EOF tanpa byte).
+		// Hit 3: kirim sisa sampai selesai.
+		chunk := payload[start:]
+		switch hits {
+		case 1:
+			if len(chunk) > 40*1024 {
+				chunk = chunk[:40*1024]
+			}
+		case 2:
+			chunk = nil
+		}
+		end := start + int64(len(chunk)) - 1
+		if end < start {
+			end = start
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(chunk)))
+		w.WriteHeader(http.StatusPartialContent)
+		if len(chunk) > 0 {
+			_, _ = w.Write(chunk)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	f, err := c.Open(context.Background(), "track.flac", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer f.Close()
+	var dst bytes.Buffer
+	if _, err := io.Copy(&dst, f); err != nil {
+		t.Fatalf("io.Copy resumed: %v", err)
+	}
+	if !bytes.Equal(dst.Bytes(), payload) {
+		t.Fatalf("resumed payload mismatch: got %d, want %d", dst.Len(), len(payload))
+	}
+	if hits != 3 {
+		t.Fatalf("expected 3 upstream GETs (truncated + empty EOF + remainder), got %d", hits)
+	}
 }

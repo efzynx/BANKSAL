@@ -54,9 +54,10 @@ type Config struct {
 
 // Client adalah implementasi storage.Store di atas R2.
 type Client struct {
-	cfg      Config
-	endpoint *url.URL
-	http     *http.Client
+	cfg        Config
+	endpoint   *url.URL
+	http       *http.Client
+	streamHTTP *http.Client
 }
 
 // New memvalidasi konfigurasi dan menyiapkan klien. Kredensial kosong adalah
@@ -85,20 +86,32 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Region == "" {
 		cfg.Region = defaultRegion
 	}
+	var streamHTTP *http.Client
 	if cfg.HTTP == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.MaxIdleConns = 64
 		tr.MaxIdleConnsPerHost = 32
 		tr.IdleConnTimeout = 90 * time.Second
+		tr.ResponseHeaderTimeout = 30 * time.Second
 		cfg.HTTP = &http.Client{
 			Timeout:   5 * time.Minute,
 			Transport: tr,
 		}
+		// Streaming responses (Stream/StreamRange/Open) must not share a fixed
+		// whole-body deadline, otherwise playback > 5 minutes is cut off.
+		streamHTTP = &http.Client{
+			Timeout:   0,
+			Transport: tr,
+		}
+	} else {
+		cp := *cfg.HTTP
+		cp.Timeout = 0
+		streamHTTP = &cp
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Client{cfg: cfg, endpoint: u, http: cfg.HTTP}, nil
+	return &Client{cfg: cfg, endpoint: u, http: cfg.HTTP, streamHTTP: streamHTTP}, nil
 }
 
 // objectPath menyusun path gaya S3 (/<bucket>/<prefix><key>) dan meng-encode
@@ -271,7 +284,7 @@ func (c *Client) Open(ctx context.Context, key string, size int64) (io.ReadSeekC
 // Stream membuka satu koneksi GET penuh ke R2 (1 operasi Class B, tanpa HEAD
 // terpisah dan tanpa ratusan Range 32 KiB). Pemanggil wajib menutup reader.
 func (c *Client) Stream(ctx context.Context, key string) (io.ReadCloser, int64, error) {
-	resp, err := c.do(ctx, http.MethodGet, key, nil, 0, "", emptySHA256)
+	resp, err := c.doWithClient(c.streamHTTP, ctx, http.MethodGet, key, nil, 0, "", emptySHA256)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -302,19 +315,29 @@ func (c *Client) StreamRange(ctx context.Context, key string, start, end int64) 
 		return nil, err
 	}
 	switch resp.StatusCode {
-	case http.StatusPartialContent, http.StatusOK:
+	case http.StatusPartialContent:
 		cr := resp.Header.Get("Content-Range")
-		total := parseContentRangeTotal(cr)
-		if total <= 0 && resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
-			total = resp.ContentLength
+		rs, re, total, ok := parseContentRange(cr)
+		if !ok || rs != start || (end >= start && re > end) {
+			drainClose(resp)
+			return nil, fmt.Errorf("r2: invalid Content-Range %q for %s (requested %d-%d)", cr, key, start, end)
+		}
+		length := re - rs + 1
+		if resp.ContentLength >= 0 && resp.ContentLength != length {
+			drainClose(resp)
+			return nil, fmt.Errorf("r2: Content-Length %d mismatch Content-Range %q for %s", resp.ContentLength, cr, key)
 		}
 		return &storage.RangeStreamResult{
 			Body:          resp.Body,
-			StatusCode:    resp.StatusCode,
+			StatusCode:    http.StatusPartialContent,
 			ContentRange:  cr,
-			ContentLength: resp.ContentLength,
+			ContentLength: length,
 			TotalSize:     total,
 		}, nil
+	case http.StatusOK:
+		// Upstream ignored Range; do not forward an untrimmed full track as a range response.
+		drainClose(resp)
+		return nil, storage.ErrRangeUnsupported
 	case http.StatusNotFound:
 		drainClose(resp)
 		return nil, storage.ErrNotExist
@@ -363,11 +386,45 @@ func (c *Client) doRange(ctx context.Context, key, rangeVal string) (*http.Respo
 		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		algorithm, c.cfg.AccessKey, scope, signedHeaders(headers), sig))
 
-	resp, err := c.http.Do(req)
+	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("r2: GET range %s: %w", key, err)
 	}
 	return resp, nil
+}
+
+func parseContentRange(cr string) (start, end, total int64, ok bool) {
+	cr = strings.TrimSpace(cr)
+	if !strings.HasPrefix(cr, "bytes ") {
+		return 0, 0, 0, false
+	}
+	spec := strings.TrimSpace(cr[len("bytes "):])
+	slash := strings.IndexByte(spec, '/')
+	if slash <= 0 {
+		return 0, 0, 0, false
+	}
+	rangePart := strings.TrimSpace(spec[:slash])
+	totalPart := strings.TrimSpace(spec[slash+1:])
+	dash := strings.IndexByte(rangePart, '-')
+	if dash <= 0 {
+		return 0, 0, 0, false
+	}
+	s, err := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
+	if err != nil || s < 0 {
+		return 0, 0, 0, false
+	}
+	e, err := strconv.ParseInt(strings.TrimSpace(rangePart[dash+1:]), 10, 64)
+	if err != nil || e < s {
+		return 0, 0, 0, false
+	}
+	if totalPart == "*" {
+		return s, e, 0, true
+	}
+	tot, err := strconv.ParseInt(totalPart, 10, 64)
+	if err != nil || tot <= e {
+		return 0, 0, 0, false
+	}
+	return s, e, tot, true
 }
 
 func parseContentRangeTotal(cr string) int64 {
@@ -471,17 +528,25 @@ func (c *Client) trimPrefix(key string) string {
 
 // Do menjalankan satu request bertanda tangan header (SigV4 Authorization).
 func (c *Client) do(ctx context.Context, method, key string, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
-	return c.signedDo(ctx, method, c.objectPath(key), nil, body, size, contentType, payloadHash)
+	return c.signedDoWithClient(c.http, ctx, method, c.objectPath(key), nil, body, size, contentType, payloadHash, nil)
+}
+
+func (c *Client) doWithClient(hc *http.Client, ctx context.Context, method, key string, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
+	return c.signedDoWithClient(hc, ctx, method, c.objectPath(key), nil, body, size, contentType, payloadHash, nil)
 }
 
 // signedDo adalah inti request bertanda tangan. Query dipisahkan supaya operasi
 // tingkat bucket (ListObjectsV2) bisa menandatangani parameter yang dikirim,
 // bukan path objek.
 func (c *Client) signedDo(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string) (*http.Response, error) {
-	return c.signedDoExtra(ctx, method, path, query, body, size, contentType, payloadHash, nil)
+	return c.signedDoWithClient(c.http, ctx, method, path, query, body, size, contentType, payloadHash, nil)
 }
 
 func (c *Client) signedDoExtra(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string, extra map[string]string) (*http.Response, error) {
+	return c.signedDoWithClient(c.http, ctx, method, path, query, body, size, contentType, payloadHash, extra)
+}
+
+func (c *Client) signedDoWithClient(hc *http.Client, ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType, payloadHash string, extra map[string]string) (*http.Response, error) {
 	if payloadHash == "" {
 		payloadHash = emptySHA256
 	}
@@ -533,7 +598,7 @@ func (c *Client) signedDoExtra(ctx context.Context, method, path string, query u
 		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		algorithm, c.cfg.AccessKey, scope, signedHeaders(headers), sig))
 
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("r2: %s %s: %w", method, path, err)
 	}
@@ -745,48 +810,69 @@ func (o *objectReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if o.body != nil && o.bodyOff != o.off {
-		o.closeBody()
-	}
-	if o.body == nil {
-		rangeVal := fmt.Sprintf("bytes=%d-", o.off)
-		resp, err := o.c.doRange(o.ctx, o.key, rangeVal)
-		if err != nil {
-			return 0, err
+	const maxResumeRetries = 3
+	for attempt := 0; attempt <= maxResumeRetries; attempt++ {
+		if o.body != nil && o.bodyOff != o.off {
+			o.closeBody()
 		}
-		if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-			defer drainClose(resp)
-			if resp.StatusCode == http.StatusNotFound {
-				return 0, storage.ErrNotExist
-			}
-			return 0, statusError("GET", o.key, resp)
-		}
-		if resp.StatusCode == http.StatusOK && o.off > 0 {
-			if _, err := io.CopyN(io.Discard, resp.Body, o.off); err != nil {
-				_ = resp.Body.Close()
+		if o.body == nil {
+			rangeVal := fmt.Sprintf("bytes=%d-", o.off)
+			resp, err := o.c.doRange(o.ctx, o.key, rangeVal)
+			if err != nil {
 				return 0, err
 			}
+			if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+				defer drainClose(resp)
+				if resp.StatusCode == http.StatusNotFound {
+					return 0, storage.ErrNotExist
+				}
+				return 0, statusError("GET", o.key, resp)
+			}
+			if resp.StatusCode == http.StatusOK && o.off > 0 {
+				if _, err := io.CopyN(io.Discard, resp.Body, o.off); err != nil {
+					_ = resp.Body.Close()
+					return 0, err
+				}
+			}
+			o.body = resp.Body
+			o.bodyOff = o.off
 		}
-		o.body = resp.Body
-		o.bodyOff = o.off
-	}
 
-	limit := int64(len(p))
-	if rem := o.size - o.off; limit > rem {
-		limit = rem
-	}
-	n, err := o.body.Read(p[:limit])
-	o.off += int64(n)
-	o.bodyOff += int64(n)
-	if err == io.EOF {
+		limit := int64(len(p))
+		if rem := o.size - o.off; limit > rem {
+			limit = rem
+		}
+		n, err := o.body.Read(p[:limit])
+		o.off += int64(n)
+		o.bodyOff += int64(n)
+		if err == nil {
+			return n, nil
+		}
 		o.closeBody()
-		if o.off < o.size && n == 0 {
+		if err == io.EOF {
+			if o.off >= o.size {
+				return n, io.EOF
+			}
+			// Premature EOF before expected size: return bytes read so far (next Read
+			// resumes at updated offset), or immediately reopen if 0 bytes arrived.
+			if n > 0 {
+				return n, nil
+			}
+			if attempt < maxResumeRetries {
+				continue
+			}
 			return 0, io.ErrUnexpectedEOF
 		}
-	} else if err != nil {
-		o.closeBody()
+		// Transient read error mid-stream: preserve progress if bytes arrived or retry if ctx alive.
+		if n > 0 {
+			return n, nil
+		}
+		if o.ctx.Err() == nil && attempt < maxResumeRetries {
+			continue
+		}
+		return 0, err
 	}
-	return n, err
+	return 0, io.ErrUnexpectedEOF
 }
 
 func (o *objectReader) Seek(offset int64, whence int) (int64, error) {
