@@ -600,7 +600,8 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 
 	container := apiContainerOf(t.Codec)
 	contentType := mimeForCodec(t.Codec, container)
-	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+	rangeHdr := strings.TrimSpace(r.Header.Get("Range"))
+	if r.Method == http.MethodGet && rangeHdr == "" {
 		if streamer, ok := st.(storage.Streamer); ok {
 			rc, size, serr := streamer.Stream(r.Context(), t.Path)
 			if serr != nil {
@@ -620,15 +621,75 @@ func (s *server) handleAPILibraryTrackMedia(w http.ResponseWriter, r *http.Reque
 			defer endLive()
 			s.lim.BookUser(actor, exempt, t.ID)
 			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Accept-Ranges", "bytes")
 			w.Header().Set("Cache-Control", "private, max-age=3600")
 			if size > 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 			}
 			w.WriteHeader(http.StatusOK)
-			if n, _ := io.Copy(w, rc); n > 0 {
+			copyBuf := make([]byte, 256*1024)
+			if n, _ := io.CopyBuffer(w, rc, copyBuf); n > 0 {
 				s.lim.AddUserBytes(actor, exempt, n)
 			}
 			return
+		}
+	}
+	if r.Method == http.MethodGet && rangeHdr != "" &&
+		r.Header.Get("If-Range") == "" &&
+		r.Header.Get("If-Modified-Since") == "" &&
+		r.Header.Get("If-Unmodified-Since") == "" &&
+		r.Header.Get("If-None-Match") == "" &&
+		r.Header.Get("If-Match") == "" {
+		if rStart, rEnd, ok := parseSingleForwardByteRange(rangeHdr); ok {
+			if rs, ok := st.(storage.RangeStreamer); ok {
+				res, serr := rs.StreamRange(r.Context(), t.Path, rStart, rEnd)
+				if serr != nil && !errors.Is(serr, storage.ErrRangeUnsupported) {
+					if errors.Is(serr, storage.ErrNotExist) {
+						writeJSON(w, http.StatusNotFound, apiError{Error: "not found"})
+						return
+					}
+					if errors.Is(serr, storage.ErrRangeNotSatisfiable) {
+						w.Header().Set("Accept-Ranges", "bytes")
+						if res != nil && res.ContentRange != "" {
+							w.Header().Set("Content-Range", res.ContentRange)
+						} else if t.SizeBytes > 0 {
+							w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", t.SizeBytes))
+						}
+						w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+						return
+					}
+					slogError(r, serr)
+					writeJSON(w, http.StatusServiceUnavailable, apiError{Error: "storage unavailable"})
+					return
+				}
+				if serr == nil {
+					defer res.Body.Close()
+
+					liveSrc := inferClientSource(r, "")
+					credKind, credID, credLabel, credHint := liveCredFromRequest(r, sess.Token, liveSrc)
+					endLive := s.live.beginStreamDevice(u, liveSrc, credKind, credID, credLabel, credHint, t)
+					defer endLive()
+					s.lim.BookUser(actor, exempt, t.ID)
+					w.Header().Set("Content-Type", contentType)
+					w.Header().Set("Accept-Ranges", "bytes")
+					w.Header().Set("Cache-Control", "private, max-age=3600")
+					if t.UpdatedAt > 0 {
+						w.Header().Set("Last-Modified", time.Unix(t.UpdatedAt, 0).UTC().Format(http.TimeFormat))
+					}
+					if res.ContentRange != "" {
+						w.Header().Set("Content-Range", res.ContentRange)
+					}
+					if res.ContentLength >= 0 {
+						w.Header().Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
+					}
+					w.WriteHeader(res.StatusCode)
+					copyBuf := make([]byte, 256*1024)
+					if n, _ := io.CopyBuffer(w, res.Body, copyBuf); n > 0 {
+						s.lim.AddUserBytes(actor, exempt, n)
+					}
+					return
+				}
+			}
 		}
 	}
 
@@ -688,6 +749,36 @@ func (s *server) presignTTLSeconds() int {
 		return s.cfg.PresignTTLSeconds
 	}
 	return 900
+}
+
+// parseSingleForwardByteRange parses a single RFC 9110 forward byte range
+// ("bytes=start-end" or "bytes=start-"). Suffix and multi-range headers return
+// ok=false so callers fall back to http.ServeContent.
+func parseSingleForwardByteRange(hdr string) (int64, int64, bool) {
+	if !strings.HasPrefix(hdr, "bytes=") {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(hdr[len("bytes="):])
+	if spec == "" || strings.Contains(spec, ",") {
+		return 0, 0, false
+	}
+	dash := strings.IndexByte(spec, '-')
+	if dash <= 0 || strings.IndexByte(spec[dash+1:], '-') >= 0 {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)
+	if err != nil || start < 0 {
+		return 0, 0, false
+	}
+	rawEnd := strings.TrimSpace(spec[dash+1:])
+	if rawEnd == "" {
+		return start, -1, true
+	}
+	end, err := strconv.ParseInt(rawEnd, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 func mimeForCodec(codec, container string) string {

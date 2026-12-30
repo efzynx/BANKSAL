@@ -19,6 +19,12 @@ var ErrNotExist = errors.New("storage: objek tidak ada")
 // mode baca, atau bucket tanpa kredensial tulis).
 var ErrReadOnly = errors.New("storage: hanya baca")
 
+// ErrRangeNotSatisfiable menandai rentang byte di luar ukuran objek.
+var ErrRangeNotSatisfiable = errors.New("storage: rentang tidak valid")
+
+// ErrRangeUnsupported menandai upstream mengabaikan header Range (menjawab 200).
+var ErrRangeUnsupported = errors.New("storage: upstream tidak mendukung range")
+
 // Store adalah kontrak minimum yang dibutuhkan addon dan importer.
 type Store interface {
 	// Presign mengembalikan URL yang bisa diambil klien langsung. ok=false
@@ -83,4 +89,19 @@ type Copier interface {
 // permintaan GET tunggal (tanpa memecah menjadi ratusan GET Range 32 KiB).
 type Streamer interface {
 	Stream(ctx context.Context, key string) (io.ReadCloser, int64, error)
+}
+
+// RangeStreamResult berisi body dan metadata respons dari satu GET Range.
+type RangeStreamResult struct {
+	Body          io.ReadCloser
+	StatusCode    int
+	ContentRange  string
+	ContentLength int64
+	TotalSize     int64
+}
+
+// RangeStreamer adalah storage yang dapat mengalirkan satu rentang byte
+// (start..end inklusif, atau sampai EOF bila end < 0) dalam 1 permintaan GET.
+type RangeStreamer interface {
+	StreamRange(ctx context.Context, key string, start, end int64) (*RangeStreamResult, error)
 }
