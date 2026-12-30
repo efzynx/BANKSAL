@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,10 +29,11 @@ import (
 // memR2Store adalah tiruan bucket R2 dalam memori yang memenuhi Store, Browser,
 // Deleter, dan Streamer untuk menguji Vault Pribadi dan BYO R2 tanpa jaringan.
 type memR2Store struct {
-	mu          sync.Mutex
-	objects     map[string][]byte
-	openCalls   int
-	streamCalls int
+	mu               sync.Mutex
+	objects          map[string][]byte
+	openCalls        int
+	streamCalls      int
+	streamRangeCalls int
 }
 
 func newMemR2Store() *memR2Store {
@@ -68,6 +70,35 @@ func (m *memR2Store) Stream(_ context.Context, key string) (io.ReadCloser, int64
 		return nil, 0, storage.ErrNotExist
 	}
 	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+}
+
+func (m *memR2Store) StreamRange(_ context.Context, key string, start, end int64) (*storage.RangeStreamResult, error) {
+	m.mu.Lock()
+	m.streamRangeCalls++
+	data, ok := m.objects[key]
+	m.mu.Unlock()
+	if !ok {
+		return nil, storage.ErrNotExist
+	}
+	total := int64(len(data))
+	if start < 0 || start >= total || (end >= 0 && end < start) {
+		return &storage.RangeStreamResult{
+			StatusCode:   http.StatusRequestedRangeNotSatisfiable,
+			ContentRange: fmt.Sprintf("bytes */%d", total),
+			TotalSize:    total,
+		}, storage.ErrRangeNotSatisfiable
+	}
+	if end < 0 || end >= total {
+		end = total - 1
+	}
+	slice := data[start : end+1]
+	return &storage.RangeStreamResult{
+		Body:          io.NopCloser(bytes.NewReader(slice)),
+		StatusCode:    http.StatusPartialContent,
+		ContentRange:  fmt.Sprintf("bytes %d-%d/%d", start, end, total),
+		ContentLength: int64(len(slice)),
+		TotalSize:     total,
+	}, nil
 }
 
 func (m *memR2Store) Head(_ context.Context, key string) (int64, error) {
@@ -1582,5 +1613,62 @@ func TestStreamWorkerSigningAndBYOPublicDownload(t *testing.T) {
 	}
 	if fakeBYO.openCalls != 0 || fakeBYO.streamCalls != 0 {
 		t.Fatalf("BYO store proxied on VPS: opens=%d streams=%d", fakeBYO.openCalls, fakeBYO.streamCalls)
+	}
+}
+
+func TestMediaProxyUsesRangeStreamer(t *testing.T) {
+	fake := newMemR2Store()
+	payload := append([]byte("fLaC"), bytes.Repeat([]byte{0x5A}, 512*1024)...)
+	fake.seed("global/HiRes.flac", payload)
+
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.R2AccountID = "acct"
+		c.R2AccessKeyID = "ak"
+		c.R2SecretAccessKey = "sk"
+		c.R2Bucket = "bucket"
+	}, fake)
+	_, _ = store.UpsertTrack(h.db, store.Track{
+		ID: "tr-hr-range", Path: "global/HiRes.flac", Title: "HiRes Track",
+		Artist: "Studio", Album: "Master", Codec: "flac",
+		SampleRate: 192000, BitDepth: 24, Channels: 2,
+		SizeBytes: int64(len(payload)), ContentHash: "h-hr-range",
+		Scope: store.TrackScopeGlobal,
+	})
+
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	// Bounded Range request uses StreamRange directly (1 call, 0 Open calls).
+	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/library/tracks/tr-hr-range/media?proxy=1", nil)
+	req.Header.Set("Range", "bytes=0-131071")
+	resp, err := owner.client.Do(req)
+	if err != nil {
+		t.Fatalf("GET range: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("status = %d, want 206", resp.StatusCode)
+	}
+	if !bytes.Equal(got, payload[:131072]) {
+		t.Fatalf("range body mismatch (%d bytes)", len(got))
+	}
+	if wantCR := fmt.Sprintf("bytes 0-131071/%d", len(payload)); resp.Header.Get("Content-Range") != wantCR {
+		t.Fatalf("Content-Range = %q, want %q", resp.Header.Get("Content-Range"), wantCR)
+	}
+	if fake.streamRangeCalls != 1 || fake.openCalls != 0 {
+		t.Fatalf("streamRangeCalls=%d openCalls=%d, want 1 and 0", fake.streamRangeCalls, fake.openCalls)
+	}
+
+	// Out-of-bounds Range returns 416 with Content-Range.
+	reqBad, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/library/tracks/tr-hr-range/media?proxy=1", nil)
+	reqBad.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(payload)+100))
+	respBad, err := owner.client.Do(reqBad)
+	if err != nil {
+		t.Fatalf("GET out-of-bounds range: %v", err)
+	}
+	respBad.Body.Close()
+	if respBad.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("out-of-bounds status = %d, want 416", respBad.StatusCode)
 	}
 }

@@ -86,7 +86,14 @@ func New(cfg Config) (*Client, error) {
 		cfg.Region = defaultRegion
 	}
 	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: 5 * time.Minute}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 32
+		tr.IdleConnTimeout = 90 * time.Second
+		cfg.HTTP = &http.Client{
+			Timeout:   5 * time.Minute,
+			Transport: tr,
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
@@ -278,6 +285,105 @@ func (c *Client) Stream(ctx context.Context, key string) (io.ReadCloser, int64, 
 		defer drainClose(resp)
 		return nil, 0, statusError("GET", key, resp)
 	}
+}
+
+// StreamRange membuka tepat 1 permintaan GET Range ke R2 untuk rentang
+// [start, end] inklusif (atau bytes=start- bila end < 0).
+func (c *Client) StreamRange(ctx context.Context, key string, start, end int64) (*storage.RangeStreamResult, error) {
+	if start < 0 || (end >= 0 && end < start) {
+		return nil, storage.ErrRangeNotSatisfiable
+	}
+	rangeVal := fmt.Sprintf("bytes=%d-", start)
+	if end >= start {
+		rangeVal = fmt.Sprintf("bytes=%d-%d", start, end)
+	}
+	resp, err := c.doRange(ctx, key, rangeVal)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent, http.StatusOK:
+		cr := resp.Header.Get("Content-Range")
+		total := parseContentRangeTotal(cr)
+		if total <= 0 && resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
+			total = resp.ContentLength
+		}
+		return &storage.RangeStreamResult{
+			Body:          resp.Body,
+			StatusCode:    resp.StatusCode,
+			ContentRange:  cr,
+			ContentLength: resp.ContentLength,
+			TotalSize:     total,
+		}, nil
+	case http.StatusNotFound:
+		drainClose(resp)
+		return nil, storage.ErrNotExist
+	case http.StatusRequestedRangeNotSatisfiable:
+		cr := resp.Header.Get("Content-Range")
+		total := parseContentRangeTotal(cr)
+		drainClose(resp)
+		return &storage.RangeStreamResult{
+			StatusCode:   http.StatusRequestedRangeNotSatisfiable,
+			ContentRange: cr,
+			TotalSize:    total,
+		}, storage.ErrRangeNotSatisfiable
+	default:
+		defer drainClose(resp)
+		return nil, statusError("GET", key, resp)
+	}
+}
+
+func (c *Client) doRange(ctx context.Context, key, rangeVal string) (*http.Response, error) {
+	path := c.objectPath(key)
+	now := c.cfg.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := dateStamp + "/" + c.cfg.Region + "/" + service + "/aws4_request"
+
+	headers := map[string]string{
+		"host":                 c.endpoint.Host,
+		"range":                rangeVal,
+		"x-amz-content-sha256": emptySHA256,
+		"x-amz-date":           amzDate,
+	}
+	canonicalRequest := strings.Join([]string{
+		http.MethodGet, path, "", canonicalHeaders(headers), signedHeaders(headers), emptySHA256,
+	}, "\n")
+	sig := sign(c.cfg.SecretKey, c.cfg.Region, dateStamp, amzDate, canonicalRequest)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.endpoint.Scheme+"://"+c.endpoint.Host+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", rangeVal)
+	req.Header.Set("x-amz-content-sha256", emptySHA256)
+	req.Header.Set("x-amz-date", amzDate)
+	req.Header.Set("Authorization", fmt.Sprintf(
+		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		algorithm, c.cfg.AccessKey, scope, signedHeaders(headers), sig))
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("r2: GET range %s: %w", key, err)
+	}
+	return resp, nil
+}
+
+func parseContentRangeTotal(cr string) int64 {
+	slash := strings.LastIndexByte(cr, '/')
+	if slash < 0 {
+		return 0
+	}
+	raw := strings.TrimSpace(cr[slash+1:])
+	if raw == "" || raw == "*" {
+		return 0
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // objectRoot adalah path bucket tanpa objek, dipakai operasi tingkat bucket
@@ -612,69 +718,75 @@ func drainClose(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
-// objectReader membaca objek lewat ranged GET. Seek hanya memindahkan offset;
-// byte diambil saat Read, jadi tidak ada buffering seluruh berkas.
+// objectReader membaca objek lewat satu aliran GET Range berkesinambungan.
+// Pembacaan sekuensial memakai ulang body HTTP yang sama (tanpa memecah
+// menjadi ribuan GET 32 KiB), dan hanya membuka aliran baru bila Seek berpindah.
 type objectReader struct {
-	ctx  context.Context
-	c    *Client
-	key  string
-	size int64
-	off  int64
+	ctx     context.Context
+	c       *Client
+	key     string
+	size    int64
+	off     int64
+	body    io.ReadCloser
+	bodyOff int64
+}
+
+func (o *objectReader) closeBody() {
+	if o.body != nil {
+		_ = o.body.Close()
+		o.body = nil
+	}
 }
 
 func (o *objectReader) Read(p []byte) (int, error) {
 	if o.off >= o.size {
 		return 0, io.EOF
 	}
-	n := int64(len(p))
-	if rem := o.size - o.off; n > rem {
-		n = rem
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if o.body != nil && o.bodyOff != o.off {
+		o.closeBody()
+	}
+	if o.body == nil {
+		rangeVal := fmt.Sprintf("bytes=%d-", o.off)
+		resp, err := o.c.doRange(o.ctx, o.key, rangeVal)
+		if err != nil {
+			return 0, err
+		}
+		if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+			defer drainClose(resp)
+			if resp.StatusCode == http.StatusNotFound {
+				return 0, storage.ErrNotExist
+			}
+			return 0, statusError("GET", o.key, resp)
+		}
+		if resp.StatusCode == http.StatusOK && o.off > 0 {
+			if _, err := io.CopyN(io.Discard, resp.Body, o.off); err != nil {
+				_ = resp.Body.Close()
+				return 0, err
+			}
+		}
+		o.body = resp.Body
+		o.bodyOff = o.off
 	}
 
-	path := o.c.objectPath(o.key)
-	now := o.c.cfg.Now().UTC()
-	amzDate := now.Format("20060102T150405Z")
-	dateStamp := now.Format("20060102")
-	scope := dateStamp + "/" + o.c.cfg.Region + "/" + service + "/aws4_request"
-	rangeVal := fmt.Sprintf("bytes=%d-%d", o.off, o.off+n-1)
-
-	headers := map[string]string{
-		"host":                 o.c.endpoint.Host,
-		"range":                rangeVal,
-		"x-amz-content-sha256": emptySHA256,
-		"x-amz-date":           amzDate,
+	limit := int64(len(p))
+	if rem := o.size - o.off; limit > rem {
+		limit = rem
 	}
-	canonicalRequest := strings.Join([]string{
-		http.MethodGet, path, "", canonicalHeaders(headers), signedHeaders(headers), emptySHA256,
-	}, "\n")
-	sig := sign(o.c.cfg.SecretKey, o.c.cfg.Region, dateStamp, amzDate, canonicalRequest)
-
-	req, err := http.NewRequestWithContext(o.ctx, http.MethodGet,
-		o.c.endpoint.Scheme+"://"+o.c.endpoint.Host+path, nil)
-	if err != nil {
-		return 0, err
+	n, err := o.body.Read(p[:limit])
+	o.off += int64(n)
+	o.bodyOff += int64(n)
+	if err == io.EOF {
+		o.closeBody()
+		if o.off < o.size && n == 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
+	} else if err != nil {
+		o.closeBody()
 	}
-	req.Header.Set("Range", rangeVal)
-	req.Header.Set("x-amz-content-sha256", emptySHA256)
-	req.Header.Set("x-amz-date", amzDate)
-	req.Header.Set("Authorization", fmt.Sprintf(
-		"%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		algorithm, o.c.cfg.AccessKey, scope, signedHeaders(headers), sig))
-
-	resp, err := o.c.http.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("r2: GET range %s: %w", o.key, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return 0, statusError("GET", o.key, resp)
-	}
-	read, err := io.ReadFull(resp.Body, p[:n])
-	o.off += int64(read)
-	if err != nil && err != io.ErrUnexpectedEOF {
-		return read, err
-	}
-	return read, nil
+	return n, err
 }
 
 func (o *objectReader) Seek(offset int64, whence int) (int64, error) {
@@ -694,4 +806,7 @@ func (o *objectReader) Seek(offset int64, whence int) (int64, error) {
 	return o.off, nil
 }
 
-func (o *objectReader) Close() error { return nil }
+func (o *objectReader) Close() error {
+	o.closeBody()
+	return nil
+}

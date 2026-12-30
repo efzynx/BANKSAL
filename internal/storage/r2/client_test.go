@@ -364,3 +364,78 @@ func TestListRejectsDotDot(t *testing.T) {
 		t.Fatal("prefix '..' diterima, mau error")
 	}
 }
+
+// TestStreamRangeAndOpenReuseSingleGET memastikan pembacaan Range besar (1 MiB)
+// memakai tepat 1 request HTTP GET ke R2, bukan dipecah per 32 KiB.
+func TestStreamRangeAndOpenReuseSingleGET(t *testing.T) {
+	payload := bytes.Repeat([]byte("HIRES24B"), 128<<10) // 1 MiB
+	hits := 0
+	var lastRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		lastRange = r.Header.Get("Range")
+		if r.URL.Path == "/bank/missing.flac" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/flac")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(payload))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(Config{
+		AccountID: "unused", AccessKey: "AK", SecretKey: "SK",
+		Bucket: "bank", Endpoint: srv.URL,
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1. StreamRange bounded 512 KiB -> tepat 1 GET dengan header Range persis.
+	res, err := c.StreamRange(context.Background(), "hires.flac", 262144, 786431)
+	if err != nil {
+		t.Fatalf("StreamRange: %v", err)
+	}
+	got, err := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if err != nil {
+		t.Fatalf("ReadAll StreamRange: %v", err)
+	}
+	if res.StatusCode != http.StatusPartialContent || lastRange != "bytes=262144-786431" {
+		t.Fatalf("status=%d range=%q", res.StatusCode, lastRange)
+	}
+	if !bytes.Equal(got, payload[262144:786432]) {
+		t.Fatalf("StreamRange payload mismatch (%d bytes)", len(got))
+	}
+	if hits != 1 {
+		t.Fatalf("StreamRange hits = %d, want 1", hits)
+	}
+
+	// 2. StreamRange di luar ukuran -> ErrRangeNotSatisfiable.
+	if _, err := c.StreamRange(context.Background(), "hires.flac", int64(len(payload)+10), -1); !errors.Is(err, storage.ErrRangeNotSatisfiable) {
+		t.Fatalf("out-of-bounds StreamRange err = %v, want ErrRangeNotSatisfiable", err)
+	}
+	if _, err := c.StreamRange(context.Background(), "missing.flac", 0, 1023); !errors.Is(err, storage.ErrNotExist) {
+		t.Fatalf("404 StreamRange err = %v, want ErrNotExist", err)
+	}
+
+	// 3. Open + io.Copy (buffer 32 KiB) untuk seluruh 1 MiB -> tepat 1 GET tambahan.
+	hitsBeforeOpen := hits
+	f, err := c.Open(context.Background(), "hires.flac", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	var dst bytes.Buffer
+	if _, err := io.Copy(&dst, f); err != nil {
+		_ = f.Close()
+		t.Fatalf("io.Copy Open: %v", err)
+	}
+	_ = f.Close()
+	if !bytes.Equal(dst.Bytes(), payload) {
+		t.Fatalf("Open payload mismatch (%d vs %d)", dst.Len(), len(payload))
+	}
+	if delta := hits - hitsBeforeOpen; delta != 1 {
+		t.Fatalf("Open sequential 1 MiB made %d GET requests, want 1", delta)
+	}
+}
