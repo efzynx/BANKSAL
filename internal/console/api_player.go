@@ -1176,7 +1176,7 @@ func (s *server) handleAPIHistoryPost(w http.ResponseWriter, r *http.Request, se
 
 // handleAPIMeOverview returns the signed-in user's own dashboard summary:
 // listening stats, tier/subscription status, Vault quota, active devices across
-// native players, web, OpenSubsonic, and BitChord addon keys, plus active credentials.
+// native players, web, OpenSubsonic, and external addon keys, plus active credentials.
 func (s *server) handleAPIMeOverview(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	now := s.now()
 	nowUnix := now.Unix()

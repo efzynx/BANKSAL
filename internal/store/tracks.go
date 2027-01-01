@@ -138,8 +138,7 @@ type Cover struct {
 // ErrCoverNotFound menandai hash sampul yang tidak ada di katalog.
 var ErrCoverNotFound = errors.New("store: sampul tidak ditemukan")
 
-// DurationSeconds adalah durasi dalam detik bulat — satuan yang dipakai
-// protokol BitChord.
+// DurationSeconds returns the track duration rounded to whole seconds for the external addon protocol.
 func (t Track) DurationSeconds() int64 {
 	if t.DurationMS <= 0 {
 		return 0

@@ -42,7 +42,7 @@ type Page struct {
 	Active  string // portal | ringkasan | keys | pengaturan
 	Path    string
 	Admin   bool
-	CSRF    string // token CSRF: sesi di halaman admin, bd_csrf anonim di form publik
+	CSRF    string // CSRF token bound to the current session
 	Version string // versi build, ditampilkan di pill header
 	Healthy bool   // hasil ping DB saat render (dot pill)
 	Flash   *Flash

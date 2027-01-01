@@ -5,7 +5,9 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
 ## Public Repository Standards
 
 - **Professional communication only:** This repository is public. Branch names, commit messages, pull request titles/descriptions, code comments, and documentation must be written in a neutral, objective engineering tone. Never write conversational replies or reference private chats.
-- **Conventional Commits:** Use concise, descriptive commit messages following Conventional Commits (e.g., `feat(api): ...`, `fix(library): ...`, `docs: ...`, `chore: ...`).
+- **Branch names:** Do not use template prefixes with slashes such as `feat/`, `fix/`, `chore/`, `docs/`, or `improve/`. Use short, natural lowercase hyphenated English names describing the change directly (e.g., `fix-cover-audio`, `stream-worker-csp`).
+- **Commit messages:** Do not use template prefixes such as `feat:`, `fix:`, `improve:`, `chore:`, or `docs:`. Write short, technical, natural human English messages describing what changed (e.g., `Strip inline word timings when normalizing lyrics`, `Enforce addon Global catalog isolation`).
+- **Code comments:** Keep comments minimal, brief, and limited to important or non-obvious logic (invariants, security boundaries, edge cases). Do not add redundant comments that restate the code.
 - **No secrets in Git:** Never commit `.env`, API keys, bearer tokens, encryption keys (`BANKSAL_ENCRYPTION_KEY`), R2 credentials, TLS private keys, or SQLite database files. Only `.env.example` templates may be tracked. Verify GitGuardian passes on every PR.
 - **Versioning discipline:** Do not bump version tags or release metadata unless explicitly requested by a maintainer.
 
@@ -17,7 +19,7 @@ Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
   - Native REST API: `/api/v1/*` (`internal/console/`)
   - OpenSubsonic API: `/rest/*` (`internal/subsonic/`)
   - Web frontend: `frontend/` (SvelteKit + TypeScript, built/deployed independently via `frontend/vercel.json`)
-- **BitChord Addon Listener (`:8081`):**
+- **External Addon Listener (`:8081`):**
   - `internal/addon/` serves `/{key}/manifest.json`, `/{key}/healthz`, `/{key}/search`, `/{key}/cover/{hash}`, `/{key}/stream/{id}`, and `/{key}/media/{id}`.
   - **Strict isolation invariant:** The addon listener serves the **Global** catalog only. Personal Vault tracks must never be exposed through addon endpoints.
 - **Storage & Database:**
@@ -28,7 +30,7 @@ Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
 
 - **Web portal:** `https://banksal.my.id`
 - **API / native client origin:** `https://api.banksal.my.id`
-- **BitChord addon origin:** `https://addon1.banksal.my.id/<key>/manifest.json` (`bks_live_*` preferred; legacy `bd_live_*` accepted)
+- **External addon origin:** `https://addon1.banksal.my.id/<key>/manifest.json` (`bks_live_*` keys)
 - **Server deployment:** Operated via `run.sh` on the host VPS. Do not assume container orchestration unless added to the repository.
 
 ## Domain Invariants & Completed Features
@@ -37,8 +39,7 @@ Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
   - Daily track/bandwidth quotas and active stream concurrency limits apply to **Global** catalog streams for non-VVIP accounts (covering both `/api/v1/library/tracks/{id}/stream` and OpenSubsonic `/rest/stream.view`).
   - **Personal Vault** tracks and **VVIP / Owner** accounts bypass Global streaming quotas.
 - **Personal Vault API (`internal/console/api_vault.go`):**
-  - Existing routes: `GET /api/v1/me/vault/quota`, `GET /api/v1/me/vault/tracks`, chunked uploads (`POST /api/v1/me/vault/uploads`, `PUT /api/v1/me/vault/uploads/{id}`, `POST .../complete`, `DELETE .../uploads/{id}`), and `POST /api/v1/me/vault/delete` (`{"track_ids": [...], "delete_file": true}`).
-  - Vault metadata editing (`PATCH /api/v1/me/vault/tracks/{id}`) is **not yet implemented** on the server; clients fall back to local metadata overrides until this endpoint is added.
+  - Existing routes: `GET /api/v1/me/vault/quota`, `GET /api/v1/me/vault/tracks`, `PATCH /api/v1/me/vault/tracks/{id}` (title, artist, album, `album_artist`, nullable `track_no`), `PATCH /api/v1/me/vault/visibility`, chunked uploads (`POST /api/v1/me/vault/uploads`, `PUT /api/v1/me/vault/uploads/{id}`, `POST .../complete`, `DELETE .../uploads/{id}`), and `POST /api/v1/me/vault/delete` (`{"track_ids": [...], "delete_file": true}`).
 - **Listening statistics (`GET /api/v1/me/stats`):**
   - `GET /api/v1/history` intentionally caps `limit` at `200`.
   - `GET /api/v1/me/stats` (`store.GetUserListeningStats`) performs uncapped SQL aggregation directly over `play_history JOIN tracks` (respecting `scopeWhereClause`), returning `total_plays`, `unique_tracks`, `total_listen_ms`, `unique_artists`, `hires_pct`, `top_album`, `top_album_artist`, `top_album_plays`, `top_artists`, `top_songs`, and `history_capped: false`.
@@ -50,7 +51,7 @@ Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
 ## Git Workflow
 
 1. Sync `main` (`git fetch origin main && git checkout main && git pull --ff-only origin main`).
-2. Create a focused branch using Conventional prefixes (`feat/...`, `fix/...`, `docs/...`, `chore/...`).
+2. Create a focused branch with a short, natural hyphenated name and no slash prefix (e.g., `fix-cover-audio`, `stream-worker-csp`). Do not use `feat/`, `fix/`, `docs/`, or `chore/`.
 3. Keep changes scoped to the task; do not mix unrelated refactors.
 4. Run local verification before pushing and opening a pull request against `main`.
 

@@ -1,131 +1,125 @@
-# Deploy BANKSAL v2
+# Deploying BANKSAL v2
 
-Panduan memasang BANKSAL di VPS (backend Go + SQLite), frontend SPA di Vercel
-(atau static host lain), dan menghubungkannya lewat Cloudflare Tunnel atau
-Caddy. Semua perintah memakai `./run.sh` dari root repo.
+Guide for deploying BANKSAL on a Linux VPS (single Go binary + embedded SQLite), hosting the SvelteKit frontend on Vercel (or any static host), and exposing endpoints securely through Cloudflare Tunnel or Caddy. All server commands use `./run.sh` from the repository root.
 
-## 1. Arsitektur singkat
+## 1. Architecture Overview
 
-```
-Browser / PWA ──► https://banksal.<domain>   (Vercel, folder frontend/)
-                       │  fetch + cookie sesi (SameSite=Strict)
+```text
+Browser / PWA ──► https://banksal.<domain>   (Vercel / static host, frontend/)
+                       │  fetch + session cookie (SameSite=Strict)
                        ▼
                   https://api.<domain>  ──► VPS 127.0.0.1:8080   /api/v1/*, /rest/*, /healthz
-Klien OpenSubsonic ──────────────────────►  (sama, /rest/*)
-Addon BitChord (opsional) ──► https://addon.<domain> ──► VPS 127.0.0.1:8081
+OpenSubsonic Clients ────────────────────►  (same, /rest/*)
+External Addon (optional) ──► https://addon.<domain> ──► VPS 127.0.0.1:8081
 
-Audio: server hanya memberi presigned URL / redirect 302 → byte mengalir
-langsung Cloudflare R2 → klien. VPS tidak memproksi audio (tanpa transcode).
+Audio: the server issues presigned R2 URLs (302) or HMAC-signed Stream Worker URLs
+so audio bytes stream directly from Cloudflare R2 to clients without transcoding.
 ```
 
-| Komponen | Lokasi | Catatan |
-|---|---|---|
-| Backend (1 binary, 2 listener) | VPS | `:8080` konsol+API+OpenSubsonic, `:8081` addon BitChord |
-| Database | `~/.local/share/banksal/data/banksal.db` | SQLite WAL, migrasi otomatis saat boot |
-| Frontend SPA + PWA | Vercel | `frontend/`, build `npm run build` |
-| Audio Global | R2 utama (`R2_*`) atau disk lokal | dikelola owner di `/admin/storage` |
-| Vault Pribadi | R2 utama prefix `vault/<user_id>/` | kuota per akun |
-| BYO R2 | bucket R2 milik pengguna | kredensial terenkripsi AES-256-GCM |
+| Component | Location | Notes |
+| --- | --- | --- |
+| Backend (1 binary, 2 listeners) | VPS | `:8080` console/API/OpenSubsonic, `:8081` optional external addon |
+| Database | `~/.local/share/banksal/data/banksal.db` | SQLite WAL with automatic transactional migrations |
+| Frontend SPA + PWA | Vercel | `frontend/`, built via `npm run build` |
+| Global Audio | Primary R2 (`R2_*`) or local disk | Managed by owner at `/admin/storage` |
+| Personal Vault | Primary R2 (`vault/<user_id>/`) | Per-account storage quota and isolation |
+| BYO R2 | User-owned R2 bucket | Credentials encrypted with `AES-256-GCM` |
 
-**Aturan domain:** web dan API harus **same-site** (satu registrable domain,
-mis. `banksal.example.com` dan `api.banksal.example.com`) karena cookie sesi
-`SameSite=Strict`.
+**Same-site rule:** the web portal and API must share the same registrable domain (for example `banksal.example.com` and `api.banksal.example.com`) because session cookies use `SameSite=Strict`.
 
-## 2. Prasyarat
+## 2. Prerequisites
 
-- Linux dengan systemd user (Ubuntu/Debian/Arch), `curl`, `git`.
-- Go 1.27+ di VPS hanya untuk build (`./run.sh` membangun biner statis).
-- Node 20+ hanya untuk build frontend (Vercel melakukannya sendiri).
-- Akun Cloudflare (R2 + Tunnel) dan akun Vercel.
-- Domain milikmu sendiri.
+- Linux host with `systemd --user` (Ubuntu/Debian/Arch), `curl`, and `git`.
+- Go 1.27+ on the VPS for building the static binary (`./run.sh` handles builds automatically).
+- Node.js 20+ if building `frontend/` locally (Vercel handles production builds).
+- Cloudflare account (R2 bucket + Tunnel; optional Stream Worker) and Vercel account.
+- Your own domain name.
 
-## 3. Instal backend (cara cepat)
+## 3. Quick Backend Setup
 
 ```bash
 git clone https://github.com/efzynx/BANKSAL ~/BANKSAL && cd ~/BANKSAL
 cp .env.example .env && chmod 600 .env
-$EDITOR .env          # isi variabel di §4
-./run.sh doctor       # periksa prasyarat & konfigurasi
-./run.sh start        # build + pasang unit systemd --user + enable --now
+$EDITOR .env          # fill in required production variables (§4)
+./run.sh doctor       # verify prerequisites and configuration
+./run.sh start        # build + install systemd --user unit + enable --now
 ./run.sh status
 ```
 
-Perintah lain: `./run.sh logs | restart | stop | uninstall | backup | restore`.
-Setelah mengedit `.env` cukup `./run.sh restart`.
+Other lifecycle commands: `./run.sh logs | restart | stop | uninstall | backup | restore`. After modifying `.env`, run `./run.sh restart`.
 
-Tanpa systemd: `./run.sh --foreground` (loop auto-restart di latar depan).
+Without systemd, run `./run.sh --foreground` for a supervised foreground loop.
 
-## 4. Variabel `.env` wajib untuk produksi
+## 4. Required Production `.env` Variables
 
 ```env
-BANKSAL_ADMIN_PASSWORD=<sandi owner awal, hanya dipakai saat tabel users kosong>
+BANKSAL_ADMIN_PASSWORD=<initial owner password, used only when users table is empty>
 BANKSAL_INSECURE=0
 TRUSTED_PROXIES=127.0.0.1/32,::1/128
 
-# openssl rand -base64 32   — SIMPAN & JANGAN GANTI setelah dipakai
+# Generate with: openssl rand -base64 32
+# Back this up separately and NEVER rotate it after storing BYO R2 / Subsonic secrets.
 BANKSAL_ENCRYPTION_KEY=
 
-# Origin SPA persis (tanpa slash akhir), dipisah koma
+# Exact SPA origin(s) without trailing slash, comma-separated
 BANKSAL_WEB_ORIGINS=https://banksal.example.com
 BANKSAL_PUBLIC_BASE_URL=https://api.example.com
 
-# Storage audio Global (pilih R2 atau disk)
+# Global audio storage (choose either R2 or local disk)
 R2_ACCOUNT_ID=
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
 R2_BUCKET=
-# atau: BANKSAL_LIBRARY_DIR=/path/musik
+# or: BANKSAL_LIBRARY_DIR=/path/to/music
 ```
 
-| Gejala | Penyebab |
-|---|---|
-| Login: "Server tidak terjangkau" | `BANKSAL_WEB_ORIGINS` kosong/beda dengan origin SPA (CORS), atau `VITE_API_BASE` salah |
-| Vault BYO R2 / OpenSubsonic tidak bisa dipakai | `BANKSAL_ENCRYPTION_KEY` kosong |
-| Boot gagal `LIBRARY_MODE` | hapus baris `LIBRARY_MODE=upstream` (mode itu sudah dihapus di v2) |
-| Cookie tidak tersimpan | web & API beda registrable domain, atau `BANKSAL_INSECURE=1` di https |
+Optional integrations in `.env.example`:
 
-`./run.sh doctor` memeriksa semua poin di atas.
+- **Cloudflare Stream Worker (`BANKSAL_STREAM_WORKER_*`):** serves clamped `206 Partial Content` ranges directly from R2 for `streamOnly` tracks without proxying through the VPS. See [`stream-worker/README.md`](../stream-worker/README.md).
+- **Email SMTP (`BANKSAL_SMTP_*`):** enables email verification and OTP password resets (for example via Brevo SMTP relay).
+- **Billing (`MAYAR_*`, `APP_URL`, `QRIS_STATIC_PAYLOAD`):** enables Mayar V2 checkout/webhooks and QRIS Direct payment verification for subscription tiers, one-time lifetime BYO R2 unlock, and voluntary donations.
 
-## 5. Pindah ke domain mandiri
+| Symptom | Likely Cause |
+| --- | --- |
+| Login fails with unreachable server error | `BANKSAL_WEB_ORIGINS` is empty or does not match the SPA origin, or `VITE_API_BASE` is wrong |
+| BYO R2 or OpenSubsonic App Password unavailable | `BANKSAL_ENCRYPTION_KEY` is missing |
+| Session cookie is not persisted | Web and API are not same-site, or `BANKSAL_INSECURE=1` is set over HTTPS |
 
-Gunakan skrip bantu; ia memperbarui CSP `frontend/vercel.json` dan mencetak
-nilai yang harus diisi di tiap tempat:
+Run `./run.sh doctor` to validate all required settings before starting.
+
+## 5. Configuring Custom Domains
+
+Use the helper script to update `frontend/vercel.json` CSP headers and print exact values for each service:
 
 ```bash
 scripts/set-domain.sh https://banksal.example.com https://api.example.com \
                       https://addon.example.com
 ```
 
-Lalu:
+Then configure:
 
-1. **VPS** `.env`: `BANKSAL_WEB_ORIGINS`, `BANKSAL_PUBLIC_BASE_URL` → `./run.sh restart`.
-2. **Cloudflare Tunnel** → Public Hostname:
+1. **VPS `.env`:** update `BANKSAL_WEB_ORIGINS` and `BANKSAL_PUBLIC_BASE_URL`, then run `./run.sh restart`.
+2. **Cloudflare Tunnel → Public Hostnames:**
    - `api.example.com` → `http://localhost:8080`
-   - `addon.example.com` → `http://localhost:8081` (hanya jika memakai addon BitChord)
-3. **Vercel**: Environment Variable `VITE_API_BASE=https://api.example.com`,
-   tambahkan Custom Domain `banksal.example.com`, commit `frontend/vercel.json`
-   hasil skrip lalu redeploy.
-4. **Verifikasi CORS**:
+   - `addon.example.com` → `http://localhost:8081` (only if using the optional external addon listener)
+3. **Vercel:** set `VITE_API_BASE=https://api.example.com`, attach Custom Domain `banksal.example.com`, commit updated `frontend/vercel.json`, and redeploy.
+4. **Verify CORS preflight:**
    ```bash
    curl -i -X OPTIONS https://api.example.com/api/v1/session \
      -H 'Origin: https://banksal.example.com' \
      -H 'Access-Control-Request-Method: POST'
-   # harus 204 + Access-Control-Allow-Origin: https://banksal.example.com
+   # Expect HTTP 204 + Access-Control-Allow-Origin: https://banksal.example.com
    ```
 
-Yang terjadi saat domain berganti:
+When migrating domains:
 
-- Pengguna harus **login ulang** (cookie `banksal_session` terikat domain).
-- API token `bks_pat_*`, App Password OpenSubsonic, key addon `bks_live_*`/`bd_live_*`
-  tetap valid; klien OpenSubsonic cukup mengganti URL server.
-- Key addon BitChord berbasis URL manifest — URL baru perlu ditempel ulang di BitChord.
-- Domain lama bisa dibiarkan sebagai alias beberapa waktu: tambahkan kedua origin
-  ke `BANKSAL_WEB_ORIGINS` (pisah koma) selama masa transisi.
+- Web users must sign in again (`banksal_session` cookies are domain-scoped).
+- Native Bearer tokens (`bks_pat_*`), OpenSubsonic App Passwords, and addon keys (`bks_live_*`) remain valid; update the server URL in client settings.
+- During transition, list both old and new origins in `BANKSAL_WEB_ORIGINS` (comma-separated).
 
-## 6. CORS bucket R2 (wajib untuk simpan offline PWA)
+## 6. R2 Bucket CORS Policy (Required for Web Offline Caching)
 
-Pemutaran memakai `<audio>` biasa (tanpa CORS), tetapi **simpan offline** memakai
-`fetch()` ke presigned URL R2, sehingga bucket (utama dan BYO) butuh aturan CORS:
+Browser offline saving fetches presigned R2 URLs via `fetch()`, so both the primary R2 bucket and user BYO R2 buckets require a CORS policy:
 
 ```json
 [
@@ -139,83 +133,63 @@ Pemutaran memakai `<audio>` biasa (tanpa CORS), tetapi **simpan offline** memaka
 ]
 ```
 
-Cloudflare Dashboard → R2 → bucket → Settings → CORS Policy. Pengguna BYO R2
-perlu menambahkannya sendiri pada bucket mereka.
+Configure this under **Cloudflare Dashboard → R2 → Bucket → Settings → CORS Policy**.
 
-## 7. Klien OpenSubsonic
+## 7. OpenSubsonic Clients
 
-Endpoint: `https://api.example.com/rest/*` (format `.view` didukung).
-Pengguna membuat **App Password** di web (`/vault` → OpenSubsonic), lalu mengisi
-di Symfonium / Feishin / Amperfy / Tempo:
+Endpoint: `https://api.example.com/rest/*` (`.view` suffix supported). Users generate a dedicated **App Password** in Web Console **Settings → OpenSubsonic** and configure Symfonium, Feishin, Amperfy, or Tempo with:
 
-- Server: `https://api.example.com`
-- Username: username BANKSAL
-- Password: App Password (bukan sandi login web)
-- Alternatif: `apiKey` = token `bks_pat_*` (klien yang mendukung OpenSubsonic apiKey)
+- **Server:** `https://api.example.com`
+- **Username:** BANKSAL username
+- **Password:** OpenSubsonic App Password (not the web login password)
+- **Alternative:** `apiKey` set to a `bks_pat_*` Bearer token (for clients supporting OpenSubsonic `apiKey`)
 
-Folder virtual: `1` Semua Pustaka, `2` Katalog Global, `3` Vault Pribadi.
-`stream` merespons 302 ke presigned R2 (utama maupun BYO).
-`download` hanya untuk track Vault milik sendiri atau akun owner.
+Virtual folders: `1` All Libraries, `2` Global Catalog, `3` Personal Vault. `stream` returns a `302` redirect to presigned R2 (primary or BYO). `download` is gated by account download permission and track visibility.
 
-## 8. Backup & restore
+## 8. Backup & Restore
 
 ```bash
-./run.sh backup                    # → ~/.local/share/banksal/backups/banksal-<waktu>.db
+./run.sh backup                    # writes ~/.local/share/banksal/backups/banksal-<timestamp>.db
 ./run.sh backup /mnt/nas/banksal.db
 ```
 
-Snapshot memakai `VACUUM INTO` (konsisten, aman saat layanan hidup, izin 0600).
-**Amankan juga `.env`**, terutama `BANKSAL_ENCRYPTION_KEY`: tanpa kunci itu,
-kredensial BYO R2 dan App Password di backup tidak bisa didekripsi.
+Snapshots use SQLite `VACUUM INTO` (consistent and safe while live, file mode `0600`). **Back up `.env` separately**, especially `BANKSAL_ENCRYPTION_KEY`: without it, encrypted BYO R2 credentials and OpenSubsonic App Passwords in the backup cannot be decrypted.
 
-Restore (layanan harus berhenti):
+Restore while the service is stopped:
 
 ```bash
 ./run.sh stop
-./run.sh restore /path/banksal-20261211-120000.db
+./run.sh restore /path/to/banksal-20270101-031500.db
 ./run.sh start
 ```
 
-DB lama otomatis disalin ke `banksal.db.pre-restore-<waktu>` sebelum ditimpa.
-Pindah server: salin snapshot + `.env`, jalankan `./run.sh restore` lalu
-`./run.sh start`; migrasi skema berjalan sendiri. Berkas audio tidak ikut karena
-ada di R2 (atau salin `BANKSAL_LIBRARY_DIR` bila memakai disk lokal).
+The existing database is saved as `banksal.db.pre-restore-<timestamp>` before replacement.
 
-Jadwalkan harian dengan cron:
+Example daily cron job (keeps 14 days of snapshots):
 
 ```cron
 15 3 * * * cd ~/BANKSAL && ./run.sh backup && find ~/.local/share/banksal/backups -name '*.db' -mtime +14 -delete
 ```
 
-## 9. Upgrade
+## 9. Upgrading
 
 ```bash
 cd ~/BANKSAL
 ./run.sh backup
-git pull --ff-only
-./run.sh restart          # rebuild bila source berubah, migrasi skema otomatis
+git pull --ff-only origin main
+./run.sh restart          # rebuilds if source changed; runs schema migrations automatically
 ./run.sh status
 ```
 
-Upgrade dari v1.x:
+If upgrading from v1.x, remove any legacy `LIBRARY_MODE=upstream` entry from `.env` before restarting (`upstream` mode was removed in v2 and fails startup validation).
 
-- Skema SQLite naik otomatis ke v7 (transaksional). **Backup dulu.**
-- Awalan key baru `bks_live_`; key lama `bd_live_` tetap berlaku.
-- Cookie lama `bd_session`/`bd_csrf` dibaca & dibuang otomatis; pengguna login ulang.
-- Env `BITCHORD_*` masih terbaca (ada peringatan log); ganti ke `ADDON_*`.
-- `LIBRARY_MODE=upstream` ditolak saat boot; hapus barisnya.
-- Isi `BANKSAL_ENCRYPTION_KEY` agar fitur Vault BYO R2 dan OpenSubsonic aktif.
-
-Rollback: `./run.sh stop`, `./run.sh restore <backup>`, checkout tag lama,
-`./run.sh start`. Jangan menurunkan versi tanpa restore (skema v7 tidak dikenali biner lama).
+To roll back: run `./run.sh stop`, restore your pre-upgrade database backup with `./run.sh restore <backup.db>`, check out the previous commit/tag, and run `./run.sh start`. Do not downgrade the binary against a newer schema without restoring the matching database snapshot.
 
 ## 10. Cloudflare Tunnel vs Caddy
 
-Tunnel (disarankan: IP VPS tidak terekspos, tanpa port publik): pasang
-`cloudflared`, buat tunnel, tambahkan Public Hostname seperti §5. Biarkan
-`BANKSAL_PORTAL_ADDR=127.0.0.1:8080` dan `TRUSTED_PROXIES=127.0.0.1/32,::1/128`.
+**Cloudflare Tunnel (recommended — no open public ports on the VPS):** install `cloudflared`, map Public Hostnames as in §5, and keep `BANKSAL_PORTAL_ADDR=127.0.0.1:8080` and `TRUSTED_PROXIES=127.0.0.1/32,::1/128`.
 
-Caddy:
+**Caddy alternative:**
 
 ```caddyfile
 api.example.com {
@@ -226,24 +200,22 @@ addon.example.com {
 }
 ```
 
-Header `CF-Connecting-IP`/`X-Forwarded-For` hanya dipercaya dari alamat di
-`TRUSTED_PROXIES`.
+`CF-Connecting-IP` and `X-Forwarded-For` headers are trusted only when received from addresses listed in `TRUSTED_PROXIES`.
 
-## 11. Admin: kuota, tier, dan BYO R2
+## 11. Admin: Tiers, Quotas, and BYO R2
 
-`/admin/pengguna` → "Atur Tier, Kuota Vault & Unlock BYO R2": set tier
-(`free` 1 GB bawaan, `pro`, `vvip`), kuota GB, dan aktifkan BYO R2 per akun.
-Pengguna tanpa unlock tidak bisa menyimpan koneksi BYO.
+- Manage custom tier templates (monthly/yearly rates, daily stream quotas, Vault GB limits, offline download permission) in **Admin → Settings → Access & Tiers**.
+- Enable or price the standalone **BYO R2 One-Time Unlock** add-on and payment providers (QRIS Direct / Mayar V2) in **Admin → Settings → Payments**.
+- Grant manual tier or BYO R2 overrides per user in **Admin → Users**.
 
-## 12. Checklist go-live
+## 12. Go-Live Checklist
 
-- [ ] `./run.sh doctor` tanpa `[FAIL]`/`[warn]` yang relevan
-- [ ] `BANKSAL_ENCRYPTION_KEY` terisi & tercadang di tempat terpisah
-- [ ] `BANKSAL_WEB_ORIGINS` & `VITE_API_BASE` sesuai domain final
-- [ ] `curl -i https://api.example.com/healthz` → 200
-- [ ] Preflight CORS → 204 (§5)
-- [ ] CORS bucket R2 terpasang (§6)
-- [ ] Login owner, buat akun anggota, tes unggah ke Vault, putar lagu, tes offline
-- [ ] Klien OpenSubsonic berhasil `ping` & memutar (302 R2)
-- [ ] Cron backup harian aktif dan satu kali uji `restore` ke mesin lain
-- [ ] `BANKSAL_ADMIN_PASSWORD` di `.env` bernilai acak panjang (wajib terisi, tetapi hanya dipakai saat tabel users kosong; sandi owner dikelola di `/admin/pengguna`)
+- [ ] `./run.sh doctor` reports no unexpected `[FAIL]` or `[warn]` entries
+- [ ] `BANKSAL_ENCRYPTION_KEY` is generated and backed up securely off-server
+- [ ] `BANKSAL_WEB_ORIGINS`, `BANKSAL_PUBLIC_BASE_URL`, and `VITE_API_BASE` match production domains
+- [ ] `curl -i https://api.example.com/healthz` returns `200`
+- [ ] CORS preflight returns `204` (§5) and R2 bucket CORS is applied (§6)
+- [ ] Owner login, member account creation, Vault upload, playback, and offline save verified
+- [ ] OpenSubsonic client connects and streams (`302` R2 redirect)
+- [ ] Daily backup cron job active and restore tested at least once
+- [ ] `BANKSAL_ADMIN_PASSWORD` is a long random value (used only on initial bootstrap; manage owner credentials via Admin Console afterward)

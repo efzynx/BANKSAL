@@ -25,7 +25,7 @@ const (
 	apiMaxKeyLimit       = 100
 )
 
-// apiTrack sama persis bentuk field-nya dengan /search BitChord.
+// apiTrack matches the track shape returned by the external addon /search endpoint.
 type apiTrack struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
