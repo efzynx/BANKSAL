@@ -78,13 +78,13 @@ flowchart LR
 
 ## Services & Endpoints
 
-| Path | Port | Purpose |
+| Service / Path | Port / Host | Purpose |
 | --- | --- | --- |
-| `/` | `:8080` | Web console & SvelteKit frontend (or deploy `frontend/` separately on Vercel) |
+| Web Console & PWA (`frontend/`) | Separate static host / Vercel | Svelte 5 web player, User Dashboard, Vault, and Admin Console (configured via `VITE_API_BASE`) |
 | `/api/v1/*` | `:8080` | Native REST API (`banksal_session` cookies or `bks_pat_*` Bearer tokens) — see [`docs/openapi.yaml`](docs/openapi.yaml) |
 | `/rest/*` | `:8080` | OpenSubsonic 1.16.1 API |
+| `/api/status`, `/healthz` | `:8080` | Public status and health/database ping endpoints |
 | `/{key}/*` | `:8081` | Optional external addon listener (`manifest.json`, `healthz`, `search`, `cover`, `stream`, `media`), Global catalog only |
-| `/healthz` | `:8080` | Health check and database ping |
 
 Typical production topology splits domains across the same registrable domain: web portal at `banksal.example.com`, API at `api.banksal.example.com`, optional Stream Worker at `stream.banksal.example.com`, and optional addon listener at `addon.banksal.example.com`.
 
@@ -149,4 +149,6 @@ See [`AGENTS.md`](AGENTS.md) for repository invariants, Vault/addon isolation ru
 
 ## License
 
-Licensed under the [GNU General Public License v3.0](LICENSE). Bundled fonts in `frontend/` are licensed under the SIL Open Font License (OFL).
+Copyright (C) 2026–2027 Ahmad Fauzan Adiman.
+
+Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Bundled fonts in `frontend/` are licensed under the SIL Open Font License (OFL).

@@ -121,9 +121,8 @@ components:
         byo_enabled: { type: boolean }
         byo_active: { type: boolean }
         byo_purchased: { type: boolean }
-        byo_purchased_at: { type: integer, format: int64, nullable: true }
-        byo_permanent: { type: boolean }
-        byo_source: { type: string, enum: [none, purchased, admin, tier, trial] }
+        byo_purchased_at: { type: integer, format: int64 }
+        byo_source: { type: string, enum: [none, owner, lifetime, tier, manual] }
         byo_expires_at: { type: integer, format: int64, nullable: true }
     BYOStorage:
       type: object
@@ -588,6 +587,7 @@ paths:
     post:
       summary: Create a checkout order for a subscription tier, one-time BYO R2 unlock (`kind: byo_unlock`), or voluntary donation
       responses:
+        "200": { description: Reused existing pending checkout order }
         "201": { description: Checkout order created }
         "400": { description: Invalid order request }
         "409": { description: Duplicate purchase or active plan conflict }
