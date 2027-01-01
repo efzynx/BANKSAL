@@ -122,6 +122,7 @@
   let invalidField = $state<string | null>(null);
   let savedFeedback = $state('');
   let activeSection = $state<SectionTab>('all');
+  let pendingTabSwitch = $state<SectionTab | null>(null);
   let pendingReviewCount = $state(0);
 
   const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
@@ -574,6 +575,24 @@
   function showSection(tab: SectionTab): boolean {
     return activeSection === 'all' || activeSection === tab;
   }
+
+  function selectSection(tab: SectionTab) {
+    if (tab === activeSection) return;
+    if (tab === 'billing' && dirty) {
+      pendingTabSwitch = tab;
+      return;
+    }
+    activeSection = tab;
+  }
+
+  function confirmDiscardAndSwitch() {
+    const target = pendingTabSwitch;
+    pendingTabSwitch = null;
+    resetChanges();
+    if (target) {
+      activeSection = target;
+    }
+  }
 </script>
 
 <AppShell nav="admin" active="pengaturan">
@@ -596,6 +615,19 @@
 
   {#if loading}
     <div class="loading-shell">{tr('Loading settings...', 'Memuat pengaturan...')}</div>
+  {:else if !initial}
+    <section class="setting-card">
+      <div class="setting-card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg">{tr('Unable to load settings', 'Gagal memuat pengaturan')}</h2>
+          <p class="t-label-sm muted">{tr('Retry loading the current server configuration before making edits.', 'Muat ulang konfigurasi server saat ini sebelum melakukan perubahan.')}</p>
+        </div>
+        <button type="button" class="btn btn--secondary btn--sm" onclick={load}>
+          <Icon name="refresh" size={14} />
+          <span>{tr('Retry', 'Coba lagi')}</span>
+        </button>
+      </div>
+    </section>
   {:else}
     <div class="set-layout">
       <!-- Ergonomic Sticky Sidebar: Categories + Live Server Snapshot + Quick Presets -->
@@ -614,7 +646,7 @@
               class="set-side-tab"
               class:is-active={activeSection === item.id}
               aria-selected={activeSection === item.id}
-              onclick={() => (activeSection = item.id as SectionTab)}
+              onclick={() => selectSection(item.id as SectionTab)}
             >
               <Icon name={item.icon} size={16} />
               <span>{item.label}</span>
@@ -1169,6 +1201,20 @@
       </div>
     </form>
   </ModalDialog>
+
+  <ConfirmDialog
+    open={Boolean(pendingTabSwitch)}
+    title={tr('Discard unsaved settings?', 'Batalkan perubahan pengaturan?')}
+    message={tr(
+      'You have unsaved General Settings changes. Switching to Payments will discard them unless you stay and save first.',
+      'Ada perubahan Pengaturan Umum yang belum disimpan. Berpindah ke Pembayaran akan membatalkannya kecuali Anda tetap di sini dan menyimpan terlebih dahulu.',
+    )}
+    confirmLabel={tr('Discard & Switch', 'Batalkan & Pindah')}
+    onConfirm={confirmDiscardAndSwitch}
+    onCancel={() => {
+      pendingTabSwitch = null;
+    }}
+  />
 
   <ConfirmDialog
     open={Boolean(tierDeleteTarget)}

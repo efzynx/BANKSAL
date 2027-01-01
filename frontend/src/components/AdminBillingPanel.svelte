@@ -24,7 +24,9 @@
   let loading = $state(true);
   let saving = $state(false);
   let decoding = $state(false);
+  let decodeSeq = 0;
   let errorMsg = $state('');
+  let txErrorMsg = $state('');
   let savedMsg = $state('');
 
   interface BillingDraft {
@@ -56,13 +58,16 @@
     if (qrisEnabled !== initial.qrisEnabled) count++;
     if (qrisPayload.trim() !== initial.qrisPayload) count++;
     if (qrisUniqueCode !== initial.qrisUniqueCode) count++;
-    if (Number(qrisTTL) !== initial.qrisTTL) count++;
+    const ttlRaw = String(qrisTTL ?? '').trim();
+    if (ttlRaw === '' || Number(ttlRaw) !== initial.qrisTTL) count++;
     if (qrisInjectMeta !== initial.qrisInjectMeta) count++;
     if (byoEnabled !== initial.byoEnabled) count++;
-    if (Math.max(0, Math.round(Number(byoPriceIDR) || 0)) !== initial.byoPriceIDR) count++;
+    const priceRaw = String(byoPriceIDR ?? '').trim();
+    if (priceRaw === '' || Number(priceRaw) !== initial.byoPriceIDR) count++;
     return count;
   });
   let dirty = $derived(changedCount > 0);
+  let qrisPayloadDirty = $derived(Boolean(initial) && qrisPayload.trim() !== initial!.qrisPayload);
 
   let transactions = $state<ApiAdminBillingOrder[]>([]);
   let txFilter = $state<'review' | 'all'>('review');
@@ -127,6 +132,8 @@
   }
 
   function applyConfig(next: ApiAdminBillingConfigResponse) {
+    decodeSeq++;
+    decoding = false;
     cfg = next;
     const snap: BillingDraft = {
       mayarEnabled: Boolean(next.mayar_enabled),
@@ -153,6 +160,8 @@
 
   function resetChanges() {
     if (!initial) return;
+    decodeSeq++;
+    decoding = false;
     mayarEnabled = initial.mayarEnabled;
     qrisEnabled = initial.qrisEnabled;
     qrisPayload = initial.qrisPayload;
@@ -168,18 +177,34 @@
   async function loadAll() {
     loading = true;
     errorMsg = '';
+    txErrorMsg = '';
     try {
-      const [cfgRes, txRes] = await Promise.all([
+      const [cfgResult, txResult] = await Promise.allSettled([
         api.getAdminBillingConfig(),
         api.listAdminBilling(),
       ]);
-      applyConfig(cfgRes);
-      transactions = txRes.transactions ?? [];
-      pendingReviewCount = txRes.pending_review_count ?? cfgRes.pending_review_count ?? 0;
-      onPendingCountChange?.(pendingReviewCount);
-    } catch (err) {
-      errorMsg =
-        err instanceof ApiError ? err.detail || err.message : tr('Failed to load payment configuration.', 'Gagal memuat konfigurasi pembayaran.');
+      if (cfgResult.status === 'fulfilled') {
+        applyConfig(cfgResult.value);
+      } else {
+        const err = cfgResult.reason;
+        errorMsg =
+          err instanceof ApiError
+            ? err.detail || err.message
+            : tr('Failed to load payment configuration.', 'Gagal memuat konfigurasi pembayaran.');
+      }
+      if (txResult.status === 'fulfilled') {
+        transactions = txResult.value.transactions ?? [];
+        pendingReviewCount =
+          txResult.value.pending_review_count ??
+          (cfgResult.status === 'fulfilled' ? cfgResult.value.pending_review_count ?? 0 : 0);
+        onPendingCountChange?.(pendingReviewCount);
+      } else {
+        const err = txResult.reason;
+        txErrorMsg =
+          err instanceof ApiError
+            ? err.detail || err.message
+            : tr('Failed to load transactions.', 'Gagal memuat riwayat transaksi.');
+      }
     } finally {
       loading = false;
     }
@@ -193,17 +218,33 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
+    const op = ++decodeSeq;
     decoding = true;
     errorMsg = '';
     savedMsg = '';
     try {
       const decoded = await decodeQRISImageFile(file);
+      if (op !== decodeSeq) return;
       qrisPayload = decoded;
-      showToast(tr('QRIS image decoded. Click Save below to apply.', 'Foto QRIS berhasil dibaca. Klik Simpan di bawah untuk menerapkan.'), 'success');
+      const matchesSaved = Boolean(initial) && decoded.trim() === initial!.qrisPayload;
+      if (matchesSaved) {
+        showToast(
+          tr('QRIS image matches the currently saved configuration.', 'Foto QRIS sama dengan konfigurasi yang sudah tersimpan.'),
+          'info',
+        );
+      } else {
+        showToast(
+          tr('QRIS image decoded. Click Save below to apply.', 'Foto QRIS berhasil dibaca. Klik Simpan di bawah untuk menerapkan.'),
+          'success',
+        );
+      }
     } catch (err) {
+      if (op !== decodeSeq) return;
       errorMsg = err instanceof Error ? err.message : tr('Failed to read QRIS image.', 'Gagal membaca foto QRIS.');
     } finally {
-      decoding = false;
+      if (op === decodeSeq) {
+        decoding = false;
+      }
       input.value = '';
     }
   }
@@ -247,16 +288,16 @@
   }
 
   async function refreshTransactions() {
+    txErrorMsg = '';
     try {
       const txRes = await api.listAdminBilling();
       transactions = txRes.transactions ?? [];
       pendingReviewCount = txRes.pending_review_count ?? 0;
       onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
-      showToast(
-        err instanceof ApiError ? err.detail || err.message : tr('Failed to reload transactions.', 'Gagal memuat ulang transaksi.'),
-        'error',
-      );
+      txErrorMsg =
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to reload transactions.', 'Gagal memuat ulang transaksi.');
+      showToast(txErrorMsg, 'error');
     }
   }
 
@@ -314,6 +355,20 @@
   {#if loading}
     <div class="loading-shell">{tr('Loading payment settings...', 'Memuat pengaturan pembayaran...')}</div>
   {:else}
+    {#if !initial}
+      <section class="setting-card">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg">{tr('Unable to load payment settings', 'Gagal memuat pengaturan pembayaran')}</h2>
+            <p class="t-label-sm muted">{tr('Retry loading the current server configuration before making edits.', 'Muat ulang konfigurasi server saat ini sebelum melakukan perubahan.')}</p>
+          </div>
+          <button type="button" class="btn btn--secondary btn--sm" onclick={loadAll}>
+            <Icon name="refresh" size={14} />
+            <span>{tr('Retry', 'Coba lagi')}</span>
+          </button>
+        </div>
+      </section>
+    {:else}
     <form id="form-billing-settings" class="bp-form" onsubmit={saveConfig}>
       <section class="setting-card" aria-labelledby="bp-providers-title">
         <div class="setting-card__head">
@@ -417,7 +472,11 @@
             placeholder="00020101021126..."
           ></textarea>
           <span class="t-label-sm muted">
-            {tr('After uploading or pasting, click', 'Setelah di-upload atau ditempel, klik')} <strong>{tr('Save', 'Simpan')}</strong> {tr('in the bar below to validate CRC-16 and read the merchant name.', 'di bilah bawah untuk memvalidasi CRC-16 dan membaca nama merchant.')}
+            {#if qrisPayloadDirty}
+              {tr('Click', 'Klik')} <strong>{tr('Save', 'Simpan')}</strong> {tr('in the bar below to validate CRC-16 and apply this QRIS payload.', 'di bilah bawah untuk memvalidasi CRC-16 dan menerapkan payload QRIS ini.')}
+            {:else}
+              {tr('Upload a new QRIS image or edit the EMVCo string to update the active merchant QR.', 'Upload foto QRIS baru atau ubah string EMVCo untuk memperbarui QR merchant aktif.')}
+            {/if}
           </span>
         </label>
 
@@ -520,6 +579,7 @@
 
       </section>
     </form>
+    {/if}
 
     <section class="setting-card" aria-labelledby="bp-tx-title">
       <div class="setting-card__head">
@@ -553,7 +613,9 @@
         </div>
       </div>
 
-      {#if filteredTx.length === 0}
+      {#if txErrorMsg}
+        <Alert kind="error" text={txErrorMsg} />
+      {:else if filteredTx.length === 0}
         <p class="t-body-sm muted">
           {txFilter === 'review'
             ? tr('No Direct QRIS transactions are awaiting verification.', 'Tidak ada transaksi QRIS Mandiri yang menunggu verifikasi.')

@@ -83,4 +83,46 @@ describe('AdminSettingsPage', () => {
     expect(putBody.durasi_maksimal_key).toBe(30);
     expect(putBody.kuota_per_ip).toBe(150);
   });
+
+  it('shows a retryable error state when initial load fails and confirms discarding before switching to Payments', async () => {
+    const user = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Server unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    render(AdminSettingsPage);
+    expect(await screen.findByText(/Unable to load settings/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Daily quota per IP')).not.toBeInTheDocument();
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          settings: {
+            durasi_maksimal_key: 30,
+            kuota_per_ip: 120,
+            kuota_maks_per_key: 60,
+            budget_harian: 20,
+            stream_bersamaan: 3,
+            buat_key_per_jam: 5,
+            allow_registration: 1,
+          },
+          budget_used: 0,
+          budget_total: 20 * 1024 * 1024 * 1024,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: /Retry/i }));
+    const kuotaIpInput = await screen.findByLabelText('Daily quota per IP');
+    await user.clear(kuotaIpInput);
+    await user.type(kuotaIpInput, '140');
+    expect(screen.getByText(/You have unsaved changes \(1\)\./i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Payments/i }));
+    expect(await screen.findByText(/Discard unsaved settings\?/i)).toBeInTheDocument();
+  });
 });
