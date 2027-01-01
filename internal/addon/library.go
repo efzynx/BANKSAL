@@ -13,9 +13,8 @@ import (
 	"github.com/efzynx/banksal/internal/store"
 )
 
-// File ini berisi jalur HTTP untuk LIBRARY_MODE=local: pencarian dari SQLite,
-// metadata dari tabel tracks, dan byte dari storage. Bentuk respons JSON-nya
-// sama persis dengan jalur upstream — BitChord tidak tahu mode mana yang aktif.
+// HTTP handlers for the external addon listener: SQLite catalog search,
+// track metadata, cover art, and direct/proxied audio streaming (Global catalog only).
 
 // presignTTL mengembalikan umur presigned URL dari konfigurasi.
 func (s *Server) presignTTL() time.Duration {

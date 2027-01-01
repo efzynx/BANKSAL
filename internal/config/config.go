@@ -84,8 +84,8 @@ type Config struct {
 	// berarti tidak ada proxy tepercaya — default aman untuk instance telanjang.
 	TrustedNets []*net.IPNet
 
-	AddonAuthMode string   // ADDON_AUTH_MODE (alias lama: BITCHORD_AUTH_MODE) — off|log|enforce
-	AddonHosts    []string // ADDON_HOSTS (alias lama: BITCHORD_HOSTS) — hostname publik (log/healthz)
+	AddonAuthMode string   // ADDON_AUTH_MODE — off|log|enforce
+	AddonHosts    []string // ADDON_HOSTS — public hostnames (logs/healthz)
 
 	// LibraryMode dipertahankan untuk kompatibilitas konfigurasi ("local").
 	LibraryMode string // LIBRARY_MODE
@@ -136,8 +136,7 @@ type Config struct {
 
 	LogLevel string // LOG_LEVEL — debug|info|warn|error
 
-	// Warnings menyimpan peringatan non-fatal saat boot (mis. pemakaian nama
-	// env lama BITCHORD_* / BD_* yang sudah digantikan).
+	// Warnings holds non-fatal startup warnings (such as deprecated environment variable aliases).
 	Warnings []string
 }
 

@@ -3,18 +3,19 @@ info:
   title: BANKSAL v2 Native API
   version: 2.0.0
   description: >
-    Kontrak REST API resmi BANKSAL v2 untuk Web Player / PWA (Svelte 5) dan klien
-    Desktop/Mobile Native Full Rust (`banksal-player`). Mendukung autentikasi
-    cookie sesi (`banksal_session` + header `X-CSRF-Token` untuk mutasi) serta
-    Bearer Token (`Authorization: Bearer bks_pat_...` scope `player` atau `account`)
-    untuk klien native. Endpoint admin, manajemen API key, token, dan BYO R2 hanya
-    menerima sesi cookie browser (+ `X-CSRF-Token` untuk mutasi); scope `admin`
-    pada Bearer token sudah dinonaktifkan.
+    Official REST API specification for BANKSAL v2 used by the Web Console / PWA
+    (Svelte 5) and native Desktop/Android clients (`banksal-player`). Supports
+    session cookies (`banksal_session` + `X-CSRF-Token` header for mutations)
+    and Bearer tokens (`Authorization: Bearer bks_pat_...`, scope `player` or
+    `account`) for native clients. Owner/admin routes, API key management,
+    Bearer token administration, and BYO R2 configuration require browser
+    session cookies (+ `X-CSRF-Token` on mutations); the `admin` Bearer scope is
+    disabled. Send `Accept-Language: en` or `id` for localized error messages.
 servers:
   - url: https://api.banksal.example
-    description: Produksi
+    description: Production
   - url: http://127.0.0.1:8080
-    description: Pengembangan lokal
+    description: Local development
 
 components:
   securitySchemes:
@@ -65,21 +66,24 @@ components:
         download_deny_reason:
           type: string
           enum: [owner_stream_only, tier_upgrade_required]
-          description: "Alasan eksplisit saat download_allowed bernilai false: dibatasi pemilik lagu atau butuh upgrade langganan tier."
-        owner_username: { type: string, description: "Username pemilik untuk track Vault publik" }
-        owner_display: { type: string, description: "Nama tampilan pemilik untuk track Vault publik" }
+          description: "Explicit reason when download_allowed is false: restricted by track owner or requires tier upgrade."
+        owner_username: { type: string, description: "Owner username for public Vault tracks" }
+        owner_display: { type: string, description: "Owner display name for public Vault tracks" }
         storage_id: { type: string, nullable: true }
         has_lyrics: { type: boolean }
         lyrics_synced: { type: boolean }
         favorite: { type: boolean }
         added_at: { type: integer, format: int64 }
+        playlist_position:
+          type: integer
+          description: "Persisted playlist_tracks.position returned by GET /api/v1/playlists/{id} for accurate track deletion even when hidden tracks exist."
     StreamResponse:
       type: object
       required: [track_id, url, direct, expires_in, codec, container, quality, mime_type, size_bytes, scope]
       properties:
         track_id: { type: string }
         url: { type: string }
-        direct: { type: boolean, description: "true bila presigned URL langsung ke Cloudflare R2" }
+        direct: { type: boolean, description: "true when URL points directly to presigned Cloudflare R2 or Stream Worker" }
         expires_in: { type: integer }
         codec: { type: string }
         container: { type: string }
@@ -110,12 +114,16 @@ components:
       type: object
       required: [tier, quota_bytes, used_bytes, remaining_bytes, byo_enabled, byo_active]
       properties:
-        tier: { type: string, enum: [free, pro, vvip] }
+        tier: { type: string }
         quota_bytes: { type: integer, format: int64 }
         used_bytes: { type: integer, format: int64 }
         remaining_bytes: { type: integer, format: int64 }
         byo_enabled: { type: boolean }
         byo_active: { type: boolean }
+        byo_purchased: { type: boolean }
+        byo_purchased_at: { type: integer, format: int64, nullable: true }
+        byo_permanent: { type: boolean }
+        byo_source: { type: string, enum: [none, purchased, admin, tier, trial] }
         byo_expires_at: { type: integer, format: int64, nullable: true }
     BYOStorage:
       type: object
@@ -140,38 +148,38 @@ security:
 paths:
   /api/v1/session:
     get:
-      summary: Status sesi aktif, CSRF token, info user & kuota
+      summary: Active session status, CSRF token, user profile, and quota
       security: []
       responses:
-        "200": { description: Status sesi }
+        "200": { description: Session status }
     post:
-      summary: Login username + kata sandi
+      summary: Sign in with username and password
       security: []
       responses:
-        "200": { description: Login berhasil, menerbitkan cookie banksal_session }
-        "401": { description: Kredensial salah }
-        "429": { description: Terlalu banyak percobaan login }
+        "200": { description: Signed in; issues banksal_session cookie }
+        "401": { description: Invalid credentials }
+        "429": { description: Too many login attempts }
     delete:
-      summary: Logout dan hapus cookie sesi
+      summary: Sign out and clear session cookie
       responses:
-        "200": { description: Sesi diakhiri }
+        "200": { description: Session terminated }
 
   /api/v1/register:
     post:
-      summary: Pendaftaran akun publik (fail-closed saat allow_registration=0)
+      summary: Public account registration (fail-closed when allow_registration=0)
       security: []
       responses:
-        "201": { description: Akun member baru dibuat dan sesi dimulai }
-        "400": { description: JSON, email, atau kata sandi tidak valid }
-        "403": { description: Pendaftaran publik ditutup (registration_disabled) atau origin ditolak }
-        "409": { description: Username sudah dipakai }
-        "415": { description: Content-Type bukan application/json }
-        "429": { description: Terlalu banyak percobaan pendaftaran }
-        "503": { description: Status pendaftaran gagal diperiksa }
+        "201": { description: Member account created and session started }
+        "400": { description: Invalid JSON, email, or password }
+        "403": { description: Public registration disabled or origin rejected }
+        "409": { description: Username already taken }
+        "415": { description: Content-Type must be application/json }
+        "429": { description: Too many registration attempts }
+        "503": { description: Unable to verify registration status }
 
   /api/v1/library/albums:
     get:
-      summary: Daftar album (Global, Vault Pribadi, atau Semua)
+      summary: List albums (Global, Personal Vault, or All)
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
         - { name: q, in: query, schema: { type: string } }
@@ -179,22 +187,22 @@ paths:
         - { name: limit, in: query, schema: { type: integer, default: 40 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
-        "200": { description: Daftar album }
+        "200": { description: Album list }
 
   /api/v1/library/artists:
     get:
-      summary: Daftar artis sesuai scope
+      summary: List artists for the selected scope
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
         - { name: q, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
-        "200": { description: Daftar artis }
+        "200": { description: Artist list }
 
   /api/v1/library/tracks:
     get:
-      summary: Jelajah atau cari track (FTS5 saat q terisi) dengan isolasi per akun
+      summary: Browse or search tracks (FTS5 when q is provided) with strict per-user Vault isolation
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [all, global, personal], default: all } }
         - { name: q, in: query, schema: { type: string } }
@@ -204,122 +212,122 @@ paths:
         - { name: limit, in: query, schema: { type: integer, default: 50 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
       responses:
-        "200": { description: Daftar track }
+        "200": { description: Track list }
 
   /api/v1/library/tracks/{id}:
     get:
-      summary: Detail satu track termasuk owner_user_id/owner_username untuk Vault publik (404 bila milik Vault user lain)
+      summary: Get single track metadata including public Vault owner attribution (404 for another user's private Vault track)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Detail track }
-        "404": { description: Tidak ditemukan }
+        "200": { description: Track detail }
+        "404": { description: Not found }
 
   /api/v1/library/tracks/{id}/stream:
     get:
-      summary: Dapatkan URL stream lossless (direct presigned R2 atau /media lokal)
+      summary: Resolve lossless stream URL (direct presigned R2, Stream Worker, or local /media)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
-          description: Metadata audio dan URL stream
+          description: Audio metadata and stream URL
           content:
             application/json:
               schema: { $ref: "#/components/schemas/StreamResponse" }
-        "404": { description: Tidak ditemukan }
+        "404": { description: Not found }
 
   /api/v1/library/tracks/{id}/media:
     get:
-      summary: Streaming Range byte audio langsung untuk storage disk lokal (atau 302 ke R2)
+      summary: Stream audio bytes with HTTP Range support (local disk, single-GET R2 proxy, or 302 redirect)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Audio stream penuh }
-        "206": { description: Audio stream partial range }
-        "302": { description: Redirect ke presigned R2 }
+        "200": { description: Full audio stream }
+        "206": { description: Partial range audio stream }
+        "302": { description: Redirect to presigned R2 URL }
 
   /api/v1/library/tracks/{id}/lyrics:
     get:
-      summary: Lirik tertanam / LRC sinkron untuk satu track
+      summary: Embedded or synchronized LRC lyrics for a track
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
-          description: Lirik dan baris LRC terparsing
+          description: Plain and parsed LRC lyrics
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LyricsResponse" }
 
   /api/v1/covers/{hash}:
     get:
-      summary: Gambar sampul terdeduplikasi (immutable ETag)
+      summary: Deduplicated cover artwork with immutable ETag
       parameters:
         - { name: hash, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Gambar JPEG/PNG/WebP }
+        "200": { description: JPEG/PNG/WebP artwork }
 
   /api/v1/playlists:
     get:
-      summary: Daftar playlist milik akun aktif
-      responses: { "200": { description: Daftar playlist } }
+      summary: List playlists owned by the active account
+      responses: { "200": { description: Playlist summaries } }
     post:
-      summary: Buat playlist baru
-      responses: { "201": { description: Playlist dibuat } }
+      summary: Create a playlist
+      responses: { "201": { description: Playlist created } }
 
   /api/v1/playlists/{id}:
     get:
-      summary: Detail playlist beserta daftar track terurut
+      summary: Playlist details and ordered tracks (each track includes persisted playlist_position)
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Detail playlist } }
+      responses: { "200": { description: Playlist detail } }
     patch:
-      summary: Ubah nama/deskripsi playlist
+      summary: Update playlist name and description
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Playlist diperbarui } }
+      responses: { "200": { description: Playlist updated } }
     delete:
-      summary: Hapus playlist
+      summary: Delete a playlist
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Playlist dihapus } }
+      responses: { "200": { description: Playlist deleted } }
 
   /api/v1/playlists/{id}/tracks:
     post:
-      summary: Tambah track (Global atau Vault sendiri) ke akhir playlist
+      summary: Append a track (Global or own Vault) to a playlist
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "201": { description: Track ditambahkan } }
+      responses: { "201": { description: Track appended } }
 
   /api/v1/playlists/{id}/tracks/{position}:
     delete:
-      summary: Hapus track pada posisi tertentu dari playlist
+      summary: Remove a track at a persisted playlist position (compacts subsequent positions)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: position, in: path, required: true, schema: { type: integer } }
-      responses: { "200": { description: Track dihapus } }
+      responses: { "200": { description: Track removed } }
 
   /api/v1/favorites:
     get:
-      summary: Daftar track favorit akun aktif
-      responses: { "200": { description: Daftar favorit } }
+      summary: List favorite tracks for the active account
+      responses: { "200": { description: Favorite tracks } }
 
   /api/v1/favorites/{trackId}:
     put:
-      summary: Tandai track sebagai favorit
+      summary: Mark a track as favorite
       parameters: [{ name: trackId, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Difavoritkan } }
+      responses: { "200": { description: Favorited } }
     delete:
-      summary: Hapus tanda favorit
+      summary: Remove a track from favorites
       parameters: [{ name: trackId, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Dihapus dari favorit } }
+      responses: { "200": { description: Unfavorited } }
 
   /api/v1/history:
     get:
-      summary: Riwayat putar terbaru akun aktif
-      responses: { "200": { description: Riwayat putar } }
+      summary: Recent play history for the active account (limit capped at 200)
+      responses: { "200": { description: Play history entries } }
     post:
-      summary: Catat satu pemutaran lagu
-      responses: { "201": { description: Tercatat } }
+      summary: Record a track playback event
+      responses: { "201": { description: Recorded } }
 
   /api/v1/me/stats:
     get:
-      summary: Statistik mendengarkan penuh (agregasi SQL tanpa batas 200) beserta grafik per periode
+      summary: Uncapped listening statistics (SQL aggregation) and period activity series
       parameters:
         - name: limit
           in: query
@@ -327,18 +335,18 @@ paths:
         - name: period
           in: query
           schema: { type: string, enum: [all, day, week, month, year], default: all }
-          description: Rentang periode agregasi & grafik (day=24 jam hari ini, week=7 hari, month=30 hari, year=12 bulan, all=sepanjang waktu).
+          description: Aggregation window (day=24h today, week=7d, month=30d, year=12m, all=all time).
         - name: tz
           in: query
           schema: { type: string, maxLength: 64 }
-          description: Identitas zona waktu IANA klien (mis. Asia/Jakarta atau America/New_York) untuk pengelompokan kalender sadar DST. Diprioritaskan di atas tz_offset.
+          description: Client IANA timezone (e.g. Asia/Jakarta) for DST-aware bucketing. Takes priority over tz_offset.
         - name: tz_offset
           in: query
           schema: { type: integer, minimum: -720, maximum: 840, default: 0 }
-          description: Fallback offset zona waktu klien terhadap UTC dalam menit bila tz tidak dikirim (mis. 420 untuk WIB UTC+7).
+          description: Fallback UTC offset in minutes when tz is omitted (e.g. 420 for UTC+7).
       responses:
         "200":
-          description: Statistik mendengarkan dan deret waktu grafik
+          description: Listening statistics and time series
           content:
             application/json:
               schema:
@@ -381,54 +389,65 @@ paths:
                         hires_plays: { type: integer }
                         hires_listen_ms: { type: integer }
 
+  /api/v1/me/overview:
+    get:
+      summary: User dashboard summary (listening stats, tier status, Vault quota, active devices, and active credentials; cookie session only)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [all, day, week, month, year], default: month } }
+        - { name: tz, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: tz_offset, in: query, schema: { type: integer, minimum: -720, maximum: 840, default: 0 } }
+      responses:
+        "200": { description: User dashboard overview }
+
   /api/v1/me/subsonic-token:
     get:
-      summary: Status App Password OpenSubsonic akun aktif (cookie session only)
+      summary: OpenSubsonic App Password status (cookie session only)
       security: [{ sessionCookie: [] }]
-      responses: { "200": { description: Status token Subsonic } }
+      responses: { "200": { description: Subsonic token status } }
     post:
-      summary: Buat/reset App Password OpenSubsonic (tampil sekali; cookie session + X-CSRF-Token)
+      summary: Issue or rotate OpenSubsonic App Password (shown once; cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
-      responses: { "201": { description: App Password baru } }
+      responses: { "201": { description: New App Password } }
     delete:
-      summary: Cabut akses OpenSubsonic (cookie session + X-CSRF-Token)
+      summary: Revoke OpenSubsonic access (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
-      responses: { "200": { description: Dicabut } }
+      responses: { "200": { description: Revoked } }
 
   /api/v1/me/tokens:
     get:
-      summary: Daftar Bearer token API native milik akun aktif (cookie session only)
+      summary: List native API Bearer tokens for the active account (cookie session only)
       security: [{ sessionCookie: [] }]
-      responses: { "200": { description: Daftar token } }
+      responses: { "200": { description: Token list } }
     post:
-      summary: Terbitkan Bearer token bks_pat_ (scope `player` via cookie session, atau step-up `account` via Bearer `player` + kata sandi; scope `admin` dinonaktifkan)
-      responses: { "201": { description: Token baru (plain tampil sekali) } }
+      summary: Issue a bks_pat_ Bearer token (scope `player` via session cookie, or step-up `account` via Bearer `player` + password; `admin` scope disabled)
+      responses: { "201": { description: New token (plain value returned once) } }
 
   /api/v1/me/tokens/{id}:
     delete:
-      summary: Cabut satu Bearer token API native (cookie session + X-CSRF-Token)
+      summary: Revoke a native API Bearer token (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Dicabut } }
+      responses: { "200": { description: Revoked } }
 
   /api/v1/me/vault/quota:
     get:
-      summary: Ringkasan tier, batas kuota GB, pemakaian, dan status BYO R2
+      summary: Account tier, Vault quota, storage usage, and BYO R2 ownership/expiry status
       responses:
         "200":
-          description: Kuota Vault Pribadi
+          description: Personal Vault quota
           content:
             application/json:
               schema: { $ref: "#/components/schemas/VaultQuota" }
 
   /api/v1/me/vault/tracks:
     get:
-      summary: Daftar track di Vault Pribadi (utama maupun BYO R2)
-      responses: { "200": { description: Daftar track pribadi } }
+      summary: List tracks in Personal Vault (primary server R2 and BYO R2)
+      responses: { "200": { description: Personal Vault tracks } }
 
   /api/v1/me/vault/tracks/{id}:
     patch:
-      summary: Perbarui metadata dasar satu track Vault Pribadi milik akun aktif
+      summary: Update metadata for a Personal Vault track owned by the active account
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -443,196 +462,266 @@ paths:
                   minLength: 1
                   maxLength: 300
                   pattern: '.*\S.*'
-                  description: Spasi di awal/akhir di-trim di server; wajib memuat minimal 1 karakter non-spasi (maks. 300 rune setelah trim).
+                  description: Trimmed server-side; must contain at least 1 non-whitespace rune (max 300).
                 artist:
                   type: string
                   minLength: 1
                   maxLength: 300
                   pattern: '.*\S.*'
-                  description: Spasi di awal/akhir di-trim di server; wajib memuat minimal 1 karakter non-spasi (maks. 300 rune setelah trim).
+                  description: Trimmed server-side; must contain at least 1 non-whitespace rune (max 300).
                 album:
                   type: string
                   maxLength: 300
-                  description: Spasi di awal/akhir di-trim di server; string kosong mengosongkan album (NULL).
+                  description: Trimmed server-side; empty string clears album to SQL NULL.
                 album_artist:
                   type: string
                   maxLength: 300
-                  description: Spasi di awal/akhir di-trim di server; jika tidak dikirim dan artist berubah, otomatis diselaraskan dengan artist.
+                  description: Trimmed server-side; when omitted and artist changes, aligns automatically with artist.
                 track_no:
-                  type: integer
+                  type: [integer, "null"]
                   minimum: 0
                   maximum: 9999
-                  description: Nilai 0 mempertahankan track_no yang tersimpan (termasuk NULL).
+                  description: Explicit null clears track_no to SQL NULL; 0 preserves the stored value for legacy clients.
       responses:
         "200":
-          description: Metadata track diperbarui
+          description: Track metadata updated
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   track: { $ref: "#/components/schemas/PlayerTrack" }
-        "400": { description: JSON atau nilai metadata tidak valid }
-        "404": { description: Track tidak ditemukan, global, atau milik akun lain }
+        "400": { description: Invalid JSON or metadata values }
+        "404": { description: Track not found, global, or owned by another user }
 
   /api/v1/me/vault/uploads:
     post:
-      summary: Mulai sesi unggah ber-chunk (16 MiB) ke Vault Pribadi atau BYO R2
+      summary: Start a chunked upload session (16 MiB chunks) to Personal Vault or BYO R2
       responses:
-        "201": { description: Sesi unggah dibuat }
-        "403": { description: Kuota Vault tidak cukup atau BYO belum aktif }
+        "201": { description: Upload session created }
+        "403": { description: Insufficient Vault quota or BYO R2 not unlocked }
 
   /api/v1/me/vault/uploads/{id}:
     put:
-      summary: Kirim satu chunk unggahan (?offset=...)
+      summary: Upload a single chunk (?offset=...)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: offset, in: query, required: true, schema: { type: integer, format: int64 } }
-      responses: { "200": { description: Chunk diterima } }
+      responses: { "200": { description: Chunk accepted } }
     delete:
-      summary: Batalkan sesi unggahan
+      summary: Cancel an in-progress upload session
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Dibatalkan } }
+      responses: { "200": { description: Cancelled } }
 
   /api/v1/me/vault/uploads/{id}/complete:
     post:
-      summary: Finalisasi unggahan, ekstrak tag/cover/lirik, simpan ke R2 & SQLite
+      summary: Finalize upload, parse audio tags/cover/lyrics, store in R2 & SQLite
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "201": { description: Track pribadi tersimpan } }
+      responses: { "201": { description: Personal track stored } }
 
   /api/v1/me/vault/delete:
     post:
-      summary: Hapus satu atau beberapa track Vault Pribadi (+ file R2 & hitung ulang kuota)
-      responses: { "200": { description: Track dihapus } }
+      summary: Delete one or more Personal Vault tracks (optionally removing R2 objects and recomputing quota)
+      responses: { "200": { description: Tracks deleted } }
 
   /api/v1/me/byo-storage:
     get:
-      summary: Daftar konfigurasi BYO R2 milik akun (tanpa kredensial mentah; cookie session only)
+      summary: List user BYO R2 configurations (without raw secrets; cookie session only)
       security: [{ sessionCookie: [] }]
-      responses: { "200": { description: Daftar BYO storage } }
+      responses: { "200": { description: BYO storage list } }
     put:
-      summary: Simpan/perbarui konfigurasi BYO R2 terenkripsi AES-256-GCM (cookie session + X-CSRF-Token)
+      summary: Save or update AES-256-GCM encrypted BYO R2 configuration (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       responses:
-        "200": { description: BYO storage tersimpan }
-        "400": { description: Endpoint ditolak aturan anti-SSRF atau kredensial kurang }
-        "403": { description: Fitur BYO R2 belum di-unlock pada akun }
+        "200": { description: BYO storage saved }
+        "400": { description: Endpoint rejected by anti-SSRF rules or missing credentials }
+        "403": { description: BYO R2 access not enabled on this account }
 
   /api/v1/me/byo-storage/{id}:
     delete:
-      summary: Hapus konfigurasi BYO R2 beserta indeks track-nya (cookie session + X-CSRF-Token)
+      summary: Remove a BYO R2 configuration and its indexed track metadata (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Dihapus } }
+      responses: { "200": { description: Deleted } }
 
   /api/v1/me/byo-storage/{id}/test:
     post:
-      summary: Uji koneksi ke bucket BYO R2 memakai klien HTTP anti-SSRF (cookie session + X-CSRF-Token)
+      summary: Test connectivity to a BYO R2 bucket using the anti-SSRF HTTP client (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Koneksi terverifikasi } }
+      responses: { "200": { description: Connection verified } }
 
   /api/v1/me/byo-storage/{id}/sync:
     post:
-      summary: Mulai job asinkron untuk mengindeks audio pada bucket BYO R2 (cookie session + X-CSRF-Token)
+      summary: Start an async job to index audio objects in a BYO R2 bucket (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "202": { description: Job indeks dimulai } }
+      responses: { "202": { description: Sync job started } }
 
   /api/v1/me/byo-storage/jobs/{id}:
     get:
-      summary: Cek progres realtime job sync BYO R2 (cookie session only)
+      summary: Poll realtime BYO R2 sync job progress (cookie session only)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Snapshot progres job } }
+      responses: { "200": { description: Job progress snapshot } }
 
   /api/v1/me/byo-storage/jobs/{id}/cancel:
     post:
-      summary: Batalkan job sync BYO R2 yang sedang berjalan (cookie session + X-CSRF-Token)
+      summary: Cancel a running BYO R2 sync job (cookie session + X-CSRF-Token)
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Job dibatalkan } }
+      responses: { "200": { description: Job cancelled } }
+
+  /api/v1/billing/plans:
+    get:
+      summary: Public active subscription tiers, standalone BYO R2 one-time add-on pricing, and donation limits
+      security: []
+      responses: { "200": { description: Billing plans and BYO add-on metadata } }
+
+  /api/v1/billing/channels:
+    get:
+      summary: Active payment channels enabled on this server (e.g. QRIS Direct, Mayar V2)
+      security: []
+      responses: { "200": { description: Payment channel list } }
+
+  /api/v1/billing/checkout:
+    post:
+      summary: Create a checkout order for a subscription tier, one-time BYO R2 unlock (`kind: byo_unlock`), or voluntary donation
+      responses:
+        "201": { description: Checkout order created }
+        "400": { description: Invalid order request }
+        "409": { description: Duplicate purchase or active plan conflict }
+
+  /api/v1/billing/subscription:
+    get:
+      summary: Current account subscription status, tier expiry, and permanent/temporary BYO R2 status
+      responses: { "200": { description: Subscription status } }
+
+  /api/v1/billing/orders:
+    get:
+      summary: Billing order history for the active account
+      responses: { "200": { description: Order list } }
+
+  /api/v1/billing/orders/{id}:
+    get:
+      summary: Single billing order detail and payment instructions
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Order detail } }
+
+  /api/v1/billing/orders/{id}/confirm:
+    post:
+      summary: Submit manual transfer confirmation for a pending QRIS Direct order
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Confirmation recorded } }
+
+  /api/v1/billing/orders/{id}/cancel:
+    post:
+      summary: Cancel an unpaid pending order
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Order cancelled } }
+
+  /api/v1/stats:
+    get:
+      summary: "(Owner-only, cookie session) Global playback statistics across all clients and active listener count"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: [all, day, week, month, year], default: day } }
+      responses:
+        "200": { description: Global admin playback statistics }
+        "403": { description: Owner session required }
 
   /api/v1/users/{id}/quota:
     patch:
-      summary: "(Owner-only, cookie session + X-CSRF-Token) Atur tier, batas kuota GB, dan unlock BYO R2 satu akun"
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update user tier, Vault GB quota, and BYO R2 override"
       security: [{ sessionCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
-        "200": { description: Kuota & tier akun diperbarui }
-        "403": { description: Khusus owner melalui sesi cookie }
+        "200": { description: Account quota and tier updated }
+        "403": { description: Owner session required }
+
+  /api/v1/admin/billing/config:
+    get:
+      summary: "(Owner-only, cookie session) Read payment provider and BYO R2 one-time unlock configuration"
+      security: [{ sessionCookie: [] }]
+      responses: { "200": { description: Billing config } }
+    put:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update payment provider and BYO R2 one-time unlock configuration"
+      security: [{ sessionCookie: [] }]
+      responses: { "200": { description: Billing config saved } }
 
   /api/v1/me/email/request:
     post:
-      summary: Kirim kode OTP 6 digit untuk menautkan atau memverifikasi alamat email
+      summary: Send a 6-digit OTP to link or verify an email address
       responses:
-        "200": { description: Kode OTP dikirim ke pending_email }
-        "400": { description: Format email tidak valid atau sudah terverifikasi }
-        "409": { description: Email sudah diverifikasi oleh akun lain }
-        "429": { description: Terlalu banyak permintaan }
-        "502": { description: Pengiriman SMTP relay gagal }
-        "503": { description: SMTP relay belum dikonfigurasi }
+        "200": { description: OTP sent to pending_email }
+        "400": { description: Invalid email or already verified }
+        "409": { description: Email already verified by another account }
+        "429": { description: Too many requests }
+        "502": { description: SMTP relay delivery failed }
+        "503": { description: SMTP relay not configured }
 
   /api/v1/me/email/confirm:
     post:
-      summary: Konfirmasi kode OTP 6 digit untuk mengaktifkan email terverifikasi
+      summary: Confirm the 6-digit OTP to verify the pending email address
       responses:
-        "200": { description: Email berhasil diverifikasi }
-        "400": { description: Kode salah atau kedaluwarsa }
-        "409": { description: Email sudah diverifikasi oleh akun lain }
-        "429": { description: Terlalu banyak percobaan salah }
+        "200": { description: Email verified }
+        "400": { description: Invalid or expired code }
+        "409": { description: Email already verified by another account }
+        "429": { description: Too many failed attempts }
 
   /api/v1/me/email/pending:
     delete:
-      summary: Batalkan permintaan perubahan/verifikasi email yang tertunda
+      summary: Cancel a pending email verification request
       responses:
-        "200": { description: Permintaan pending email dibatalkan }
+        "200": { description: Pending email request cancelled }
 
   /api/v1/me/password/code:
     post:
-      summary: Kirim kode OTP 6 digit untuk konfirmasi ganti kata sandi ke email terverifikasi
+      summary: Send a 6-digit confirmation OTP to the verified email before changing password
       responses:
-        "200": { description: Kode konfirmasi dikirim }
-        "400": { description: Email belum diverifikasi }
-        "429": { description: Terlalu banyak permintaan }
-        "502": { description: Pengiriman SMTP relay gagal }
-        "503": { description: SMTP relay belum dikonfigurasi }
-
-  /api/v1/password-reset/request:
-    post:
-      summary: Ajukan kode OTP reset kata sandi via email terverifikasi (respons netral anti-enumerasi)
-      responses:
-        "200": { description: Jika email terdaftar dan terverifikasi, kode reset telah dikirim }
-        "400": { description: Format email tidak valid }
-        "429": { description: Terlalu banyak permintaan }
-        "503": { description: SMTP relay belum dikonfigurasi }
+        "200": { description: Confirmation code sent }
+        "400": { description: Email not verified }
+        "429": { description: Too many requests }
+        "502": { description: SMTP relay delivery failed }
+        "503": { description: SMTP relay not configured }
 
   /api/v1/me/username/check:
     get:
-      summary: Cek validitas & ketersediaan username baru untuk akun aktif
+      summary: Check validity and availability of a new username
       parameters:
         - name: username
           in: query
           required: true
           schema: { type: string }
       responses:
-        "200": { description: Status ketersediaan username (username, valid, available, unchanged, reason) }
-        "429": { description: Terlalu banyak pengecekan }
+        "200": { description: Username availability status (username, valid, available, unchanged, reason) }
+        "429": { description: Too many checks }
 
   /api/v1/me/username:
     patch:
-      summary: Ubah username akun aktif (user_id acak tetap permanen) dengan verifikasi kata sandi saat ini
+      summary: Change the active account's username (requires current password verification)
       responses:
-        "200": { description: Username berhasil diperbarui }
-        "400": { description: Format username tidak valid }
-        "403": { description: Kata sandi saat ini salah }
-        "409": { description: Username sudah dipakai }
-        "429": { description: Terlalu banyak percobaan kata sandi salah }
+        "200": { description: Username updated }
+        "400": { description: Invalid username format }
+        "403": { description: Current password incorrect }
+        "409": { description: Username already taken }
+        "429": { description: Too many failed password attempts }
+
+  /api/v1/password-reset/request:
+    post:
+      summary: Request a password reset OTP via verified email (neutral anti-enumeration response)
+      security: []
+      responses:
+        "200": { description: Neutral acknowledgement }
+        "400": { description: Invalid email format }
+        "429": { description: Too many requests }
+        "503": { description: SMTP relay not configured }
 
   /api/v1/password-reset/confirm:
     post:
-      summary: Reset kata sandi memakai kode OTP 6 digit dan cabut seluruh sesi lama
+      summary: Reset password using a 6-digit OTP and revoke all existing sessions
+      security: []
       responses:
-        "200": { description: Kata sandi berhasil direset }
-        "400": { description: Email/kode tidak valid atau kata sandi terlalu pendek }
-        "429": { description: Terlalu banyak percobaan gagal }
+        "200": { description: Password reset }
+        "400": { description: Invalid email/code or password too short }
+        "429": { description: Too many failed attempts }

@@ -27,7 +27,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'lang.label': 'Language',
 
     'hero.title': 'Private storage and lossless playback for FLAC and ALAC',
-    'hero.lead': 'Upload your own audio files to Cloudflare R2 or a private BYO R2 bucket, index metadata automatically, and stream without transcoding across web, desktop, Android, OpenSubsonic, and the BitChord addon.',
+    'hero.lead': 'Upload your own audio files to Cloudflare R2 or a private BYO R2 bucket, index metadata automatically, and stream without transcoding across web, desktop, Android, OpenSubsonic, and the external addon listener.',
     'hero.cta_primary': 'Create Account',
     'hero.cta_pricing': 'View Pricing',
     'hero.cta_login': 'Already have an account',
@@ -85,7 +85,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'clients.mob_dd': 'USB-OTG Direct UAC1/UAC2 bit-perfect output, 10-band GEQ, PEQ, AutoEQ, and MediaStore offline export.',
     'clients.sub_dt': 'OpenSubsonic',
     'clients.sub_dd': '/rest/* endpoint with dedicated tokens for compatible third-party clients.',
-    'clients.addon_dt': 'BitChord Addon',
+    'clients.addon_dt': 'External Addon',
     'clients.addon_dd': 'Dedicated listener on port :8081 using bks_live_* keys (Global catalog only).',
     'clients.cap_home': 'Home',
     'clients.cap_player': 'Player',
@@ -184,7 +184,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'privacy.t2': '2. How data is used',
     'privacy.p2': 'Data is used strictly to authenticate accounts, index personal libraries, calculate quotas and listening statistics for the account holder, secure HMAC-signed streaming, and verify payments. BANKSAL does not sell personal data to third parties.',
     'privacy.t3': '3. Isolation and security',
-    'privacy.p3': 'Personal Vault and BYO R2 files are scoped to their owner and never exposed through the BitChord addon listener (:8081). Stream Worker URLs expire automatically and rely on per-request HMAC signatures.',
+    'privacy.p3': 'Personal Vault and BYO R2 files are scoped to their owner and never exposed through the external addon listener (:8081). Stream Worker URLs expire automatically and rely on per-request HMAC signatures.',
     'privacy.t4': '4. Deletion and contact',
     'privacy.p4': 'Users may delete Vault files directly inside the app or request account and data deletion by emailing admin@banksal.my.id.',
 
@@ -227,7 +227,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'lang.label': 'Bahasa',
 
     'hero.title': 'Penyimpanan dan pemutar musik pribadi untuk file FLAC dan ALAC',
-    'hero.lead': 'Unggah koleksi audio milik sendiri ke Cloudflare R2 atau bucket R2 pribadi, indeks metadata otomatis, lalu putar tanpa transcode lewat web, desktop, Android, OpenSubsonic, dan addon BitChord.',
+    'hero.lead': 'Unggah koleksi audio milik sendiri ke Cloudflare R2 atau bucket R2 pribadi, indeks metadata otomatis, lalu putar tanpa transcode lewat web, desktop, Android, OpenSubsonic, dan listener addon eksternal.',
     'hero.cta_primary': 'Buat Akun',
     'hero.cta_pricing': 'Lihat Harga',
     'hero.cta_login': 'Sudah punya akun',
@@ -285,7 +285,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'clients.mob_dd': 'USB-OTG Direct UAC1/UAC2 bit-perfect, 10-band GEQ, PEQ, AutoEQ, dan ekspor offline MediaStore.',
     'clients.sub_dt': 'OpenSubsonic',
     'clients.sub_dd': 'Endpoint /rest/* memakai token terpisah untuk klien kompatibel.',
-    'clients.addon_dt': 'Addon BitChord',
+    'clients.addon_dt': 'Addon Eksternal',
     'clients.addon_dd': 'Listener port :8081 dengan kunci bks_live_* (katalog Global saja).',
     'clients.cap_home': 'Beranda',
     'clients.cap_player': 'Pemutar',
@@ -384,7 +384,7 @@ const DICT: Record<Lang, Record<string, string>> = {
     'privacy.t2': '2. Penggunaan data',
     'privacy.p2': 'Data digunakan untuk menjalankan autentikasi, mengindeks pustaka pribadi, menghitung kuota dan statistik dengar pengguna sendiri, mengamankan streaming bertanda tangan, serta memproses verifikasi pembayaran. BANKSAL tidak menjual data pribadi pengguna kepada pihak ketiga.',
     'privacy.t3': '3. Isolasi dan keamanan',
-    'privacy.p3': 'File di Vault pribadi dan BYO R2 diisolasi per pemilik akun dan tidak terekspos ke listener addon BitChord (:8081). URL stream Worker memakai tanda tangan HMAC dengan masa berlaku terbatas.',
+    'privacy.p3': 'File di Vault pribadi dan BYO R2 diisolasi per pemilik akun dan tidak terekspos ke listener addon eksternal (:8081). URL stream Worker memakai tanda tangan HMAC dengan masa berlaku terbatas.',
     'privacy.t4': '4. Penghapusan data dan kontak',
     'privacy.p4': 'Pengguna dapat menghapus file Vault langsung dari aplikasi atau meminta penghapusan akun dan data terkait melalui email ke admin@banksal.my.id.',
 

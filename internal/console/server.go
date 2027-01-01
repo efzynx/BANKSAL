@@ -1,6 +1,6 @@
-// Package console berisi mux listener API konsol (BANKSAL_PORTAL_ADDR):
-// endpoint JSON /api/v1/* untuk SPA Svelte 5, /api/status untuk BitChord,
-// dan /healthz. UI SSR/HTMX lama telah dihapus pada Fase 6 migrasi.
+// Package console provides the HTTP mux for BANKSAL_PORTAL_ADDR:
+// JSON API endpoints (/api/v1/*) for the Svelte 5 console and native clients,
+// public status (/api/status), OpenSubsonic (/rest/*), and /healthz.
 package console
 
 import (

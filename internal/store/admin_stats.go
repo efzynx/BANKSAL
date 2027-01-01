@@ -738,7 +738,7 @@ type ActiveDeviceStat struct {
 
 // GetUserRecentDevices returns recent per-device activity strictly for userID
 // across play_history (grouped by source_client) and addon_stream_events (grouped
-// by key_id so the user sees which BitChord API key played).
+// by key_id so the user sees which external addon API key played).
 func GetUserRecentDevices(db *sql.DB, userID, sinceUnix int64) ([]ActiveDeviceStat, error) {
 	if db == nil || userID <= 0 {
 		return nil, nil
