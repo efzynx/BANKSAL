@@ -4,6 +4,7 @@
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ModalDialog from './ModalDialog.svelte';
   import ToggleSwitch from './ToggleSwitch.svelte';
+  import UnsavedChangesBar from './UnsavedChangesBar.svelte';
   import {
     api,
     ApiError,
@@ -23,10 +24,24 @@
   let loading = $state(true);
   let saving = $state(false);
   let decoding = $state(false);
+  let decodeSeq = 0;
   let errorMsg = $state('');
+  let txErrorMsg = $state('');
   let savedMsg = $state('');
 
+  interface BillingDraft {
+    mayarEnabled: boolean;
+    qrisEnabled: boolean;
+    qrisPayload: string;
+    qrisUniqueCode: boolean;
+    qrisTTL: number;
+    qrisInjectMeta: boolean;
+    byoEnabled: boolean;
+    byoPriceIDR: number;
+  }
+
   let cfg = $state<ApiAdminBillingConfigResponse | null>(null);
+  let initial = $state<BillingDraft | null>(null);
   let mayarEnabled = $state(true);
   let qrisEnabled = $state(false);
   let qrisPayload = $state('');
@@ -35,6 +50,24 @@
   let qrisInjectMeta = $state(false);
   let byoEnabled = $state(false);
   let byoPriceIDR = $state(0);
+
+  let changedCount = $derived.by(() => {
+    if (!initial) return 0;
+    let count = 0;
+    if (mayarEnabled !== initial.mayarEnabled) count++;
+    if (qrisEnabled !== initial.qrisEnabled) count++;
+    if (qrisPayload.trim() !== initial.qrisPayload) count++;
+    if (qrisUniqueCode !== initial.qrisUniqueCode) count++;
+    const ttlRaw = String(qrisTTL ?? '').trim();
+    if (ttlRaw === '' || Number(ttlRaw) !== initial.qrisTTL) count++;
+    if (qrisInjectMeta !== initial.qrisInjectMeta) count++;
+    if (byoEnabled !== initial.byoEnabled) count++;
+    const priceRaw = String(byoPriceIDR ?? '').trim();
+    if (priceRaw === '' || Number(priceRaw) !== initial.byoPriceIDR) count++;
+    return count;
+  });
+  let dirty = $derived(changedCount > 0);
+  let qrisPayloadDirty = $derived(Boolean(initial) && qrisPayload.trim() !== initial!.qrisPayload);
 
   let transactions = $state<ApiAdminBillingOrder[]>([]);
   let txFilter = $state<'review' | 'all'>('review');
@@ -99,34 +132,79 @@
   }
 
   function applyConfig(next: ApiAdminBillingConfigResponse) {
+    decodeSeq++;
+    decoding = false;
     cfg = next;
-    mayarEnabled = next.mayar_enabled;
-    qrisEnabled = next.qris_manual_enabled;
-    qrisPayload = next.qris_static_payload ?? '';
-    qrisUniqueCode = next.qris_unique_code;
-    qrisTTL = next.qris_ttl_minutes || 15;
-    qrisInjectMeta = Boolean(next.qris_inject_meta);
-    byoEnabled = Boolean(next.byo_enabled);
-    byoPriceIDR = next.byo_price_idr ?? 0;
+    const snap: BillingDraft = {
+      mayarEnabled: Boolean(next.mayar_enabled),
+      qrisEnabled: Boolean(next.qris_manual_enabled),
+      qrisPayload: (next.qris_static_payload ?? '').trim(),
+      qrisUniqueCode: Boolean(next.qris_unique_code),
+      qrisTTL: next.qris_ttl_minutes || 15,
+      qrisInjectMeta: Boolean(next.qris_inject_meta),
+      byoEnabled: Boolean(next.byo_enabled),
+      byoPriceIDR: Math.max(0, Math.round(Number(next.byo_price_idr) || 0)),
+    };
+    initial = snap;
+    mayarEnabled = snap.mayarEnabled;
+    qrisEnabled = snap.qrisEnabled;
+    qrisPayload = snap.qrisPayload;
+    qrisUniqueCode = snap.qrisUniqueCode;
+    qrisTTL = snap.qrisTTL;
+    qrisInjectMeta = snap.qrisInjectMeta;
+    byoEnabled = snap.byoEnabled;
+    byoPriceIDR = snap.byoPriceIDR;
     pendingReviewCount = next.pending_review_count ?? 0;
     onPendingCountChange?.(pendingReviewCount);
+  }
+
+  function resetChanges() {
+    if (!initial) return;
+    decodeSeq++;
+    decoding = false;
+    mayarEnabled = initial.mayarEnabled;
+    qrisEnabled = initial.qrisEnabled;
+    qrisPayload = initial.qrisPayload;
+    qrisUniqueCode = initial.qrisUniqueCode;
+    qrisTTL = initial.qrisTTL;
+    qrisInjectMeta = initial.qrisInjectMeta;
+    byoEnabled = initial.byoEnabled;
+    byoPriceIDR = initial.byoPriceIDR;
+    errorMsg = '';
+    savedMsg = '';
   }
 
   async function loadAll() {
     loading = true;
     errorMsg = '';
+    txErrorMsg = '';
     try {
-      const [cfgRes, txRes] = await Promise.all([
+      const [cfgResult, txResult] = await Promise.allSettled([
         api.getAdminBillingConfig(),
         api.listAdminBilling(),
       ]);
-      applyConfig(cfgRes);
-      transactions = txRes.transactions ?? [];
-      pendingReviewCount = txRes.pending_review_count ?? cfgRes.pending_review_count ?? 0;
-      onPendingCountChange?.(pendingReviewCount);
-    } catch (err) {
-      errorMsg =
-        err instanceof ApiError ? err.detail || err.message : tr('Failed to load payment configuration.', 'Gagal memuat konfigurasi pembayaran.');
+      if (cfgResult.status === 'fulfilled') {
+        applyConfig(cfgResult.value);
+      } else {
+        const err = cfgResult.reason;
+        errorMsg =
+          err instanceof ApiError
+            ? err.detail || err.message
+            : tr('Failed to load payment configuration.', 'Gagal memuat konfigurasi pembayaran.');
+      }
+      if (txResult.status === 'fulfilled') {
+        transactions = txResult.value.transactions ?? [];
+        pendingReviewCount =
+          txResult.value.pending_review_count ??
+          (cfgResult.status === 'fulfilled' ? cfgResult.value.pending_review_count ?? 0 : 0);
+        onPendingCountChange?.(pendingReviewCount);
+      } else {
+        const err = txResult.reason;
+        txErrorMsg =
+          err instanceof ApiError
+            ? err.detail || err.message
+            : tr('Failed to load transactions.', 'Gagal memuat riwayat transaksi.');
+      }
     } finally {
       loading = false;
     }
@@ -140,17 +218,33 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
+    const op = ++decodeSeq;
     decoding = true;
     errorMsg = '';
     savedMsg = '';
     try {
       const decoded = await decodeQRISImageFile(file);
+      if (op !== decodeSeq) return;
       qrisPayload = decoded;
-      showToast(tr('QRIS image decoded. Click Save Payment Settings to apply.', 'Foto QRIS berhasil dibaca. Klik Simpan Konfigurasi untuk menerapkan.'), 'success');
+      const matchesSaved = Boolean(initial) && decoded.trim() === initial!.qrisPayload;
+      if (matchesSaved) {
+        showToast(
+          tr('QRIS image matches the currently saved configuration.', 'Foto QRIS sama dengan konfigurasi yang sudah tersimpan.'),
+          'info',
+        );
+      } else {
+        showToast(
+          tr('QRIS image decoded. Click Save below to apply.', 'Foto QRIS berhasil dibaca. Klik Simpan di bawah untuk menerapkan.'),
+          'success',
+        );
+      }
     } catch (err) {
+      if (op !== decodeSeq) return;
       errorMsg = err instanceof Error ? err.message : tr('Failed to read QRIS image.', 'Gagal membaca foto QRIS.');
     } finally {
-      decoding = false;
+      if (op === decodeSeq) {
+        decoding = false;
+      }
       input.value = '';
     }
   }
@@ -194,16 +288,16 @@
   }
 
   async function refreshTransactions() {
+    txErrorMsg = '';
     try {
       const txRes = await api.listAdminBilling();
       transactions = txRes.transactions ?? [];
       pendingReviewCount = txRes.pending_review_count ?? 0;
       onPendingCountChange?.(pendingReviewCount);
     } catch (err) {
-      showToast(
-        err instanceof ApiError ? err.detail || err.message : tr('Failed to reload transactions.', 'Gagal memuat ulang transaksi.'),
-        'error',
-      );
+      txErrorMsg =
+        err instanceof ApiError ? err.detail || err.message : tr('Failed to reload transactions.', 'Gagal memuat ulang transaksi.');
+      showToast(txErrorMsg, 'error');
     }
   }
 
@@ -261,7 +355,21 @@
   {#if loading}
     <div class="loading-shell">{tr('Loading payment settings...', 'Memuat pengaturan pembayaran...')}</div>
   {:else}
-    <form class="bp-form" onsubmit={saveConfig}>
+    {#if !initial}
+      <section class="setting-card">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg">{tr('Unable to load payment settings', 'Gagal memuat pengaturan pembayaran')}</h2>
+            <p class="t-label-sm muted">{tr('Retry loading the current server configuration before making edits.', 'Muat ulang konfigurasi server saat ini sebelum melakukan perubahan.')}</p>
+          </div>
+          <button type="button" class="btn btn--secondary btn--sm" onclick={loadAll}>
+            <Icon name="refresh" size={14} />
+            <span>{tr('Retry', 'Coba lagi')}</span>
+          </button>
+        </div>
+      </section>
+    {:else}
+    <form id="form-billing-settings" class="bp-form" onsubmit={saveConfig}>
       <section class="setting-card" aria-labelledby="bp-providers-title">
         <div class="setting-card__head">
           <div class="card__text">
@@ -364,7 +472,11 @@
             placeholder="00020101021126..."
           ></textarea>
           <span class="t-label-sm muted">
-            {tr('After uploading or pasting, click', 'Setelah di-upload atau ditempel, klik')} <strong>{tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</strong> {tr('to validate CRC-16 and read the merchant name.', 'untuk memvalidasi CRC-16 dan membaca nama merchant.')}
+            {#if qrisPayloadDirty}
+              {tr('Click', 'Klik')} <strong>{tr('Save', 'Simpan')}</strong> {tr('in the bar below to validate CRC-16 and apply this QRIS payload.', 'di bilah bawah untuk memvalidasi CRC-16 dan menerapkan payload QRIS ini.')}
+            {:else}
+              {tr('Upload a new QRIS image or edit the EMVCo string to update the active merchant QR.', 'Upload foto QRIS baru atau ubah string EMVCo untuk memperbarui QR merchant aktif.')}
+            {/if}
           </span>
         </label>
 
@@ -414,13 +526,6 @@
             />
           </div>
         </div>
-
-        <div class="bp-save-row">
-          <button type="submit" class="btn btn--primary" disabled={saving}>
-            <Icon name="check" size={15} />
-            <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</span>
-          </button>
-        </div>
       </section>
 
       <section class="setting-card" aria-labelledby="bp-byo-title">
@@ -429,7 +534,7 @@
             <h2 class="t-title-lg" id="bp-byo-title">{tr('BYO R2 One-Time Unlock', 'Add-On BYO R2 Sekali Bayar')}</h2>
             <p class="t-label-sm muted">{tr('Sell permanent Bring Your Own Cloudflare R2 access as a standalone one-time purchase independent of monthly or yearly subscription tiers.', 'Jual akses Bring Your Own Cloudflare R2 permanen secara sekali bayar terpisah dari langganan tier bulanan atau tahunan.')}</p>
           </div>
-          <span class="icon-tile icon-tile--sm"><Icon name="cloud_upload" size={17} /></span>
+          <span class="icon-tile icon-tile--sm"><Icon name="cloud" size={17} /></span>
         </div>
 
         <div class="bp-qris-opts">
@@ -472,14 +577,9 @@
           </div>
         </div>
 
-        <div class="bp-save-row">
-          <button type="submit" class="btn btn--primary" disabled={saving}>
-            <Icon name="check" size={15} />
-            <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</span>
-          </button>
-        </div>
       </section>
     </form>
+    {/if}
 
     <section class="setting-card" aria-labelledby="bp-tx-title">
       <div class="setting-card__head">
@@ -513,7 +613,9 @@
         </div>
       </div>
 
-      {#if filteredTx.length === 0}
+      {#if txErrorMsg}
+        <Alert kind="error" text={txErrorMsg} />
+      {:else if filteredTx.length === 0}
         <p class="t-body-sm muted">
           {txFilter === 'review'
             ? tr('No Direct QRIS transactions are awaiting verification.', 'Tidak ada transaksi QRIS Mandiri yang menunggu verifikasi.')
@@ -607,6 +709,10 @@
         </div>
       {/if}
     </section>
+
+    {#if dirty}
+      <UnsavedChangesBar form="form-billing-settings" {changedCount} {saving} onDiscard={resetChanges} />
+    {/if}
   {/if}
 
   <ConfirmDialog
@@ -684,7 +790,6 @@
   .bp-textarea { width: 100%; resize: vertical; font-size: 0.82rem; line-height: 1.45; }
   .bp-qris-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
   .bp-price-box { min-width: 170px; }
-  .bp-save-row { display: flex; justify-content: flex-end; margin-top: 8px; }
   .bp-tx-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .bp-table td { vertical-align: middle; font-size: 0.86rem; }
   .bp-uniq { margin-left: 6px; font-size: 0.74rem; color: #f59e0b; font-weight: 600; }

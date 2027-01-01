@@ -7,6 +7,7 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import AdminBillingPanel from '../components/AdminBillingPanel.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
+  import UnsavedChangesBar from '../components/UnsavedChangesBar.svelte';
   import {
     api,
     ApiError,
@@ -121,6 +122,7 @@
   let invalidField = $state<string | null>(null);
   let savedFeedback = $state('');
   let activeSection = $state<SectionTab>('all');
+  let pendingTabSwitch = $state<SectionTab | null>(null);
   let pendingReviewCount = $state(0);
 
   const DEFAULT_TIER_TEMPLATES: ApiTierTemplates = {
@@ -573,6 +575,24 @@
   function showSection(tab: SectionTab): boolean {
     return activeSection === 'all' || activeSection === tab;
   }
+
+  function selectSection(tab: SectionTab) {
+    if (tab === activeSection) return;
+    if (tab === 'billing' && dirty) {
+      pendingTabSwitch = tab;
+      return;
+    }
+    activeSection = tab;
+  }
+
+  function confirmDiscardAndSwitch() {
+    const target = pendingTabSwitch;
+    pendingTabSwitch = null;
+    resetChanges();
+    if (target) {
+      activeSection = target;
+    }
+  }
 </script>
 
 <AppShell nav="admin" active="pengaturan">
@@ -582,22 +602,6 @@
       <p class="t-body-md muted">
         {tr('Configure quotas, server limits, public registration, and subscription tiers.', 'Atur kuota, batas server, pendaftaran publik, dan izin tiap tier.')}
       </p>
-    </div>
-    <div class="set-head-actions only-desktop">
-      {#if dirty}
-        <button type="button" class="btn btn--secondary" onclick={resetChanges} disabled={saving}>
-          {tr('Discard', 'Batalkan')}
-        </button>
-      {/if}
-      <button
-        type="submit"
-        class="btn btn--primary"
-        form="form-pengaturan"
-        disabled={saving || loading}
-      >
-        <Icon name="check" size={15} />
-        <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Changes', 'Simpan Perubahan')}</span>
-      </button>
     </div>
   </div>
 
@@ -611,6 +615,19 @@
 
   {#if loading}
     <div class="loading-shell">{tr('Loading settings...', 'Memuat pengaturan...')}</div>
+  {:else if !initial}
+    <section class="setting-card">
+      <div class="setting-card__head">
+        <div class="card__text">
+          <h2 class="t-title-lg">{tr('Unable to load settings', 'Gagal memuat pengaturan')}</h2>
+          <p class="t-label-sm muted">{tr('Retry loading the current server configuration before making edits.', 'Muat ulang konfigurasi server saat ini sebelum melakukan perubahan.')}</p>
+        </div>
+        <button type="button" class="btn btn--secondary btn--sm" onclick={load}>
+          <Icon name="refresh" size={14} />
+          <span>{tr('Retry', 'Coba lagi')}</span>
+        </button>
+      </div>
+    </section>
   {:else}
     <div class="set-layout">
       <!-- Ergonomic Sticky Sidebar: Categories + Live Server Snapshot + Quick Presets -->
@@ -629,7 +646,7 @@
               class="set-side-tab"
               class:is-active={activeSection === item.id}
               aria-selected={activeSection === item.id}
-              onclick={() => (activeSection = item.id as SectionTab)}
+              onclick={() => selectSection(item.id as SectionTab)}
             >
               <Icon name={item.icon} size={16} />
               <span>{item.label}</span>
@@ -1005,32 +1022,8 @@
             {/if}
 
             {#if dirty}
-              <div class="set-save-bar" role="status" aria-live="polite">
-                <div class="set-save-bar__info">
-                  <span class="set-dirty-dot"></span>
-                  <span>
-                    {tr(
-                      `You have unsaved changes (${changedCount}).`,
-                      `Ada perubahan yang belum disimpan (${changedCount}).`,
-                    )}
-                  </span>
-                </div>
-                <div class="set-save-bar__actions">
-                  <button type="button" class="btn btn--secondary btn--sm" onclick={resetChanges} disabled={saving}>
-                    {tr('Discard', 'Batalkan')}
-                  </button>
-                  <button type="submit" class="btn btn--primary btn--sm" disabled={saving}>
-                    <Icon name="check" size={14} />
-                    <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save', 'Simpan')}</span>
-                  </button>
-                </div>
-              </div>
+              <UnsavedChangesBar {changedCount} {saving} onDiscard={resetChanges} />
             {/if}
-
-            <button type="submit" class="btn btn--primary btn--block only-mobile cta-end" disabled={saving}>
-              <Icon name="check" size={15} />
-              <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Changes', 'Simpan Perubahan')}</span>
-            </button>
           </form>
         {/if}
       </div>
@@ -1208,6 +1201,20 @@
       </div>
     </form>
   </ModalDialog>
+
+  <ConfirmDialog
+    open={Boolean(pendingTabSwitch)}
+    title={tr('Discard unsaved settings?', 'Batalkan perubahan pengaturan?')}
+    message={tr(
+      'You have unsaved General Settings changes. Switching to Payments will discard them unless you stay and save first.',
+      'Ada perubahan Pengaturan Umum yang belum disimpan. Berpindah ke Pembayaran akan membatalkannya kecuali Anda tetap di sini dan menyimpan terlebih dahulu.',
+    )}
+    confirmLabel={tr('Discard & Switch', 'Batalkan & Pindah')}
+    onConfirm={confirmDiscardAndSwitch}
+    onCancel={() => {
+      pendingTabSwitch = null;
+    }}
+  />
 
   <ConfirmDialog
     open={Boolean(tierDeleteTarget)}

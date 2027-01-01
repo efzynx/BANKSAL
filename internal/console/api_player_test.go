@@ -325,6 +325,69 @@ func TestAPIPlayerHybridAndPersonalCollections(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("add global track to playlist = %d", resp.StatusCode)
 	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/playlists/"+plResp.Playlist.ID, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get playlist = %d %s", resp.StatusCode, body)
+	}
+	var plDetail struct {
+		Tracks []struct {
+			ID               string `json:"id"`
+			PlaylistPosition *int   `json:"playlist_position"`
+		} `json:"tracks"`
+	}
+	if err := json.Unmarshal([]byte(body), &plDetail); err != nil {
+		t.Fatalf("decode playlist detail: %v", err)
+	}
+	if len(plDetail.Tracks) != 1 || plDetail.Tracks[0].PlaylistPosition == nil || *plDetail.Tracks[0].PlaylistPosition != 0 {
+		t.Fatalf("expected playlist_position=0 for first track, got %+v", plDetail.Tracks)
+	}
+	// Make Bob's track temporarily public, insert at pos 0 (shifting tr-g1 to pos 1) via a fresh playlist,
+	// then turn Bob's track private again and verify playlist_position preserves the persisted DB position (1).
+	if _, err := h.db.Exec(`UPDATE tracks SET visibility = 'public_stream' WHERE id = 'tr-b1'`); err != nil {
+		t.Fatalf("publish tr-b1: %v", err)
+	}
+	resp, body = cAlice.do(http.MethodPost, "/api/v1/playlists", map[string]any{"name": "Position Test"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create pos playlist = %d %s", resp.StatusCode, body)
+	}
+	var posPlResp struct {
+		Playlist struct {
+			ID string `json:"id"`
+		} `json:"playlist"`
+	}
+	_ = json.Unmarshal([]byte(body), &posPlResp)
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/playlists/"+posPlResp.Playlist.ID+"/tracks", map[string]any{"track_id": "tr-b1"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add public tr-b1 = %d", resp.StatusCode)
+	}
+	resp, _ = cAlice.do(http.MethodPost, "/api/v1/playlists/"+posPlResp.Playlist.ID+"/tracks", map[string]any{"track_id": "tr-g1"}, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add tr-g1 at pos 1 = %d", resp.StatusCode)
+	}
+	if _, err := h.db.Exec(`UPDATE tracks SET visibility = 'private' WHERE id = 'tr-b1'`); err != nil {
+		t.Fatalf("hide tr-b1: %v", err)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/playlists/"+posPlResp.Playlist.ID, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get filtered playlist = %d %s", resp.StatusCode, body)
+	}
+	plDetail.Tracks = nil
+	if err := json.Unmarshal([]byte(body), &plDetail); err != nil {
+		t.Fatalf("decode filtered playlist detail: %v", err)
+	}
+	if len(plDetail.Tracks) != 1 || plDetail.Tracks[0].ID != "tr-g1" || plDetail.Tracks[0].PlaylistPosition == nil || *plDetail.Tracks[0].PlaylistPosition != 1 {
+		t.Fatalf("expected hidden pos 0 to preserve playlist_position=1 for tr-g1, got %+v", plDetail.Tracks)
+	}
+	resp, _ = cAlice.do(http.MethodDelete, "/api/v1/playlists/"+posPlResp.Playlist.ID+"/tracks/1", nil, cAlice.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete tr-g1 by persisted position 1 = %d", resp.StatusCode)
+	}
+	resp, body = cAlice.do(http.MethodGet, "/api/v1/playlists/"+posPlResp.Playlist.ID, nil, nil)
+	plDetail.Tracks = nil
+	_ = json.Unmarshal([]byte(body), &plDetail)
+	if len(plDetail.Tracks) != 0 {
+		t.Fatalf("expected tr-g1 removed after deleting persisted position 1, got %+v", plDetail.Tracks)
+	}
 	resp, _ = cAlice.do(http.MethodPost, "/api/v1/playlists/"+plResp.Playlist.ID+"/tracks", map[string]any{"track_id": "tr-b1"}, cAlice.csrfHeader())
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("add bob track to alice playlist = %d, mau 404", resp.StatusCode)

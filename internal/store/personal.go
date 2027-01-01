@@ -285,11 +285,30 @@ func ReplacePlaylistTracks(db *sql.DB, userID int64, playlistID string, trackIDs
 	return tx.Commit()
 }
 
-// ListPlaylistTracks mengembalikan seluruh track di playlist milik userID sesuai
-// urutan position, tetap memfilter isolasi keamanan track.
-func ListPlaylistTracks(db *sql.DB, userID int64, playlistID string) ([]Track, error) {
+// PlaylistTrackEntry menyimpan satu baris playlist beserta posisi persistennya di DB.
+type PlaylistTrackEntry struct {
+	Position int
+	Track    Track
+}
+
+type prefixScanner struct {
+	s      scanner
+	prefix []any
+}
+
+func (p prefixScanner) Scan(dest ...any) error {
+	all := make([]any, 0, len(p.prefix)+len(dest))
+	all = append(all, p.prefix...)
+	all = append(all, dest...)
+	return p.s.Scan(all...)
+}
+
+// ListPlaylistTrackEntries mengembalikan seluruh track yang terlihat userID beserta
+// posisi persisten pt.position masing-masing (agar penghapusan tidak meleset ketika
+// ada track lain yang tersembunyi karena berubah menjadi privat).
+func ListPlaylistTrackEntries(db *sql.DB, userID int64, playlistID string) ([]PlaylistTrackEntry, error) {
 	if db == nil {
-		return nil, errors.New("store: ListPlaylistTracks: db nil")
+		return nil, errors.New("store: ListPlaylistTrackEntries: db nil")
 	}
 	if _, err := GetPlaylist(db, userID, playlistID); err != nil {
 		return nil, err
@@ -300,7 +319,7 @@ func ListPlaylistTracks(db *sql.DB, userID int64, playlistID string) ([]Track, e
 	args = append(args, scopeArgs...)
 
 	rows, err := db.Query(`
-		SELECT `+trackColumnsQualified+`
+		SELECT pt.position, `+trackColumnsQualified+`
 		FROM playlist_tracks pt
 		JOIN tracks ON tracks.id = pt.track_id
 		WHERE pt.playlist_id = ? AND `+whereScope+`
@@ -310,15 +329,30 @@ func ListPlaylistTracks(db *sql.DB, userID int64, playlistID string) ([]Track, e
 		return nil, fmt.Errorf("store: daftar track playlist %s: %w", playlistID, err)
 	}
 	defer rows.Close()
-	var out []Track
+	var out []PlaylistTrackEntry
 	for rows.Next() {
-		t, err := scanTrack(rows)
+		var pos int
+		t, err := scanTrack(prefixScanner{s: rows, prefix: []any{&pos}})
 		if err != nil {
 			return nil, fmt.Errorf("store: scan track playlist: %w", err)
 		}
-		out = append(out, *t)
+		out = append(out, PlaylistTrackEntry{Position: pos, Track: *t})
 	}
 	return out, rows.Err()
+}
+
+// ListPlaylistTracks mengembalikan seluruh track di playlist milik userID sesuai
+// urutan position, tetap memfilter isolasi keamanan track.
+func ListPlaylistTracks(db *sql.DB, userID int64, playlistID string) ([]Track, error) {
+	entries, err := ListPlaylistTrackEntries(db, userID, playlistID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Track, len(entries))
+	for i, e := range entries {
+		out[i] = e.Track
+	}
+	return out, nil
 }
 
 // ---- Favorit (Liked Tracks) -----------------------------------------------
