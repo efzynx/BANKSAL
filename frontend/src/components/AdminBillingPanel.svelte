@@ -33,6 +33,8 @@
   let qrisUniqueCode = $state(true);
   let qrisTTL = $state(15);
   let qrisInjectMeta = $state(false);
+  let byoEnabled = $state(false);
+  let byoPriceIDR = $state(0);
 
   let transactions = $state<ApiAdminBillingOrder[]>([]);
   let txFilter = $state<'review' | 'all'>('review');
@@ -104,6 +106,8 @@
     qrisUniqueCode = next.qris_unique_code;
     qrisTTL = next.qris_ttl_minutes || 15;
     qrisInjectMeta = Boolean(next.qris_inject_meta);
+    byoEnabled = Boolean(next.byo_enabled);
+    byoPriceIDR = next.byo_price_idr ?? 0;
     pendingReviewCount = next.pending_review_count ?? 0;
     onPendingCountChange?.(pendingReviewCount);
   }
@@ -165,6 +169,8 @@
         qris_unique_code: qrisUniqueCode,
         qris_ttl_minutes: Number(qrisTTL),
         qris_inject_meta: qrisInjectMeta,
+        byo_enabled: byoEnabled,
+        byo_price_idr: Math.max(0, Math.round(Number(byoPriceIDR) || 0)),
       });
       applyConfig(res);
       savedMsg = tr('Payment settings saved and active immediately.', 'Konfigurasi pembayaran disimpan dan langsung aktif.');
@@ -416,6 +422,63 @@
           </button>
         </div>
       </section>
+
+      <section class="setting-card" aria-labelledby="bp-byo-title">
+        <div class="setting-card__head">
+          <div class="card__text">
+            <h2 class="t-title-lg" id="bp-byo-title">{tr('BYO R2 One-Time Unlock', 'Add-On BYO R2 Sekali Bayar')}</h2>
+            <p class="t-label-sm muted">{tr('Sell permanent Bring Your Own Cloudflare R2 access as a standalone one-time purchase independent of monthly or yearly subscription tiers.', 'Jual akses Bring Your Own Cloudflare R2 permanen secara sekali bayar terpisah dari langganan tier bulanan atau tahunan.')}</p>
+          </div>
+          <span class="icon-tile icon-tile--sm"><Icon name="cloud_upload" size={17} /></span>
+        </div>
+
+        <div class="bp-qris-opts">
+          <div class="set-row">
+            <div class="set-row__text">
+              <span class="setting__label">{tr('Enable one-time BYO R2 add-on', 'Aktifkan pembelian BYO R2 sekali bayar')}</span>
+              <p class="setting__hint">
+                {tr('When enabled, any member (including Free tier) can purchase lifetime BYO R2 access on the Plans page. Access persists even if a subscription expires.', 'Saat aktif, semua member (termasuk tier Free) dapat membeli akses BYO R2 seumur hidup di halaman Paket. Akses tetap aktif walau langganan berakhir.')}
+              </p>
+            </div>
+            <ToggleSwitch
+              id="bp-byo-enabled"
+              bind:checked={byoEnabled}
+              ariaLabel={tr('Enable one-time BYO R2 add-on', 'Aktifkan pembelian BYO R2 sekali bayar')}
+              stateText={byoEnabled ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+            />
+          </div>
+
+          <div class="set-row">
+            <div class="set-row__text">
+              <label class="setting__label" for="bp-byo-price">{tr('One-time price (IDR)', 'Harga sekali bayar (IDR)')}</label>
+              <p class="setting__hint" id="bp-byo-price-hint">
+                {tr('Set between Rp10.000 and Rp10.000.000. Buyers pay once via any active payment provider.', 'Atur antara Rp10.000 sampai Rp10.000.000. Pembeli cukup bayar sekali melalui provider pembayaran yang aktif.')}
+              </p>
+            </div>
+            <div class="number-box set-num bp-price-box">
+              <span class="number-box__unit">Rp</span>
+              <input
+                id="bp-byo-price"
+                name="byo_price_idr"
+                type="number"
+                inputmode="numeric"
+                min={0}
+                max={cfg?.byo_max_price_idr ?? 10_000_000}
+                step={1000}
+                aria-describedby="bp-byo-price-hint"
+                bind:value={byoPriceIDR}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="bp-save-row">
+          <button type="submit" class="btn btn--primary" disabled={saving}>
+            <Icon name="check" size={15} />
+            <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Payment Settings', 'Simpan Konfigurasi Pembayaran')}</span>
+          </button>
+        </div>
+      </section>
     </form>
 
     <section class="setting-card" aria-labelledby="bp-tx-title">
@@ -477,7 +540,13 @@
                 <tr>
                   <td class="mono">{tx.id}</td>
                   <td>{tx.username ? `@${tx.username}` : `#${tx.user_id}`}</td>
-                  <td>{tx.kind === 'donation' ? tr('Donation', 'Donasi') : `${tx.tier_slug || '-'} (${tx.billing_period || '-'})`}</td>
+                  <td>
+                    {tx.kind === 'donation'
+                      ? tr('Donation', 'Donasi')
+                      : tx.kind === 'byo_unlock'
+                        ? tr('BYO R2 Lifetime', 'BYO R2 Seumur Hidup')
+                        : `${tx.tier_slug || '-'} (${tx.billing_period || '-'})`}
+                  </td>
                   <td>{tx.provider === 'qris_manual' ? tr('Direct QRIS', 'QRIS Mandiri') : 'Mayar V2'}</td>
                   <td>
                     <strong>{fmtIDR(tx.amount_idr)}</strong>
@@ -614,6 +683,7 @@
   .bp-upload-actions { display: flex; gap: 8px; align-items: center; }
   .bp-textarea { width: 100%; resize: vertical; font-size: 0.82rem; line-height: 1.45; }
   .bp-qris-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .bp-price-box { min-width: 170px; }
   .bp-save-row { display: flex; justify-content: flex-end; margin-top: 8px; }
   .bp-tx-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .bp-table td { vertical-align: middle; font-size: 0.86rem; }

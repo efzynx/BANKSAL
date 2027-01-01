@@ -187,4 +187,119 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 	if resCfgM.StatusCode != http.StatusForbidden {
 		t.Fatalf("member PUT billing config = %d, mau 403", resCfgM.StatusCode)
 	}
+
+	// Validasi konfigurasi add-on BYO R2 sekali bayar di admin billing config + plans API.
+	badBYOResp, badBYOBody := owner2.do(http.MethodPut, "/api/v1/admin/billing/config",
+		map[string]any{"byo_enabled": true, "byo_price_idr": 0}, owner2.csrfHeader())
+	if badBYOResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("BYO enabled harga 0 = %d %s, mau 400", badBYOResp.StatusCode, badBYOBody)
+	}
+	okBYOResp, okBYOBody := owner2.do(http.MethodPut, "/api/v1/admin/billing/config",
+		map[string]any{"byo_enabled": true, "byo_price_idr": 149_000}, owner2.csrfHeader())
+	if okBYOResp.StatusCode != http.StatusOK || !strings.Contains(okBYOBody, `"byo_enabled":true`) || !strings.Contains(okBYOBody, `"byo_price_idr":149000`) {
+		t.Fatalf("valid BYO config = %d %s", okBYOResp.StatusCode, okBYOBody)
+	}
+	plansBYOResp, plansBYOBody := owner2.do(http.MethodGet, "/api/v1/billing/plans", nil, nil)
+	if plansBYOResp.StatusCode != http.StatusOK || !strings.Contains(plansBYOBody, `"price_idr":149000`) || !strings.Contains(plansBYOBody, `"billing_period":"once"`) {
+		t.Fatalf("plans byo_addon = %d %s", plansBYOResp.StatusCode, plansBYOBody)
+	}
+}
+
+func TestAPIBillingBYOOneTimeCheckoutAndSubscriptionStatus(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/payment-channels":
+			_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"config":[{"name":"QRIS","status":true,"type":"qris","code":"QRIS"}]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/invoices/create":
+			_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"id":"inv-byo","transactionId":"tx-byo","link":"https://sandbox.myr.id/invoices/inv-byo","expiredAt":1900000000000}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/transactions/tx-byo":
+			_, _ = w.Write([]byte(`{"statusCode":200,"messages":"success","data":{"id":"tx-byo","amount":149000,"status":"paid"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mock.Close()
+
+	db, err := store.Open(t.TempDir() + "/byo_bill.db")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := store.SaveBillingConfig(db, store.BillingRuntimeConfig{
+		MayarEnabled: true,
+		BYOEnabled:   true,
+		BYOPriceIDR:  149_000,
+	}); err != nil {
+		t.Fatalf("save billing config: %v", err)
+	}
+
+	uA, err := store.CreateUser(db, store.CreateUserInput{Username: "byobuyer", Password: "password1234", Role: store.RoleMember})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	_ = store.UpdateUserProfile(db, uA.ID, "BYO Buyer", "", "byo@example.com")
+	_, plainA, _ := store.CreateAPIToken(db, uA.ID, "Desktop", "player")
+
+	billSvc := billing.NewService(billing.ServiceConfig{
+		DB:     db,
+		Client: billing.NewClient(billing.ClientConfig{APIKey: "k", BaseURL: mock.URL}),
+	})
+	ts := httptest.NewServer(console.NewWithOptions(db, nil, console.Options{Billing: billSvc}))
+	defer ts.Close()
+
+	// Checkout BYO one-time harus memakai harga server (149000), bukan nominal dari klien (1000).
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/billing/checkout",
+		strings.NewReader(`{"kind":"byo_unlock","amount_idr":1000,"channel_code":"qris","mobile":"081234567890"}`))
+	req.Header.Set("Authorization", "Bearer "+plainA)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("checkout req: %v", err)
+	}
+	var chk struct {
+		Order billing.OrderView `json:"order"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&chk)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusCreated || chk.Order.AmountIDR != 149_000 || chk.Order.Kind != store.BillingKindBYOUnlock {
+		t.Fatalf("checkout BYO = %d %+v", res.StatusCode, chk)
+	}
+
+	// Poll order -> settle -> byo_purchased & byo_permanent aktif di /billing/subscription.
+	reqPoll, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/billing/orders/"+chk.Order.ID, nil)
+	reqPoll.Header.Set("Authorization", "Bearer "+plainA)
+	resPoll, err := http.DefaultClient.Do(reqPoll)
+	if err != nil {
+		t.Fatalf("poll req: %v", err)
+	}
+	var polled struct {
+		Order billing.OrderView `json:"order"`
+	}
+	_ = json.NewDecoder(resPoll.Body).Decode(&polled)
+	_ = resPoll.Body.Close()
+	if resPoll.StatusCode != http.StatusOK || polled.Order.Status != store.BillingStatusPaid {
+		t.Fatalf("poll BYO = %d %+v", resPoll.StatusCode, polled)
+	}
+
+	reqSub, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/billing/subscription", nil)
+	reqSub.Header.Set("Authorization", "Bearer "+plainA)
+	resSub, err := http.DefaultClient.Do(reqSub)
+	if err != nil {
+		t.Fatalf("sub req: %v", err)
+	}
+	var subDoc struct {
+		BYOActive      bool   `json:"byo_active"`
+		BYOPurchased   bool   `json:"byo_purchased"`
+		BYOPurchasedAt int64  `json:"byo_purchased_at"`
+		BYOPermanent   bool   `json:"byo_permanent"`
+		BYOSource      string `json:"byo_source"`
+	}
+	_ = json.NewDecoder(resSub.Body).Decode(&subDoc)
+	_ = resSub.Body.Close()
+	if resSub.StatusCode != http.StatusOK || !subDoc.BYOActive || !subDoc.BYOPurchased || subDoc.BYOPurchasedAt <= 0 || !subDoc.BYOPermanent || subDoc.BYOSource != "lifetime" {
+		t.Fatalf("subscription BYO status = %d %+v", resSub.StatusCode, subDoc)
+	}
 }

@@ -1599,10 +1599,16 @@
     </div>
 
     {#if !byoActive}
-      <Alert
-        kind="warning"
-        text={tr('Bring Your Own Cloudflare R2 (BYO R2) is not enabled on your account yet. Contact an admin to unlock BYO R2.', 'Fitur Bring Your Own Cloudflare R2 (BYO R2) belum diaktifkan pada akunmu. Hubungi admin untuk mengaktifkan unlock BYO R2.')}
-      />
+      <div class="vault-quota-warning">
+        <p class="t-body-md">
+          {tr('Bring Your Own Cloudflare R2 (BYO R2) is not enabled on your account yet. Unlock lifetime BYO R2 access on the Plans page or contact an admin.', 'Fitur Bring Your Own Cloudflare R2 (BYO R2) belum aktif pada akunmu. Buka akses BYO R2 seumur hidup di halaman Paket atau hubungi admin.')}
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn--primary btn--sm" onclick={() => navigate('/app/paket')}>
+            {tr('Unlock BYO R2', 'Buka Akses BYO R2')}
+          </button>
+        </div>
+      </div>
     {/if}
 
     <div class="portal-split">

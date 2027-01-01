@@ -33,6 +33,9 @@ type apiUserDetail struct {
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
 	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
 	BYOActive         bool   `json:"byo_active"`
+	BYOPurchased      bool   `json:"byo_purchased"`
+	BYOPurchasedAt    int64  `json:"byo_purchased_at,omitempty"`
+	BYOSource         string `json:"byo_source,omitempty"`
 	BYOExpiresAt      *int64 `json:"byo_expires_at,omitempty"`
 	Disabled          bool   `json:"disabled"`
 	CreatedAt         int64  `json:"created_at"`
@@ -75,8 +78,11 @@ func (s *server) toAPIUserDetail(u *store.User, selfID int64) apiUserDetail {
 		QuotaUnlimited:    u.IsOwner() || tierDef.VaultUnlimited,
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
-		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),
+		BYOStorageEnabled: u.BYOStorageEnabled || u.BYOPurchasedAt > 0 || u.IsOwner(),
 		BYOActive:         u.BYOActive(nowUnix),
+		BYOPurchased:      u.BYOPurchasedAt > 0,
+		BYOPurchasedAt:    u.BYOPurchasedAt,
+		BYOSource:         u.BYOSource(tierDef.BYOEnabled, nowUnix),
 		BYOExpiresAt:      u.BYOExpiresAt,
 		Disabled:          row.Disabled,
 		CreatedAt:         row.CreatedAt,
@@ -254,8 +260,12 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 	if body.BYOStorageEnabled != nil {
 		v := *body.BYOStorageEnabled
 		patch.BYOStorageEnabled = &v
+		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
+			var nilPtr *int64
+			patch.BYOExpiresAt = &nilPtr
+		}
 	} else if patch.Tier != nil && !targetUser.IsOwner() {
-		v := targetTierDef.BYOEnabled
+		v := targetTierDef.BYOEnabled || targetUser.BYOPurchasedAt > 0
 		patch.BYOStorageEnabled = &v
 		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
 			var nilPtr *int64

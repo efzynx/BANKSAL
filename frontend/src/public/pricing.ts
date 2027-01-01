@@ -18,11 +18,18 @@ interface BillingPlan {
   vault_unlimited: boolean;
 }
 
+interface BillingBYOAddon {
+  enabled: boolean;
+  price_idr: number;
+  billing_period?: string;
+}
+
 interface BillingPlansResponse {
   billing_enabled: boolean;
   active_providers?: string[];
   donation_min_idr?: number;
   donation_max_idr?: number;
+  byo_addon?: BillingBYOAddon;
   plans?: BillingPlan[];
 }
 
@@ -84,6 +91,7 @@ function renderPlanCards(
   compact: boolean,
   lang: Lang,
   shouldAnimate: boolean,
+  byoAddonEnabled = false,
 ) {
   container.replaceChildren();
 
@@ -128,7 +136,13 @@ function renderPlanCards(
       list.append(makeEl('li', undefined, t(plan.can_stream ? 'pricing.stream_on' : 'pricing.stream_off', lang)));
     }
     list.append(makeEl('li', undefined, t(plan.can_download ? 'pricing.dl_on' : 'pricing.dl_off', lang)));
-    list.append(makeEl('li', undefined, t(plan.byo_enabled ? 'pricing.byo_on' : 'pricing.byo_off', lang)));
+    list.append(
+      makeEl(
+        'li',
+        undefined,
+        t(plan.byo_enabled ? 'pricing.byo_on' : byoAddonEnabled ? 'pricing.byo_addon_hint' : 'pricing.byo_off', lang),
+      ),
+    );
     article.append(list);
 
     if (!compact) {
@@ -155,11 +169,53 @@ function renderPlanCards(
   }
 }
 
+function renderBYOAddonCard(
+  slot: HTMLElement | null,
+  addon: BillingBYOAddon | undefined,
+  billingEnabled: boolean,
+  lang: Lang,
+) {
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!addon?.enabled || !addon.price_idr || addon.price_idr <= 0) {
+    slot.hidden = true;
+    return;
+  }
+  slot.hidden = false;
+  const article = makeEl('article', 'card pr-card pr-card--byo');
+  const head = makeEl('div', 'pr-card__head');
+  head.append(makeEl('span', 'tier-chip tier-chip--emerald', t('pricing.byo_badge', lang)));
+  head.append(makeEl('h3', 't-display-sm', fmtIDR(addon.price_idr)));
+  head.append(makeEl('span', 't-label-sm muted', t('pricing.byo_once', lang)));
+  article.append(head);
+  article.append(makeEl('p', 't-body-sm muted', t('pricing.byo_desc', lang)));
+
+  const list = makeEl('ul', 'pr-list');
+  list.append(makeEl('li', undefined, t('pricing.byo_f1', lang)));
+  list.append(makeEl('li', undefined, t('pricing.byo_f2', lang)));
+  list.append(makeEl('li', undefined, t('pricing.byo_f3', lang)));
+  article.append(list);
+
+  const btn = makeEl(
+    'a',
+    'btn btn--primary btn--block',
+    billingEnabled ? `${t('pricing.byo_cta', lang)} — ${fmtIDR(addon.price_idr)}` : t('pricing.disabled_btn', lang),
+  );
+  btn.href = '/app/paket';
+  if (!billingEnabled) {
+    btn.setAttribute('aria-disabled', 'true');
+  }
+  article.append(btn);
+  slot.append(article);
+  bindCardHover(slot.querySelectorAll<HTMLElement>('.pr-card'));
+}
+
 async function initPricing() {
   const container = document.querySelector<HTMLElement>('[data-plans-grid]');
   if (!container) return;
 
   const compact = container.dataset.plansMode === 'summary';
+  const byoSlot = document.querySelector<HTMLElement>('[data-byo-addon]');
   const statusEl = document.querySelector<HTMLElement>('[data-billing-status]');
   const donationEl = document.querySelector<HTMLElement>('[data-donation-range]');
   const channelsEl = document.querySelector<HTMLElement>('[data-channels-list]');
@@ -167,6 +223,7 @@ async function initPricing() {
 
   let currentPeriod: 'monthly' | 'yearly' = 'monthly';
   let loadedPlans: BillingPlan[] = [];
+  let loadedBYOAddon: BillingBYOAddon | undefined;
   let loadedEnabled = false;
   let donationMin = 0;
   let donationMax = 0;
@@ -218,22 +275,26 @@ async function initPricing() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as BillingPlansResponse;
     loadedPlans = data.plans ?? [];
+    loadedBYOAddon = data.byo_addon;
     loadedEnabled = Boolean(data.billing_enabled);
     donationMin = data.donation_min_idr ?? 0;
     donationMax = data.donation_max_idr ?? 0;
 
     const lang = getLang();
-    renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true);
+    renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true, Boolean(loadedBYOAddon?.enabled));
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
     syncMetaText(lang);
   } catch {
     const snap = readSnapshotFallback();
     if (snap && Array.isArray(snap.plans) && snap.plans.length > 0) {
       loadedPlans = snap.plans;
+      loadedBYOAddon = snap.byo_addon;
       loadedEnabled = Boolean(snap.billing_enabled);
       donationMin = snap.donation_min_idr ?? 0;
       donationMax = snap.donation_max_idr ?? 0;
       const lang = getLang();
-      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, false);
+      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, false, Boolean(loadedBYOAddon?.enabled));
+      if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
       syncMetaText(lang);
     } else if (!container.hasChildNodes()) {
       const card = makeEl('div', 'card');
@@ -253,7 +314,7 @@ async function initPricing() {
         b.setAttribute('aria-selected', String(active));
       }
       if (loadedPlans.length > 0) {
-        renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, getLang(), true);
+        renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, getLang(), true, Boolean(loadedBYOAddon?.enabled));
       }
     });
   }
@@ -261,8 +322,9 @@ async function initPricing() {
   window.addEventListener('banksal:lang', (ev) => {
     const lang = (ev as CustomEvent<Lang>).detail || getLang();
     if (loadedPlans.length > 0) {
-      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true);
+      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true, Boolean(loadedBYOAddon?.enabled));
     }
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
     syncMetaText(lang);
   });
 

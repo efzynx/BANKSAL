@@ -1050,6 +1050,12 @@ table {
   gap: 13px;
   padding: clamp(20px, 1.8vw, 26px);
 }
+.pr-byo-slot {
+  margin-top: clamp(16px, 1.8vw, 24px);
+}
+.pr-card--byo {
+  border-color: color-mix(in srgb, #34d399 42%, var(--border, rgba(255, 255, 255, 0.14)));
+}
 .pr-card:hover {
   border-color: var(--accent);
   box-shadow: var(--shadow-frame), var(--shadow-inset);

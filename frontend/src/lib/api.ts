@@ -28,6 +28,9 @@ export interface ApiUser {
   storage_used_bytes?: number;
   byo_storage_enabled?: boolean;
   byo_active?: boolean;
+  byo_purchased?: boolean;
+  byo_purchased_at?: number;
+  byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
 }
 
 export interface ApiServerInfo {
@@ -167,6 +170,9 @@ export interface ApiMeOverview {
     badge_color: TierBadgeColor;
     source: string;
     byo_active: boolean;
+    byo_purchased?: boolean;
+    byo_purchased_at?: number;
+    byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
   };
   subscription: {
     tier_slug: string;
@@ -182,6 +188,8 @@ export interface ApiMeOverview {
     quota_bytes: number;
     unlimited: boolean;
     byo_active: boolean;
+    byo_purchased?: boolean;
+    byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
   };
   usage: {
     tracks_today: number;
@@ -238,6 +246,9 @@ export interface ApiUserDetail {
   storage_used_bytes?: number;
   byo_storage_enabled?: boolean;
   byo_active?: boolean;
+  byo_purchased?: boolean;
+  byo_purchased_at?: number;
+  byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
   byo_expires_at?: number | null;
   disabled: boolean;
   created_at: number;
@@ -743,6 +754,9 @@ export interface ApiVaultQuota {
   remaining_bytes: number;
   byo_enabled: boolean;
   byo_active: boolean;
+  byo_purchased?: boolean;
+  byo_purchased_at?: number;
+  byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
   byo_expires_at?: number | null;
   byo_storages?: ApiBYOStorageSummary[];
 }
@@ -1796,6 +1810,10 @@ export interface ApiAdminBillingConfigResponse {
   qris_unique_code: boolean;
   qris_ttl_minutes: number;
   qris_inject_meta: boolean;
+  byo_enabled: boolean;
+  byo_price_idr: number;
+  byo_min_price_idr?: number;
+  byo_max_price_idr?: number;
   pending_review_count: number;
 }
 
@@ -1806,6 +1824,14 @@ export interface ApiAdminBillingConfigInput {
   qris_unique_code?: boolean;
   qris_ttl_minutes?: number;
   qris_inject_meta?: boolean;
+  byo_enabled?: boolean;
+  byo_price_idr?: number;
+}
+
+export interface ApiBillingBYOAddon {
+  enabled: boolean;
+  price_idr: number;
+  billing_period: 'once';
 }
 
 export interface ApiBillingPlan {
@@ -1829,6 +1855,7 @@ export interface ApiBillingPlansResponse {
   active_providers?: string[];
   donation_min_idr: number;
   donation_max_idr: number;
+  byo_addon?: ApiBillingBYOAddon;
   plans: ApiBillingPlan[];
 }
 
@@ -1863,7 +1890,7 @@ export interface ApiBillingInstrument {
 export interface ApiBillingOrder {
   id: string;
   provider?: string;
-  kind: 'subscription' | 'donation';
+  kind: 'subscription' | 'byo_unlock' | 'donation';
   tier_slug?: string;
   billing_period?: 'monthly' | 'yearly' | 'once';
   base_amount_idr?: number;
@@ -1893,7 +1920,7 @@ export interface ApiAdminBillingOrder extends ApiBillingOrder {
 }
 
 export interface ApiBillingCheckoutInput {
-  kind: 'subscription' | 'donation';
+  kind: 'subscription' | 'byo_unlock' | 'donation';
   tier_slug?: string;
   billing_period?: 'monthly' | 'yearly' | 'once';
   amount_idr?: number;
@@ -1926,5 +1953,10 @@ export interface ApiBillingSubscriptionResponse {
   tier_source: 'manual' | 'subscription';
   access_active: boolean;
   in_grace: boolean;
+  byo_active?: boolean;
+  byo_purchased?: boolean;
+  byo_purchased_at?: number;
+  byo_permanent?: boolean;
+  byo_source?: 'owner' | 'lifetime' | 'tier' | 'manual' | 'none';
   subscription: ApiBillingSubscription | null;
 }

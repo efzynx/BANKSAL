@@ -6,6 +6,7 @@
   import {
     api,
     ApiError,
+    type ApiBillingBYOAddon,
     type ApiBillingChannel,
     type ApiBillingOrder,
     type ApiBillingPlan,
@@ -20,6 +21,7 @@
   let errorMsg = $state('');
   let billingEnabled = $state(false);
   let plans = $state<ApiBillingPlan[]>([]);
+  let byoAddon = $state<ApiBillingBYOAddon | null>(null);
   let channels = $state<ApiBillingChannel[]>([]);
   let subInfo = $state<ApiBillingSubscriptionResponse | null>(null);
   let orders = $state<ApiBillingOrder[]>([]);
@@ -144,6 +146,7 @@
       ]);
       billingEnabled = planRes.billing_enabled;
       plans = planRes.plans ?? [];
+      byoAddon = planRes.byo_addon ?? null;
       donationMin = planRes.donation_min_idr || 10_000;
       donationMax = planRes.donation_max_idr || 10_000_000;
       channels = chanRes.channels ?? [];
@@ -194,6 +197,33 @@
     checkoutOpen = true;
   }
 
+  let byoPermanent = $derived(Boolean(subInfo?.byo_permanent || subInfo?.is_owner || subInfo?.byo_purchased));
+  let byoViaTierOnly = $derived(Boolean(!byoPermanent && subInfo?.byo_source === 'tier'));
+
+  function startBYOCheckout() {
+    if (!session.authenticated) {
+      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
+      return;
+    }
+    if (!byoAddon?.enabled || byoAddon.price_idr <= 0 || byoPermanent) {
+      return;
+    }
+    if (activeOrder) {
+      reopenOrder(activeOrder);
+      showToast(tr('Complete or cancel your active transaction first.', 'Selesaikan atau batalkan transaksi aktif terlebih dahulu.'), 'info');
+      return;
+    }
+    errorMsg = '';
+    checkoutOrder = null;
+    checkoutTarget = {
+      kind: 'byo_unlock',
+      title: tr('BYO R2 Storage (Lifetime Unlock)', 'BYO R2 Storage (Akses Seumur Hidup)'),
+      billing_period: 'once',
+      amount_idr: byoAddon.price_idr,
+    };
+    checkoutOpen = true;
+  }
+
   function startDonationCheckout() {
     if (!session.authenticated) {
       navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
@@ -240,7 +270,12 @@
   function reopenOrder(ord: ApiBillingOrder) {
     checkoutTarget = {
       kind: ord.kind,
-      title: ord.kind === 'donation' ? tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL') : `${tr('Plan', 'Paket')} ${ord.tier_slug || ''}`,
+      title:
+        ord.kind === 'donation'
+          ? tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL')
+          : ord.kind === 'byo_unlock'
+            ? tr('BYO R2 Storage (Lifetime Unlock)', 'BYO R2 Storage (Akses Seumur Hidup)')
+            : `${tr('Plan', 'Paket')} ${ord.tier_slug || ''}`,
       tier_slug: ord.tier_slug,
       billing_period: ord.billing_period,
       amount_idr: ord.amount_idr,
@@ -253,8 +288,8 @@
 {#snippet pricingContent()}
   <div class="page-head">
     <div class="page-head__text">
-      <h1 class="t-display-lg">{tr('Plans & Support', 'Paket & Donasi')}</h1>
-      <p class="t-body-lg muted">{tr('Choose a subscription for expanded Vault & BYO R2 storage, or support BANKSAL with a voluntary contribution.', 'Pilih langganan berperiode untuk kuota Vault & BYO R2, atau dukung lewat donasi sukarela.')}</p>
+      <h1 class="t-display-lg">{tr('Plans & Support', 'Paket & Add-On')}</h1>
+      <p class="t-body-lg muted">{tr('Choose a subscription for Server Vault & Global quota, unlock BYO R2 permanently with a one-time payment, or support BANKSAL.', 'Pilih langganan untuk kuota Vault Server & Global, buka BYO R2 seumur hidup dengan sekali bayar, atau dukung BANKSAL.')}</p>
     </div>
     {#if !session.authenticated}
       <button type="button" class="btn btn--primary" onclick={() => navigate('/masuk?next=%2Fapp%2Fpaket')}>
@@ -341,7 +376,16 @@
               <li><Icon name="check" size={14} /> Vault {plan.vault_unlimited ? 'Unlimited' : `${plan.vault_quota_gb} GB`}</li>
               <li><Icon name="check" size={14} /> {tr('Streaming', 'Stream')} {plan.can_stream ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
               <li><Icon name="check" size={14} /> {tr('Offline Downloads', 'Download Offline')} {plan.can_download ? tr('Enabled', 'Aktif') : tr('Disabled', 'Nonaktif')}</li>
-              <li><Icon name="check" size={14} /> BYO R2 {plan.byo_enabled ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')}</li>
+              <li>
+                <Icon name="check" size={14} />
+                {#if plan.byo_enabled}
+                  {tr('BYO R2 Included', 'BYO R2 Termasuk')}
+                {:else if byoAddon?.enabled}
+                  {tr('BYO R2 via One-Time Add-On', 'BYO R2 via Add-On Sekali Bayar')}
+                {:else}
+                  {tr('BYO R2 Locked', 'BYO R2 Terkunci')}
+                {/if}
+              </li>
               {#if plan.exempt_stream_quota}
                 <li><Icon name="check" size={14} /> {tr('Exempt from daily streaming quota', 'Bebas kuota streaming harian')}</li>
               {/if}
@@ -390,43 +434,98 @@
           <p class="muted">{tr('No paid plans are currently enabled.', 'Belum ada paket berbayar yang diaktifkan oleh admin.')}</p>
         </div>
       {/each}
+    </div>
 
-      <div class="pr-col">
-        <article class="card pr-card pr-card--donation">
-          <div class="pr-card__head">
-            <span class="tier-chip tier-chip--rose">{tr('Supporter', 'Donatur Sukarela')}</span>
-            <h2 class="t-display-sm">{tr('Support BANKSAL', 'Dukung BANKSAL')}</h2>
-            <span class="t-label-sm muted">{tr('One-time contribution (does not change tier)', 'Pembayaran sekali (tidak mengubah tier)')}</span>
-          </div>
-          <div class="pr-presets">
-            {#each DONATION_PRESETS as amt (amt)}
+    <section class="pr-addons-section" aria-labelledby="pr-addons-title">
+      <div class="pr-addons-head">
+        <h2 class="t-title-lg" id="pr-addons-title">{tr('One-Time Add-Ons & Support', 'Add-On Sekali Bayar & Donasi')}</h2>
+        <p class="t-body-sm muted">{tr('Independent of monthly or yearly billing cycles.', 'Terpisah dari siklus langganan bulanan maupun tahunan.')}</p>
+      </div>
+
+      <div class="pr-addons-grid">
+        {#if byoAddon?.enabled && byoAddon.price_idr > 0}
+          <div class="pr-col">
+            <article class="card pr-card pr-card--byo">
+              <header class="pr-card__head">
+                <span class="tier-chip tier-chip--emerald">{tr('One-Time Add-On', 'Add-On Sekali Bayar')}</span>
+                <h3 class="t-display-sm">{fmtIDR(byoAddon.price_idr)}</h3>
+                <span class="t-label-sm muted">{tr('pay once · lifetime access (no renewal)', 'bayar sekali · aktif seumur hidup (tanpa perpanjangan)')}</span>
+              </header>
+              <p class="t-body-sm muted">
+                {tr('Connect your own Cloudflare R2 bucket on any tier — including Free — and keep it permanently even if a subscription ends.', 'Hubungkan bucket Cloudflare R2 milik Anda pada tier apa pun — termasuk Free — dan tetap aktif permanen meski langganan berakhir.')}
+              </p>
+              <ul class="pr-list">
+                <li><Icon name="check" size={14} /> {tr('Unlimited storage using your own Cloudflare R2 bucket', 'Penyimpanan tanpa batas kuota server memakai bucket R2 Anda')}</li>
+                <li><Icon name="check" size={14} /> {tr('Credentials encrypted at rest with AES-256-GCM', 'Kredensial terenkripsi dengan AES-256-GCM')}</li>
+                <li><Icon name="check" size={14} /> {tr('Works across Web, Desktop, Android & OpenSubsonic', 'Berfungsi di Web, Desktop, Android & OpenSubsonic')}</li>
+                <li><Icon name="check" size={14} /> {tr('Stays unlocked forever even on Free tier', 'Tetap aktif seumur hidup meski di tier Free')}</li>
+              </ul>
               <button
                 type="button"
-                class="btn btn--secondary btn--sm"
-                class:is-picked={donationAmount === amt}
-                onclick={() => (donationAmount = amt)}
+                class="btn btn--primary btn--block"
+                disabled={!billingEnabled || byoPermanent}
+                onclick={startBYOCheckout}
               >
-                {fmtIDR(amt)}
+                {#if byoPermanent}
+                  {tr('BYO R2 Unlocked', 'BYO R2 Sudah Aktif')}
+                {:else if byoViaTierOnly}
+                  {tr(`Keep Permanently — ${fmtIDR(byoAddon.price_idr)}`, `Miliki Permanen — ${fmtIDR(byoAddon.price_idr)}`)}
+                {:else}
+                  {tr(`Unlock BYO R2 — ${fmtIDR(byoAddon.price_idr)}`, `Buka BYO R2 — ${fmtIDR(byoAddon.price_idr)}`)}
+                {/if}
               </button>
-            {/each}
+            </article>
+            <div class="pr-card__note-slot">
+              {#if subInfo?.is_owner}
+                <p class="pr-card__note t-label-sm muted">{tr('Included permanently with owner account.', 'Aktif permanen untuk akun owner.')}</p>
+              {:else if subInfo?.byo_purchased}
+                <p class="pr-card__note t-label-sm muted">{tr(`Lifetime access unlocked on ${fmtDate(subInfo.byo_purchased_at)}.`, `Akses seumur hidup aktif sejak ${fmtDate(subInfo.byo_purchased_at)}.`)}</p>
+              {:else if byoPermanent}
+                <p class="pr-card__note t-label-sm muted">{tr('Granted permanently by administrator.', 'Diberikan permanen oleh admin.')}</p>
+              {:else if byoViaTierOnly}
+                <p class="pr-card__note t-label-sm muted">{tr('Currently included in your active tier. Buy once to keep it permanently after expiry.', 'Saat ini ikut aktif dari tier Anda. Beli sekali agar tetap aktif permanen setelah langganan berakhir.')}</p>
+              {/if}
+            </div>
           </div>
-          <label class="field">
-            <span class="field__label field__label--sm">{tr('Amount (IDR)', 'Nominal (IDR)')}</span>
-            <input class="input" type="number" min={donationMin} max={donationMax} step="1000" bind:value={donationAmount} />
-          </label>
-          <button
-            type="button"
-            class="btn btn--secondary btn--block"
-            disabled={!billingEnabled}
-            onclick={startDonationCheckout}
-          >
-            <Icon name="favorite" size={14} />
-            <span>{tr('Send Support', 'Kirim Donasi')}</span>
-          </button>
-        </article>
-        <div class="pr-card__note-slot" aria-hidden="true"></div>
+        {/if}
+
+        <div class="pr-col">
+          <article class="card pr-card pr-card--donation">
+            <header class="pr-card__head">
+              <span class="tier-chip tier-chip--rose">{tr('Supporter', 'Donatur Sukarela')}</span>
+              <h3 class="t-display-sm">{tr('Support BANKSAL', 'Dukung BANKSAL')}</h3>
+              <span class="t-label-sm muted">{tr('One-time contribution (does not change tier)', 'Pembayaran sekali (tidak mengubah tier)')}</span>
+            </header>
+            <div class="pr-presets">
+              {#each DONATION_PRESETS as amt (amt)}
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--sm"
+                  class:is-picked={donationAmount === amt}
+                  onclick={() => (donationAmount = amt)}
+                >
+                  {fmtIDR(amt)}
+                </button>
+              {/each}
+            </div>
+            <label class="field" for="pr-donation-amount">
+              <span class="field__label field__label--sm">{tr('Amount (IDR)', 'Nominal (IDR)')}</span>
+              <input id="pr-donation-amount" name="donation_amount" class="input" type="number" inputmode="numeric" min={donationMin} max={donationMax} step="1000" bind:value={donationAmount} />
+            </label>
+            <button
+              type="button"
+              class="btn btn--secondary btn--block"
+              disabled={!billingEnabled}
+              onclick={startDonationCheckout}
+            >
+              <Icon name="favorite" size={14} />
+              <span>{tr(`Send Support — ${fmtIDR(Number(donationAmount) || 0)}`, `Kirim Donasi — ${fmtIDR(Number(donationAmount) || 0)}`)}</span>
+            </button>
+          </article>
+          <div class="pr-card__note-slot" aria-hidden="true"></div>
+        </div>
       </div>
-    </div>
+    </section>
 
     {#if session.authenticated && orders.length > 0}
       <section class="card" style="margin-top:20px;">
@@ -448,7 +547,13 @@
               {#each orders as ord (ord.id)}
                 <tr>
                   <td class="mono">{ord.id}</td>
-                  <td>{ord.kind === 'donation' ? tr('Donation', 'Donasi') : `${ord.tier_slug || '-'} (${ord.billing_period || '-'})`}</td>
+                  <td>
+                    {ord.kind === 'donation'
+                      ? tr('Donation', 'Donasi')
+                      : ord.kind === 'byo_unlock'
+                        ? tr('BYO R2 Lifetime', 'BYO R2 Seumur Hidup')
+                        : `${ord.tier_slug || '-'} (${ord.billing_period || '-'})`}
+                  </td>
                   <td>{ord.provider === 'qris_manual' ? tr('Manual QRIS', 'QRIS Mandiri') : ord.channel_code.toUpperCase()}</td>
                   <td>{fmtIDR(ord.amount_idr)}</td>
                   <td>{statusLabel(ord.status)}</td>
@@ -551,6 +656,23 @@
     gap: 16px;
     align-items: stretch;
   }
+  .pr-addons-section {
+    margin-top: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .pr-addons-head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pr-addons-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
   .pr-col {
     display: flex;
     flex-direction: column;
@@ -558,11 +680,15 @@
     min-width: 0;
   }
   .pr-card {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 14px;
     flex: 1;
     min-width: 0;
+  }
+  .pr-card--byo {
+    border-color: color-mix(in srgb, #34d399 40%, var(--border, rgba(255,255,255,0.12)));
   }
   .pr-card__note-slot {
     min-height: 0;

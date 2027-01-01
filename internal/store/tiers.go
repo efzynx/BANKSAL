@@ -628,7 +628,10 @@ func UpdateTier(db *sql.DB, slug string, in TierInput) (*TierDef, error) {
 	}
 	if (oldBYO != 0) != in.BYOEnabled {
 		if _, err := tx.Exec(
-			`UPDATE users SET byo_storage_enabled = ?, byo_expires_at = NULL WHERE LOWER(tier) = LOWER(?) AND role != 'owner'`,
+			`UPDATE users
+			 SET byo_storage_enabled = CASE WHEN byo_purchased_at > 0 THEN 1 ELSE ? END,
+			     byo_expires_at = NULL
+			 WHERE LOWER(tier) = LOWER(?) AND role != 'owner'`,
 			boolInt(in.BYOEnabled), norm,
 		); err != nil {
 			return nil, fmt.Errorf("store: propagasi BYO tier %q: %w", norm, err)

@@ -144,6 +144,11 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
       billing_enabled?: boolean;
       donation_min_idr?: number;
       donation_max_idr?: number;
+      byo_addon?: {
+        enabled?: boolean;
+        price_idr?: number;
+        billing_period?: string;
+      };
       plans?: SnapshotPlan[];
     };
     const plans = data.plans ?? [];
@@ -174,6 +179,7 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
       billing_enabled: Boolean(data.billing_enabled),
       donation_min_idr: Number(data.donation_min_idr ?? 0),
       donation_max_idr: Number(data.donation_max_idr ?? 0),
+      byo_addon: data.byo_addon ?? undefined,
       plans,
     });
     return `${cards}<script type="application/json" id="billing-snapshot-data">${snapshotJson}</script>`;

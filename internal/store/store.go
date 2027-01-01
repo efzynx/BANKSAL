@@ -19,7 +19,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 18
+const SchemaVersion = 19
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -562,6 +562,12 @@ CREATE INDEX IF NOT EXISTS addon_stream_events_dedupe
 	// → versi 18: salinan terenkripsi AES-GCM api key untuk fitur salin aman.
 	{ddl: `
 ALTER TABLE keys ADD COLUMN secret_enc BLOB;
+`,
+	},
+	// → versi 19: pencatatan kepemilikan permanen BYO R2 sekali bayar agar tidak
+	// terhapus saat perubahan atau kedaluwarsa tier langganan.
+	{ddl: `
+ALTER TABLE users ADD COLUMN byo_purchased_at INTEGER NOT NULL DEFAULT 0;
 `,
 	},
 }

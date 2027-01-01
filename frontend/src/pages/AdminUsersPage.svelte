@@ -6,6 +6,7 @@
   import Alert from '../components/Alert.svelte';
   import ModalDialog from '../components/ModalDialog.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import {
     api,
     ApiError,
@@ -38,6 +39,8 @@
   // Modal tier pengguna (otomatis mengikuti template tier dinamis di Pengaturan)
   let quotaUser = $state<ApiUserDetail | null>(null);
   let quotaTier = $state<UserTier>('free');
+  let quotaBYOEnabled = $state(false);
+  let quotaBYOTouched = $state(false);
   let quotaSaving = $state(false);
   let quotaError = $state('');
   let selectedTier = $derived(tiers.find((t) => t.slug === quotaTier) ?? tiers[0] ?? null);
@@ -66,7 +69,16 @@
   function openQuotaModal(u: ApiUserDetail) {
     quotaUser = u;
     quotaTier = u.tier ?? 'free';
+    quotaBYOEnabled = Boolean(u.byo_active);
+    quotaBYOTouched = false;
     quotaError = '';
+  }
+
+  function handleQuotaTierChange() {
+    if (!quotaBYOTouched && !quotaUser?.byo_purchased && quotaUser?.byo_source !== 'manual') {
+      const next = tiers.find((t) => t.slug === quotaTier);
+      quotaBYOEnabled = Boolean(next?.byo_enabled);
+    }
   }
 
   function openResetModal(u: ApiUserDetail) {
@@ -110,11 +122,15 @@
     quotaSaving = true;
     quotaError = '';
     try {
-      await api.patchUserQuota(quotaUser.id, {
+      const payload: { tier: UserTier; byo_storage_enabled?: boolean } = {
         tier: quotaTier,
-      });
+      };
+      if (quotaBYOTouched || (quotaUser.byo_source === 'manual' && quotaBYOEnabled)) {
+        payload.byo_storage_enabled = quotaBYOEnabled;
+      }
+      await api.patchUserQuota(quotaUser.id, payload);
       quotaUser = null;
-      showToast(tr('User tier updated to match the template.', 'Tier pengguna berhasil diperbarui mengikuti template.'), 'success');
+      showToast(tr('User tier and access updated.', 'Tier dan akses pengguna berhasil diperbarui.'), 'success');
       await load();
     } catch (err) {
       quotaError = err instanceof ApiError ? err.detail || err.message : tr('Failed to update tier.', 'Gagal memperbarui tier.');
@@ -599,7 +615,7 @@
         <div class="field">
           <label class="field__label" for="quota-tier">Tier</label>
           <div class="select-wrap">
-            <select class="select" id="quota-tier" bind:value={quotaTier}>
+            <select class="select" id="quota-tier" bind:value={quotaTier} onchange={handleQuotaTierChange}>
               {#each tiers as t (t.slug)}
                 <option value={t.slug}>{t.name}{t.is_default ? ' (Default)' : ''}</option>
               {/each}
@@ -609,6 +625,30 @@
           <span class="field__hint">
             {tr('All quotas, stream/download permissions, and BYO R2 access automatically follow the tier definition in Settings.', 'Seluruh batas kuota, izin stream/download, dan BYO R2 mengikuti definisi tier di Pengaturan secara otomatis.')}
           </span>
+        </div>
+
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <div>
+              <span class="field__label" style="margin-bottom:2px;">{tr('BYO R2 Access Override', 'Akses BYO R2')}</span>
+              <p class="field__hint" style="margin:0;">
+                {#if quotaUser?.byo_purchased}
+                  {tr('Unlocked permanently via one-time purchase. Turning off revokes access manually.', 'Dibuka permanen lewat pembelian sekali bayar. Mematikan toggle akan mencabut akses secara manual.')}
+                {:else}
+                  {tr('Grant or revoke BYO R2 independently of the user tier.', 'Aktifkan atau cabut akses BYO R2 secara terpisah dari tier pengguna.')}
+                {/if}
+              </p>
+            </div>
+            <ToggleSwitch
+              id="quota-byo-toggle"
+              bind:checked={quotaBYOEnabled}
+              ariaLabel={tr('BYO R2 access', 'Akses BYO R2')}
+              stateText={quotaBYOEnabled ? tr('Active', 'Aktif') : tr('Off', 'Mati')}
+              onchange={() => {
+                quotaBYOTouched = true;
+              }}
+            />
+          </div>
         </div>
 
         {#if !templatesLoaded || !selectedTier}
