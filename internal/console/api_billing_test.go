@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/efzynx/banksal/internal/billing"
 	"github.com/efzynx/banksal/internal/console"
@@ -301,5 +303,93 @@ func TestAPIBillingBYOOneTimeCheckoutAndSubscriptionStatus(t *testing.T) {
 	_ = resSub.Body.Close()
 	if resSub.StatusCode != http.StatusOK || !subDoc.BYOActive || !subDoc.BYOPurchased || subDoc.BYOPurchasedAt <= 0 || !subDoc.BYOPermanent || subDoc.BYOSource != "lifetime" {
 		t.Fatalf("subscription BYO status = %d %+v", resSub.StatusCode, subDoc)
+	}
+}
+
+func TestAPIAdminQuotaPatchPreservesRevokedAndTemporaryBYO(t *testing.T) {
+	h := newHarness(t)
+	owner := newAPIClient(t, h)
+	owner.login(testOwnerUsername, testAdminPassword)
+
+	_, err := store.UpdateTier(h.db, "pro", store.TierInput{
+		Name: "Pro", BadgeColor: "blue", SortOrder: 20, CanStream: true, CanDownload: true,
+		BYOEnabled: true, VaultQuotaGB: 10, KeyDays: 30, PriceMonthlyIDR: 30_000, PriceYearlyIDR: 300_000, IsPurchasable: true,
+	})
+	if err != nil {
+		t.Fatalf("update pro tier: %v", err)
+	}
+	_, err = store.UpdateTier(h.db, "premium", store.TierInput{
+		Name: "Premium", BadgeColor: "gold", SortOrder: 30, CanStream: true, CanDownload: true,
+		BYOEnabled: true, VaultQuotaGB: 30, KeyDays: 30, PriceMonthlyIDR: 60_000, PriceYearlyIDR: 600_000, IsPurchasable: true,
+	})
+	if err != nil {
+		t.Fatalf("update premium tier: %v", err)
+	}
+	u1, err := store.CreateUser(h.db, store.CreateUserInput{Username: "revokeduser", Password: "password1234", Role: store.RoleMember})
+	if err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+	// 1. Naikkan ke pro (BYO aktif), lalu cabut BYO secara eksplisit.
+	resp, body := owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(u1.ID, 10)+"/quota",
+		map[string]any{"tier": "pro"}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upgrade pro = %d %s", resp.StatusCode, body)
+	}
+	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(u1.ID, 10)+"/quota",
+		map[string]any{"tier": "pro", "byo_storage_enabled": false}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke byo = %d %s", resp.StatusCode, body)
+	}
+	// Simpan ulang tier yang sama (tanpa byo_storage_enabled) maupun pindah ke premium (juga BYO-enabled)
+	// tidak boleh menghidupkan kembali BYO yang sudah dicabut.
+	for _, tier := range []string{"pro", "premium"} {
+		resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(u1.ID, 10)+"/quota",
+			map[string]any{"tier": tier}, owner.csrfHeader())
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("tier save %s = %d %s", tier, resp.StatusCode, body)
+		}
+		var doc struct {
+			User struct {
+				BYOActive         bool `json:"byo_active"`
+				BYOStorageEnabled bool `json:"byo_storage_enabled"`
+			} `json:"user"`
+		}
+		_ = json.Unmarshal([]byte(body), &doc)
+		if doc.User.BYOActive || doc.User.BYOStorageEnabled {
+			t.Fatalf("BYO yang dicabut aktif kembali setelah simpan tier %s: %+v", tier, doc.User)
+		}
+	}
+
+	// 2. User dengan grant BYO manual berbatas waktu (byo_expires_at di masa depan):
+	// simpan tier-only maupun eksplisit byo_storage_enabled=true tanpa clear_byo_expiry harus mempertahankan expiry.
+	u2, err := store.CreateUser(h.db, store.CreateUserInput{Username: "trialbyo", Password: "password1234", Role: store.RoleMember})
+	if err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+	futureExp := time.Now().Unix() + 7*86400
+	resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(u2.ID, 10)+"/quota",
+		map[string]any{"byo_storage_enabled": true, "byo_expires_at": futureExp}, owner.csrfHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set trial byo = %d %s", resp.StatusCode, body)
+	}
+	for _, payload := range []map[string]any{
+		{"tier": "free"},
+		{"tier": "pro"},
+		{"tier": "pro", "byo_storage_enabled": true},
+	} {
+		resp, body = owner.do(http.MethodPatch, "/api/v1/users/"+strconv.FormatInt(u2.ID, 10)+"/quota", payload, owner.csrfHeader())
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch %+v = %d %s", payload, resp.StatusCode, body)
+		}
+		var doc struct {
+			User struct {
+				BYOActive    bool   `json:"byo_active"`
+				BYOExpiresAt *int64 `json:"byo_expires_at"`
+			} `json:"user"`
+		}
+		_ = json.Unmarshal([]byte(body), &doc)
+		if !doc.User.BYOActive || doc.User.BYOExpiresAt == nil || *doc.User.BYOExpiresAt != futureExp {
+			t.Fatalf("grant BYO berbatas waktu berubah menjadi permanen/hilang pada %+v: %+v", payload, doc.User)
+		}
 	}
 }

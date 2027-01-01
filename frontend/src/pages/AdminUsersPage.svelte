@@ -75,7 +75,9 @@
   }
 
   function handleQuotaTierChange() {
-    if (!quotaBYOTouched && !quotaUser?.byo_purchased && quotaUser?.byo_source !== 'manual') {
+    const curTier = tiers.find((t) => t.slug === quotaUser?.tier);
+    const wasManuallyRevoked = Boolean(curTier?.byo_enabled && !quotaUser?.byo_active);
+    if (!quotaBYOTouched && !quotaUser?.byo_purchased && quotaUser?.byo_source !== 'manual' && !wasManuallyRevoked) {
       const next = tiers.find((t) => t.slug === quotaTier);
       quotaBYOEnabled = Boolean(next?.byo_enabled);
     }
@@ -125,7 +127,7 @@
       const payload: { tier: UserTier; byo_storage_enabled?: boolean } = {
         tier: quotaTier,
       };
-      if (quotaBYOTouched || (quotaUser.byo_source === 'manual' && quotaBYOEnabled)) {
+      if (quotaBYOTouched) {
         payload.byo_storage_enabled = quotaBYOEnabled;
       }
       await api.patchUserQuota(quotaUser.id, payload);

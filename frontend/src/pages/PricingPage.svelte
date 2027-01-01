@@ -197,6 +197,7 @@
     checkoutOpen = true;
   }
 
+  let byoStatusUnknown = $derived(Boolean(session.authenticated && !loading && !subInfo));
   let byoPermanent = $derived(Boolean(subInfo?.byo_permanent || subInfo?.is_owner || subInfo?.byo_purchased));
   let byoViaTierOnly = $derived(Boolean(!byoPermanent && subInfo?.byo_source === 'tier'));
 
@@ -205,7 +206,7 @@
       navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
       return;
     }
-    if (!byoAddon?.enabled || byoAddon.price_idr <= 0 || byoPermanent) {
+    if (!byoAddon?.enabled || byoAddon.price_idr <= 0 || byoPermanent || byoStatusUnknown) {
       return;
     }
     if (activeOrder) {
@@ -460,23 +461,35 @@
                 <li><Icon name="check" size={14} /> {tr('Works across Web, Desktop, Android & OpenSubsonic', 'Berfungsi di Web, Desktop, Android & OpenSubsonic')}</li>
                 <li><Icon name="check" size={14} /> {tr('Stays unlocked forever even on Free tier', 'Tetap aktif seumur hidup meski di tier Free')}</li>
               </ul>
-              <button
-                type="button"
-                class="btn btn--primary btn--block"
-                disabled={!billingEnabled || byoPermanent}
-                onclick={startBYOCheckout}
-              >
-                {#if byoPermanent}
-                  {tr('BYO R2 Unlocked', 'BYO R2 Sudah Aktif')}
-                {:else if byoViaTierOnly}
-                  {tr(`Keep Permanently — ${fmtIDR(byoAddon.price_idr)}`, `Miliki Permanen — ${fmtIDR(byoAddon.price_idr)}`)}
-                {:else}
-                  {tr(`Unlock BYO R2 — ${fmtIDR(byoAddon.price_idr)}`, `Buka BYO R2 — ${fmtIDR(byoAddon.price_idr)}`)}
-                {/if}
-              </button>
+              {#if byoStatusUnknown}
+                <button
+                  type="button"
+                  class="btn btn--secondary btn--block"
+                  onclick={() => void loadAll()}
+                >
+                  {tr('Retry Status', 'Muat Ulang Status')}
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn btn--primary btn--block"
+                  disabled={!billingEnabled || byoPermanent}
+                  onclick={startBYOCheckout}
+                >
+                  {#if byoPermanent}
+                    {tr('BYO R2 Unlocked', 'BYO R2 Sudah Aktif')}
+                  {:else if byoViaTierOnly}
+                    {tr(`Keep Permanently — ${fmtIDR(byoAddon.price_idr)}`, `Miliki Permanen — ${fmtIDR(byoAddon.price_idr)}`)}
+                  {:else}
+                    {tr(`Unlock BYO R2 — ${fmtIDR(byoAddon.price_idr)}`, `Buka BYO R2 — ${fmtIDR(byoAddon.price_idr)}`)}
+                  {/if}
+                </button>
+              {/if}
             </article>
             <div class="pr-card__note-slot">
-              {#if subInfo?.is_owner}
+              {#if byoStatusUnknown}
+                <p class="pr-card__note t-label-sm muted">{tr('Unable to verify BYO R2 ownership right now. Reload status before purchasing.', 'Status kepemilikan BYO R2 belum dapat diverifikasi. Muat ulang status sebelum membeli.')}</p>
+              {:else if subInfo?.is_owner}
                 <p class="pr-card__note t-label-sm muted">{tr('Included permanently with owner account.', 'Aktif permanen untuk akun owner.')}</p>
               {:else if subInfo?.byo_purchased}
                 <p class="pr-card__note t-label-sm muted">{tr(`Lifetime access unlocked on ${fmtDate(subInfo.byo_purchased_at)}.`, `Akses seumur hidup aktif sejak ${fmtDate(subInfo.byo_purchased_at)}.`)}</p>

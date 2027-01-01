@@ -257,19 +257,37 @@ func (s *server) handleAPIUsersQuotaPatch(w http.ResponseWriter, r *http.Request
 		v := int64(targetTierDef.VaultQuotaGB) * (1 << 30)
 		patch.StorageQuotaBytes = &v
 	}
+	nowUnix := s.now().Unix()
 	if body.BYOStorageEnabled != nil {
 		v := *body.BYOStorageEnabled
 		patch.BYOStorageEnabled = &v
+		// Retain an active future expiry when enabling unless clear_byo_expiry is requested.
 		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
-			var nilPtr *int64
-			patch.BYOExpiresAt = &nilPtr
+			if !v || (targetUser.BYOExpiresAt != nil && *targetUser.BYOExpiresAt <= nowUnix) {
+				var nilPtr *int64
+				patch.BYOExpiresAt = &nilPtr
+			}
 		}
 	} else if patch.Tier != nil && !targetUser.IsOwner() {
-		v := targetTierDef.BYOEnabled || targetUser.BYOPurchasedAt > 0
-		patch.BYOStorageEnabled = &v
-		if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
-			var nilPtr *int64
-			patch.BYOExpiresAt = &nilPtr
+		tierChanged := store.NormalizeTierSlug(string(targetUser.Tier)) != targetTierDef.Slug
+		curTierDef := store.ResolveTier(s.db, st, targetUser.Tier)
+		switch {
+		case !tierChanged:
+			// Preserve existing BYO state (including explicit revocations and temporary manual grants).
+		case targetUser.BYOPurchasedAt > 0:
+			v := true
+			patch.BYOStorageEnabled = &v
+		case !curTierDef.BYOEnabled && targetUser.BYOActive(nowUnix):
+			// Preserve an active manual grant and its expiry across tier changes.
+		case curTierDef.BYOEnabled && !targetUser.BYOStorageEnabled:
+			// Preserve an explicit revocation when switching between BYO-enabled tiers.
+		default:
+			v := targetTierDef.BYOEnabled
+			patch.BYOStorageEnabled = &v
+			if !body.ClearBYOExpiry && body.BYOExpiresAt == nil {
+				var nilPtr *int64
+				patch.BYOExpiresAt = &nilPtr
+			}
 		}
 	}
 	if body.ClearBYOExpiry {

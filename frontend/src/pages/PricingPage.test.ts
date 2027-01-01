@@ -142,4 +142,20 @@ describe('PricingPage BYO R2 one-time add-on', () => {
     const keepBtn = await screen.findByRole('button', { name: /Keep Permanently — Rp\s*149\.000/i });
     expect(keepBtn).toBeEnabled();
   });
+
+  it('blocks BYO R2 checkout and shows retry when subscription status fails to load', async () => {
+    stubBillingApis();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/v1/billing/subscription')) {
+        return Promise.resolve(new Response('error', { status: 500 }));
+      }
+      return baseImpl(input, init);
+    });
+
+    render(PricingPage);
+
+    expect(await screen.findByRole('button', { name: /Retry Status/i })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Unlock BYO R2/i })).not.toBeInTheDocument();
+  });
 });
