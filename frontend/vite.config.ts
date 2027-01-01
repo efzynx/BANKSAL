@@ -129,7 +129,10 @@ function escapeJsonForHtml(value: unknown): string {
     .replaceAll('\u2029', '\\u2029');
 }
 
-async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Promise<string | null> {
+async function fetchBillingSnapshotHtml(
+  apiBase: string,
+  compact: boolean,
+): Promise<{ plansHtml: string; byoHtml: string } | null> {
   const base = apiBase.replace(/\/+$/, '');
   if (!base) return null;
   const ctrl = new AbortController();
@@ -144,6 +147,11 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
       billing_enabled?: boolean;
       donation_min_idr?: number;
       donation_max_idr?: number;
+      byo_addon?: {
+        enabled?: boolean;
+        price_idr?: number;
+        billing_period?: string;
+      };
       plans?: SnapshotPlan[];
     };
     const plans = data.plans ?? [];
@@ -163,7 +171,12 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
             ? `Stream quota ${Number(plan.daily_track_quota)} tracks/day`
             : `Streaming ${plan.can_stream ? 'enabled' : 'disabled'}`;
         const dl = `Offline download ${plan.can_download ? 'enabled' : 'disabled'}`;
-        const byo = `BYO R2 ${plan.byo_enabled ? 'enabled' : 'locked'}`;
+        const byoAddonEnabled = Boolean(data.byo_addon?.enabled && Number(data.byo_addon?.price_idr ?? 0) > 0);
+        const byo = plan.byo_enabled
+          ? 'BYO R2 enabled'
+          : byoAddonEnabled
+            ? 'BYO R2 available as one-time add-on'
+            : 'BYO R2 locked';
         const cta = compact
           ? ''
           : `<a class="btn btn--primary btn--block" href="/app/paket"${!data.billing_enabled || price <= 0 ? ' aria-disabled="true"' : ''}>${!data.billing_enabled ? 'Billing Disabled' : price > 0 ? `Select ${name}` : 'Unavailable'}</a>`;
@@ -174,9 +187,20 @@ async function fetchBillingSnapshotHtml(apiBase: string, compact: boolean): Prom
       billing_enabled: Boolean(data.billing_enabled),
       donation_min_idr: Number(data.donation_min_idr ?? 0),
       donation_max_idr: Number(data.donation_max_idr ?? 0),
+      byo_addon: data.byo_addon ?? undefined,
       plans,
     });
-    return `${cards}<script type="application/json" id="billing-snapshot-data">${snapshotJson}</script>`;
+    let byoHtml = '';
+    const byoPrice = Number(data.byo_addon?.price_idr ?? 0);
+    if (!compact && data.byo_addon?.enabled && byoPrice > 0) {
+      const byoPriceLabel = escapeHtml(formatIdr(byoPrice));
+      const byoCta = `<a class="btn btn--primary btn--block" href="/app/paket"${!data.billing_enabled ? ' aria-disabled="true"' : ''}>${data.billing_enabled ? `Unlock BYO R2 — ${byoPriceLabel}` : 'Billing Disabled'}</a>`;
+      byoHtml = `<article class="card pr-card pr-card--byo"><div class="pr-card__head"><span class="tier-chip tier-chip--emerald">One-Time Add-On · BYO R2</span><h3 class="t-display-sm">${byoPriceLabel}</h3><span class="t-label-sm muted">pay once · lifetime access (no renewal)</span></div><p class="t-body-sm muted">Connect your own Cloudflare R2 bucket on any tier — including Free — and keep permanent access even after a subscription expires.</p><ul class="pr-list"><li>Uses your own Cloudflare R2 bucket (zero server storage quota)</li><li>AES-256-GCM encrypted credentials across Web, Desktop, Android &amp; OpenSubsonic</li><li>Stays unlocked permanently regardless of monthly or yearly tier</li></ul>${byoCta}</article>`;
+    }
+    return {
+      plansHtml: `${cards}<script type="application/json" id="billing-snapshot-data">${snapshotJson}</script>`,
+      byoHtml,
+    };
   } catch {
     return null;
   } finally {
@@ -237,10 +261,19 @@ export default defineConfig(({ command, mode }) => {
           if (command === 'build' && apiOrigins.length > 0) {
             if (normalized.endsWith('/index.html') && out.includes('<!-- BILLING_SNAPSHOT_SUMMARY -->')) {
               const snap = await fetchBillingSnapshotHtml(apiOrigins[0], true);
-              if (snap) out = out.replace('<!-- BILLING_SNAPSHOT_SUMMARY -->', snap);
+              if (snap) out = out.replace('<!-- BILLING_SNAPSHOT_SUMMARY -->', snap.plansHtml);
             } else if (normalized.endsWith('/pricing.html') && out.includes('<!-- BILLING_SNAPSHOT_FULL -->')) {
               const snap = await fetchBillingSnapshotHtml(apiOrigins[0], false);
-              if (snap) out = out.replace('<!-- BILLING_SNAPSHOT_FULL -->', snap);
+              if (snap) {
+                out = out.replace('<!-- BILLING_SNAPSHOT_FULL -->', snap.plansHtml);
+                const emptySlot = '<div id="pricing-byo-addon" class="pr-byo-slot" data-byo-addon hidden></div>';
+                if (snap.byoHtml && out.includes(emptySlot)) {
+                  out = out.replace(
+                    emptySlot,
+                    `<div id="pricing-byo-addon" class="pr-byo-slot" data-byo-addon>${snap.byoHtml}</div>`,
+                  );
+                }
+              }
             }
           }
           if (out !== html) {

@@ -103,18 +103,22 @@ type User struct {
 	StorageUsedBytes  int64
 	BYOStorageEnabled bool
 	BYOExpiresAt      *int64
+	BYOPurchasedAt    int64
 	CreatedAt         int64
 	DisabledAt        *int64
 	LastLoginAt       *int64
 }
 
 // BYOActive melaporkan apakah akun berhak memakai BYO R2 pada waktu nowUnix.
-// Akun owner selalu bebas menggunakan BYO R2 tanpa dibatasi template tier.
+// Akun owner dan pembeli BYO R2 permanen selalu memiliki akses BYO R2 aktif.
 func (u *User) BYOActive(nowUnix int64) bool {
 	if u == nil {
 		return false
 	}
 	if u.IsOwner() {
+		return true
+	}
+	if u.BYOPurchasedAt > 0 {
 		return true
 	}
 	if !u.BYOStorageEnabled {
@@ -124,6 +128,27 @@ func (u *User) BYOActive(nowUnix int64) bool {
 		return false
 	}
 	return true
+}
+
+// BYOSource melaporkan asal hak akses BYO R2 aktif:
+// "owner" | "lifetime" | "tier" | "manual" | "none".
+func (u *User) BYOSource(tierBYOEnabled bool, nowUnix int64) string {
+	if u == nil {
+		return "none"
+	}
+	if u.IsOwner() {
+		return "owner"
+	}
+	if u.BYOPurchasedAt > 0 {
+		return "lifetime"
+	}
+	if !u.BYOActive(nowUnix) {
+		return "none"
+	}
+	if tierBYOEnabled {
+		return "tier"
+	}
+	return "manual"
 }
 
 // UserKeySyncLimits adalah batas numerik template tier yang disinkronkan secara
@@ -143,6 +168,7 @@ type UserQuotaPatch struct {
 	StorageQuotaBytes *int64
 	BYOStorageEnabled *bool
 	BYOExpiresAt      **int64 // nil = tidak diubah, pointer ke nil = hapus kedaluwarsa
+	BYOPurchasedAt    *int64  // opsional override langsung; saat BYOStorageEnabled=false otomatis direset ke 0
 	SyncActiveKeys    *UserKeySyncLimits
 }
 
@@ -709,6 +735,17 @@ func UpdateUserQuota(db *sql.DB, id int64, patch UserQuotaPatch) error {
 	if patch.BYOStorageEnabled != nil {
 		sets = append(sets, "byo_storage_enabled = ?")
 		args = append(args, boolInt(*patch.BYOStorageEnabled))
+		if !*patch.BYOStorageEnabled && patch.BYOPurchasedAt == nil {
+			sets = append(sets, "byo_purchased_at = 0")
+		}
+	}
+	if patch.BYOPurchasedAt != nil {
+		v := *patch.BYOPurchasedAt
+		if v < 0 {
+			v = 0
+		}
+		sets = append(sets, "byo_purchased_at = ?")
+		args = append(args, v)
 	}
 	if patch.BYOExpiresAt != nil {
 		if *patch.BYOExpiresAt == nil {
@@ -829,7 +866,7 @@ func RecalcUserStorageUsed(db *sql.DB, userID int64) (int64, error) {
 // userColumns adalah daftar kolom yang selalu discan ke User, berurutan.
 const userColumns = `id, username, display_name, password_hash, role, tier, tier_source,
 	bio, email, email_verified_at, pending_email, avatar_updated_at,
-	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at,
+	storage_quota_bytes, storage_used_bytes, byo_storage_enabled, byo_expires_at, byo_purchased_at,
 	created_at, disabled_at, last_login_at`
 
 // scanUser memetakan satu baris users ke User.
@@ -847,7 +884,7 @@ func scanUser(s scanner) (*User, error) {
 	if err := s.Scan(
 		&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &role, &tier, &tierSource,
 		&u.Bio, &u.Email, &u.EmailVerifiedAt, &u.PendingEmail, &u.AvatarUpdatedAt,
-		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires,
+		&u.StorageQuotaBytes, &u.StorageUsedBytes, &byoEnabled, &byoExpires, &u.BYOPurchasedAt,
 		&u.CreatedAt, &disabled, &lastSeen,
 	); err != nil {
 		return nil, err

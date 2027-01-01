@@ -208,12 +208,15 @@ func sanitizeQRISMetaValue(raw string) string {
 // FormatQRISPurpose membentuk label singkat (<= 25 char) untuk sub-tag 62.08.
 func FormatQRISPurpose(userID int64, kind, tierSlug string) string {
 	tag := "DON"
-	if kind == "subscription" {
+	switch kind {
+	case "subscription":
 		if t := strings.ToUpper(strings.TrimSpace(tierSlug)); t != "" {
 			tag = t
 		} else {
 			tag = "SUB"
 		}
+	case "byo_unlock":
+		tag = "BYO"
 	}
 	return sanitizeQRISMetaValue(fmt.Sprintf("BKS %d %s", userID, tag))
 }

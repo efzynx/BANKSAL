@@ -67,12 +67,23 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 	if s.billing != nil {
 		activeProviders = s.billing.ActiveProviders()
 	}
+	rtCfg, _ := store.LoadBillingConfig(s.db)
+	byoAddonEnabled := rtCfg.BYOEnabled && rtCfg.BYOPriceIDR >= billing.MinBYOUnlockIDR && rtCfg.BYOPriceIDR <= billing.MaxBYOUnlockIDR
+	byoAddonPrice := rtCfg.BYOPriceIDR
+	if !byoAddonEnabled {
+		byoAddonPrice = 0
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"billing_enabled":  s.billing != nil && s.billing.Enabled(),
 		"active_providers": activeProviders,
 		"donation_min_idr": billing.MinDonationIDR,
 		"donation_max_idr": billing.MaxDonationIDR,
-		"plans":            plans,
+		"byo_addon": map[string]any{
+			"enabled":        byoAddonEnabled,
+			"price_idr":      byoAddonPrice,
+			"billing_period": store.BillingPeriodOnce,
+		},
+		"plans": plans,
 	})
 }
 
@@ -297,6 +308,8 @@ func (s *server) handleAPIBillingSubscriptionGet(w http.ResponseWriter, r *http.
 	inGrace := sub != nil && (sub.Status == store.SubStatusGrace || (sub.Status == store.SubStatusActive && nowUnix >= sub.CurrentPeriodEnd && nowUnix < sub.GraceUntil))
 	subActive := sub != nil && ((sub.Status == store.SubStatusActive && nowUnix < sub.CurrentPeriodEnd) || inGrace)
 	accessActive := u.IsOwner() || u.TierSource == "manual" || subActive
+	byoActive := u.BYOActive(nowUnix)
+	byoPermanent := u.IsOwner() || u.BYOPurchasedAt > 0 || (!tierDef.BYOEnabled && u.BYOStorageEnabled && u.BYOExpiresAt == nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"billing_enabled":        s.billing != nil && s.billing.Enabled(),
 		"is_owner":               u.IsOwner(),
@@ -308,6 +321,11 @@ func (s *server) handleAPIBillingSubscriptionGet(w http.ResponseWriter, r *http.
 		"tier_source":            u.TierSource,
 		"access_active":          accessActive,
 		"in_grace":               inGrace,
+		"byo_active":             byoActive,
+		"byo_purchased":          u.BYOPurchasedAt > 0,
+		"byo_purchased_at":       u.BYOPurchasedAt,
+		"byo_permanent":          byoPermanent,
+		"byo_source":             u.BYOSource(tierDef.BYOEnabled, nowUnix),
 		"subscription":           sub,
 	})
 }
@@ -443,6 +461,8 @@ func (s *server) adminBillingConfigPayload() map[string]any {
 		effectiveQRIS, qrisSource = s.billing.EffectiveQRISPayload(rt)
 		mayarConf = s.billing.MayarConfigured()
 		activeProvs = s.billing.ActiveProviders()
+	} else if loaded, err := store.LoadBillingConfig(s.db); err == nil {
+		rt = loaded
 	}
 	var qrisInfo *billing.QRISInfo
 	qrisErr := ""
@@ -477,6 +497,10 @@ func (s *server) adminBillingConfigPayload() map[string]any {
 		"qris_unique_code":     rt.QRISUniqueCode,
 		"qris_ttl_minutes":     rt.QRISTTLMinutes,
 		"qris_inject_meta":     rt.QRISInjectMeta,
+		"byo_enabled":          rt.BYOEnabled,
+		"byo_price_idr":        rt.BYOPriceIDR,
+		"byo_min_price_idr":    billing.MinBYOUnlockIDR,
+		"byo_max_price_idr":    billing.MaxBYOUnlockIDR,
 		"pending_review_count": store.CountPendingManualBillingOrders(s.db),
 	}
 }
@@ -493,6 +517,8 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 		QRISUniqueCode    *bool   `json:"qris_unique_code"`
 		QRISTTLMinutes    *int    `json:"qris_ttl_minutes"`
 		QRISInjectMeta    *bool   `json:"qris_inject_meta"`
+		BYOEnabled        *bool   `json:"byo_enabled"`
+		BYOPriceIDR       *int64  `json:"byo_price_idr"`
 	}
 	if err := decodeAPIJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid json"})
@@ -518,6 +544,28 @@ func (s *server) handleAPIAdminBillingConfigPut(w http.ResponseWriter, r *http.R
 	}
 	if body.QRISInjectMeta != nil {
 		cur.QRISInjectMeta = *body.QRISInjectMeta
+	}
+	if body.BYOEnabled != nil {
+		cur.BYOEnabled = *body.BYOEnabled
+	}
+	if body.BYOPriceIDR != nil {
+		if *body.BYOPriceIDR < 0 || *body.BYOPriceIDR > billing.MaxBYOUnlockIDR {
+			writeJSON(w, http.StatusBadRequest, apiError{
+				Error:  "invalid byo price",
+				Field:  "byo_price_idr",
+				Detail: trReq(r, "BYO R2 one-time price must be between Rp0 and Rp10.000.000.", "Harga BYO R2 sekali bayar harus antara Rp0 sampai Rp10.000.000."),
+			})
+			return
+		}
+		cur.BYOPriceIDR = *body.BYOPriceIDR
+	}
+	if cur.BYOEnabled && (cur.BYOPriceIDR < billing.MinBYOUnlockIDR || cur.BYOPriceIDR > billing.MaxBYOUnlockIDR) {
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Error:  "invalid byo price",
+			Field:  "byo_price_idr",
+			Detail: trReq(r, "Set a BYO R2 one-time price between Rp10.000 and Rp10.000.000 before enabling it.", "Atur harga BYO R2 sekali bayar antara Rp10.000 sampai Rp10.000.000 sebelum mengaktifkannya."),
+		})
+		return
 	}
 	if body.QRISTTLMinutes != nil {
 		if *body.QRISTTLMinutes < store.MinQRISTTLMinutes || *body.QRISTTLMinutes > store.MaxQRISTTLMinutes {

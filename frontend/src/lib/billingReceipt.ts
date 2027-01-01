@@ -48,6 +48,7 @@ function methodLabel(order: ApiBillingOrder): string {
 
 function itemLabel(order: ApiBillingOrder): string {
   if (order.kind === 'donation') return tr('BANKSAL Voluntary Supporter', 'Donatur Sukarela BANKSAL');
+  if (order.kind === 'byo_unlock') return tr('BYO R2 Storage · One-Time Lifetime Unlock', 'BYO R2 Storage · Akses Seumur Hidup (Sekali Bayar)');
   const tier = (order.tier_slug || '-').toUpperCase();
   const period =
     order.billing_period === 'yearly'
@@ -224,7 +225,9 @@ export function printBillingReceipt(order: ApiBillingOrder, user: ApiUser | null
       ${
         order.kind === 'subscription'
           ? `<div class="r-row"><span class="r-key">${escapeHtml(tr('Active Period', 'Masa Aktif'))}</span><span class="r-val">${escapeHtml(fmtDate(order.period_start))} – ${escapeHtml(fmtDate(order.period_end))}</span></div>`
-          : ''
+          : order.kind === 'byo_unlock'
+            ? `<div class="r-row"><span class="r-key">${escapeHtml(tr('Access Duration', 'Masa Berlaku'))}</span><span class="r-val">${escapeHtml(tr('Lifetime (No Expiry)', 'Seumur Hidup (Permanen)'))}</span></div>`
+            : ''
       }
       <hr class="r-divider" />
       <div class="r-row"><span class="r-key">${escapeHtml(tr('Base Amount', 'Nominal Dasar'))}</span><span class="r-val">${escapeHtml(fmtIDR(baseAmt))}</span></div>

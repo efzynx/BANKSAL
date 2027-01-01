@@ -21,6 +21,9 @@ const (
 	// MinDonationIDR dan MaxDonationIDR membatasi nominal donasi sukarela.
 	MinDonationIDR int64 = 10_000
 	MaxDonationIDR int64 = 10_000_000
+	// MinBYOUnlockIDR dan MaxBYOUnlockIDR membatasi harga add-on BYO R2 sekali bayar.
+	MinBYOUnlockIDR int64 = 10_000
+	MaxBYOUnlockIDR int64 = 10_000_000
 
 	channelCacheTTL = 5 * time.Minute
 	invoiceTTL      = 24 * time.Hour
@@ -262,9 +265,9 @@ func (s *Service) listMayarChannels(ctx context.Context) ([]PaymentChannel, erro
 }
 
 // CheckoutRequest adalah input dari API checkout klien. Harga untuk langganan
-// selalu dibaca dari tabel tiers di server.
+// dan add-on BYO R2 selalu dibaca dari konfigurasi server.
 type CheckoutRequest struct {
-	Kind          string // subscription | donation
+	Kind          string // subscription | byo_unlock | donation
 	TierSlug      string
 	BillingPeriod string // monthly | yearly | once
 	AmountIDR     int64  // hanya dipakai untuk donation
@@ -517,6 +520,32 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 			return nil, fmt.Errorf("%w: harga paket untuk periode tersebut belum tersedia", ErrInvalidCheckout)
 		}
 
+	case store.BillingKindBYOUnlock:
+		rt := s.RuntimeConfig()
+		if !rt.BYOEnabled || rt.BYOPriceIDR < MinBYOUnlockIDR || rt.BYOPriceIDR > MaxBYOUnlockIDR {
+			return nil, fmt.Errorf("%w: add-on BYO R2 sekali bayar belum diaktifkan oleh admin", ErrInvalidCheckout)
+		}
+		freshUser, uerr := store.UserByID(s.db, u.ID)
+		if uerr != nil {
+			return nil, fmt.Errorf("%w: akun tidak ditemukan", ErrInvalidCheckout)
+		}
+		if freshUser.IsOwner() {
+			return nil, fmt.Errorf("%w: akun owner sudah memiliki akses BYO R2 permanen", ErrInvalidCheckout)
+		}
+		if freshUser.BYOPurchasedAt > 0 {
+			return nil, fmt.Errorf("%w: akses BYO R2 seumur hidup sudah aktif pada akun Anda", ErrInvalidCheckout)
+		}
+		tierBYO := false
+		if td, terr := store.TierBySlug(s.db, string(freshUser.Tier)); terr == nil && td != nil {
+			tierBYO = td.BYOEnabled
+		}
+		if !tierBYO && freshUser.BYOStorageEnabled && freshUser.BYOExpiresAt == nil {
+			return nil, fmt.Errorf("%w: akses BYO R2 sudah diaktifkan permanen oleh admin pada akun Anda", ErrInvalidCheckout)
+		}
+		period = store.BillingPeriodOnce
+		amountIDR = rt.BYOPriceIDR
+		description = "BYO R2 Storage (Sekali Bayar / Seumur Hidup)"
+
 	case store.BillingKindDonation:
 		period = store.BillingPeriodOnce
 		if req.AmountIDR < MinDonationIDR || req.AmountIDR > MaxDonationIDR {
@@ -526,7 +555,7 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		description = "Donasi Sukarela BANKSAL"
 
 	default:
-		return nil, fmt.Errorf("%w: jenis transaksi harus subscription atau donation", ErrInvalidCheckout)
+		return nil, fmt.Errorf("%w: jenis transaksi harus subscription, byo_unlock, atau donation", ErrInvalidCheckout)
 	}
 
 	now := s.now()
@@ -659,7 +688,7 @@ func (s *Service) CreateCheckout(ctx context.Context, u *store.User, req Checkou
 		rawDetail   json.RawMessage
 		createError error
 	)
-	if kind == store.BillingKindSubscription {
+	if kind == store.BillingKindSubscription || kind == store.BillingKindBYOUnlock {
 		res, cerr := s.client.CreateInvoice(ctx, CreateInvoiceRequest{
 			Name:          buyerName,
 			Email:         email,

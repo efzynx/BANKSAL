@@ -261,18 +261,22 @@ func (s *server) handleAPIVaultQuota(w http.ResponseWriter, r *http.Request, _ a
 			})
 		}
 	}
+	nowUnix := s.now().Unix()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tier":            string(u.Tier),
-		"tier_name":       tierDef.Name,
-		"tier_color":      tierDef.BadgeColor,
-		"quota_bytes":     u.StorageQuotaBytes,
-		"quota_unlimited": quotaUnlimited,
-		"used_bytes":      used,
-		"remaining_bytes": rem,
-		"byo_enabled":     u.BYOStorageEnabled || isOwner,
-		"byo_active":      u.BYOActive(s.now().Unix()),
-		"byo_expires_at":  u.BYOExpiresAt,
-		"byo_storages":    byoSummaries,
+		"tier":             string(u.Tier),
+		"tier_name":        tierDef.Name,
+		"tier_color":       tierDef.BadgeColor,
+		"quota_bytes":      u.StorageQuotaBytes,
+		"quota_unlimited":  quotaUnlimited,
+		"used_bytes":       used,
+		"remaining_bytes":  rem,
+		"byo_enabled":      u.BYOStorageEnabled || u.BYOPurchasedAt > 0 || isOwner,
+		"byo_active":       u.BYOActive(nowUnix),
+		"byo_purchased":    u.BYOPurchasedAt > 0,
+		"byo_purchased_at": u.BYOPurchasedAt,
+		"byo_source":       u.BYOSource(tierDef.BYOEnabled, nowUnix),
+		"byo_expires_at":   u.BYOExpiresAt,
+		"byo_storages":     byoSummaries,
 	})
 }
 

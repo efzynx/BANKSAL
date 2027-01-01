@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,5 +335,172 @@ func TestQRISManualMultiProviderLifecycle(t *testing.T) {
 	rtClosed := svc.RuntimeConfig()
 	if rtClosed.MayarEnabled || rtClosed.QRISManualEnabled {
 		t.Fatalf("RuntimeConfig error DB seharusnya fail-closed, got %+v", rtClosed)
+	}
+}
+
+func TestBYOOneTimeUnlockSurvivesExpiryAndTierUpdates(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/byo.db")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := store.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	clk := func() time.Time { return now }
+
+	owner, err := store.CreateUser(db, store.CreateUserInput{Username: "ownerbyo", Password: "password1234", Role: store.RoleOwner})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	alice, err := store.CreateUser(db, store.CreateUserInput{Username: "alicebyo", Password: "password1234", Role: store.RoleMember})
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	_, err = store.UpdateTier(db, "free", store.TierInput{
+		Name: "Free", BadgeColor: "neutral", SortOrder: 10, IsDefault: true,
+		CanStream: true, CanDownload: false, BYOEnabled: false, VaultQuotaGB: 1, KeyDays: 7,
+	})
+	if err != nil {
+		t.Fatalf("update free tier: %v", err)
+	}
+	_, err = store.UpdateTier(db, "pro", store.TierInput{
+		Name: "Pro", BadgeColor: "blue", SortOrder: 20, CanStream: true, CanDownload: true,
+		BYOEnabled: false, VaultQuotaGB: 10, KeyDays: 30, PriceMonthlyIDR: 30_000, PriceYearlyIDR: 300_000, IsPurchasable: true,
+	})
+	if err != nil {
+		t.Fatalf("update pro tier: %v", err)
+	}
+
+	staticQR := sampleStaticQRIS(t)
+	if err := store.SaveBillingConfig(db, store.BillingRuntimeConfig{
+		MayarEnabled:      false,
+		QRISManualEnabled: true,
+		QRISStaticPayload: staticQR,
+		QRISUniqueCode:    false,
+		QRISTTLMinutes:    15,
+		BYOEnabled:        false,
+		BYOPriceIDR:       149_000,
+	}); err != nil {
+		t.Fatalf("save config disabled: %v", err)
+	}
+
+	svc := NewService(ServiceConfig{DB: db, Now: clk})
+
+	// 1. Ditolak saat add-on BYO one-time belum diaktifkan.
+	if _, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind: store.BillingKindBYOUnlock, ChannelCode: store.BillingProviderQRISManual,
+	}); !errors.Is(err, ErrInvalidCheckout) {
+		t.Fatalf("checkout BYO saat nonaktif seharusnya ditolak ErrInvalidCheckout, got %v", err)
+	}
+
+	// 2. Aktifkan add-on BYO one-time dan pastikan FormatQRISPurpose memakai tag BYO.
+	if err := store.SaveBillingConfig(db, store.BillingRuntimeConfig{
+		MayarEnabled:      false,
+		QRISManualEnabled: true,
+		QRISStaticPayload: staticQR,
+		QRISUniqueCode:    false,
+		QRISTTLMinutes:    15,
+		BYOEnabled:        true,
+		BYOPriceIDR:       149_000,
+	}); err != nil {
+		t.Fatalf("save config enabled: %v", err)
+	}
+	if got := FormatQRISPurpose(alice.ID, store.BillingKindBYOUnlock, ""); !strings.HasSuffix(got, " BYO") {
+		t.Fatalf("FormatQRISPurpose byo_unlock = %q, mau akhiran ' BYO'", got)
+	}
+
+	// 3. Checkout BYO memakai harga server (mengabaikan amount_idr klien) lalu disetujui admin.
+	ord, err := svc.CreateCheckout(context.Background(), alice, CheckoutRequest{
+		Kind:        store.BillingKindBYOUnlock,
+		AmountIDR:   500, // harus diabaikan
+		ChannelCode: store.BillingProviderQRISManual,
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckout BYO: %v", err)
+	}
+	if ord.BaseAmountIDR != 149_000 || ord.AmountIDR != 149_000 || ord.BillingPeriod != store.BillingPeriodOnce || ord.TierSlug != "" {
+		t.Fatalf("order BYO tidak sesuai: %+v", ord)
+	}
+	if _, err := svc.ConfirmManualPayment(alice.ID, ord.ID, "a/n Alice"); err != nil {
+		t.Fatalf("ConfirmManualPayment BYO: %v", err)
+	}
+	approved, err := svc.ApproveManualOrder(ord.ID, owner.ID, false)
+	if err != nil || approved.Status != store.BillingStatusPaid {
+		t.Fatalf("ApproveManualOrder BYO = %+v %v", approved, err)
+	}
+
+	uAfter, err := store.UserByID(db, alice.ID)
+	if err != nil {
+		t.Fatalf("UserByID alice: %v", err)
+	}
+	if uAfter.Tier != store.TierFree || uAfter.StorageQuotaBytes != store.DefaultFreeQuotaBytes {
+		t.Fatalf("pembelian BYO tidak boleh mengubah tier/kuota Vault: tier=%s quota=%d", uAfter.Tier, uAfter.StorageQuotaBytes)
+	}
+	if !uAfter.BYOActive(now.Unix()) || !uAfter.BYOStorageEnabled || uAfter.BYOPurchasedAt <= 0 || uAfter.BYOSource(false, now.Unix()) != "lifetime" {
+		t.Fatalf("status BYO setelah unlock tidak sesuai: %+v", uAfter)
+	}
+
+	// 4. Pembelian kedua ditolak karena sudah permanen.
+	if _, err := svc.CreateCheckout(context.Background(), uAfter, CheckoutRequest{
+		Kind: store.BillingKindBYOUnlock, ChannelCode: store.BillingProviderQRISManual,
+	}); !errors.Is(err, ErrInvalidCheckout) {
+		t.Fatalf("pembelian BYO kedua harus ditolak ErrInvalidCheckout, got %v", err)
+	}
+
+	// 5. Alice berlangganan Pro (yang byo_enabled=false), lalu kedaluwarsa turun ke Free:
+	// akses BYO lifetime miliknya harus TETAP aktif!
+	subOrd, err := svc.CreateCheckout(context.Background(), uAfter, CheckoutRequest{
+		Kind: store.BillingKindSubscription, TierSlug: "pro", BillingPeriod: store.BillingPeriodMonthly,
+		ChannelCode: store.BillingProviderQRISManual,
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckout Pro: %v", err)
+	}
+	if _, err := svc.ApproveManualOrder(subOrd.ID, owner.ID, false); err != nil {
+		t.Fatalf("ApproveManualOrder Pro: %v", err)
+	}
+	uPro, _ := store.UserByID(db, alice.ID)
+	if uPro.Tier != store.TierPro || !uPro.BYOActive(now.Unix()) || uPro.BYOPurchasedAt <= 0 {
+		t.Fatalf("BYO lifetime hilang saat naik ke Pro: %+v", uPro)
+	}
+
+	// Majukan waktu melewati masa aktif + masa tenggang 3 hari.
+	now = now.Add(35 * 24 * time.Hour)
+	_, downgraded, err := svc.RunExpirySweep()
+	if err != nil || downgraded != 1 {
+		t.Fatalf("RunExpirySweep = downgraded=%d err=%v, mau 1", downgraded, err)
+	}
+	uDowngraded, _ := store.UserByID(db, alice.ID)
+	if uDowngraded.Tier != store.TierFree {
+		t.Fatalf("tier setelah expired = %s, mau free", uDowngraded.Tier)
+	}
+	if !uDowngraded.BYOActive(now.Unix()) || !uDowngraded.BYOStorageEnabled || uDowngraded.BYOPurchasedAt <= 0 {
+		t.Fatalf("BYO lifetime tidak boleh hilang saat downgrade subscription: %+v", uDowngraded)
+	}
+
+	// 6. Admin mengubah tier Free (byo_enabled true -> false) tidak boleh mencabut BYO lifetime.
+	_, _ = store.UpdateTier(db, "free", store.TierInput{
+		Name: "Free", BadgeColor: "neutral", SortOrder: 10, IsDefault: true,
+		CanStream: true, BYOEnabled: true, VaultQuotaGB: 1, KeyDays: 7,
+	})
+	_, _ = store.UpdateTier(db, "free", store.TierInput{
+		Name: "Free", BadgeColor: "neutral", SortOrder: 10, IsDefault: true,
+		CanStream: true, BYOEnabled: false, VaultQuotaGB: 1, KeyDays: 7,
+	})
+	uTierEdit, _ := store.UserByID(db, alice.ID)
+	if !uTierEdit.BYOActive(now.Unix()) || uTierEdit.BYOPurchasedAt <= 0 {
+		t.Fatalf("BYO lifetime tidak boleh hilang saat admin edit tier: %+v", uTierEdit)
+	}
+
+	// 7. Admin mencabut BYO secara eksplisit (mis. pasca refund) mereset byo_purchased_at.
+	byoOff := false
+	if err := store.UpdateUserQuota(db, alice.ID, store.UserQuotaPatch{BYOStorageEnabled: &byoOff}); err != nil {
+		t.Fatalf("UpdateUserQuota revoke BYO: %v", err)
+	}
+	uRevoked, _ := store.UserByID(db, alice.ID)
+	if uRevoked.BYOActive(now.Unix()) || uRevoked.BYOPurchasedAt != 0 {
+		t.Fatalf("pencabutan manual admin harus menonaktifkan BYO dan mereset byo_purchased_at: %+v", uRevoked)
 	}
 }

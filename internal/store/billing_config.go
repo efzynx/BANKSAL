@@ -15,6 +15,8 @@ const (
 	SettingBillingQRISUniqueCode    = "billing_qris_unique_code"
 	SettingBillingQRISTTLMinutes    = "billing_qris_ttl_minutes"
 	SettingBillingQRISInjectMeta    = "billing_qris_inject_meta"
+	SettingBillingBYOEnabled        = "billing_byo_enabled"
+	SettingBillingBYOPriceIDR       = "billing_byo_price_idr"
 
 	DefaultQRISTTLMinutes = 15
 	MinQRISTTLMinutes     = 5
@@ -30,10 +32,12 @@ type BillingRuntimeConfig struct {
 	QRISUniqueCode    bool
 	QRISTTLMinutes    int
 	QRISInjectMeta    bool
+	BYOEnabled        bool
+	BYOPriceIDR       int64
 }
 
 // DefaultBillingRuntimeConfig mengembalikan default aman: Mayar aktif bila env tersedia,
-// QRIS Mandiri nonaktif sampai owner mengisi payload QRIS statis dan mengaktifkannya.
+// QRIS Mandiri dan add-on BYO R2 sekali bayar nonaktif sampai dikonfigurasi owner.
 func DefaultBillingRuntimeConfig() BillingRuntimeConfig {
 	return BillingRuntimeConfig{
 		MayarEnabled:      true,
@@ -42,6 +46,8 @@ func DefaultBillingRuntimeConfig() BillingRuntimeConfig {
 		QRISUniqueCode:    true,
 		QRISTTLMinutes:    DefaultQRISTTLMinutes,
 		QRISInjectMeta:    false,
+		BYOEnabled:        false,
+		BYOPriceIDR:       0,
 	}
 }
 
@@ -53,13 +59,15 @@ func LoadBillingConfig(db *sql.DB) (BillingRuntimeConfig, error) {
 	}
 	rows, err := db.Query(`
 		SELECT k, v FROM settings
-		WHERE k IN (?, ?, ?, ?, ?, ?)`,
+		WHERE k IN (?, ?, ?, ?, ?, ?, ?, ?)`,
 		SettingBillingMayarEnabled,
 		SettingBillingQRISManualEnabled,
 		SettingBillingQRISStaticPayload,
 		SettingBillingQRISUniqueCode,
 		SettingBillingQRISTTLMinutes,
 		SettingBillingQRISInjectMeta,
+		SettingBillingBYOEnabled,
+		SettingBillingBYOPriceIDR,
 	)
 	if err != nil {
 		return cfg, err
@@ -86,6 +94,12 @@ func LoadBillingConfig(db *sql.DB) (BillingRuntimeConfig, error) {
 			}
 		case SettingBillingQRISInjectMeta:
 			cfg.QRISInjectMeta = v == "1" || strings.EqualFold(v, "true")
+		case SettingBillingBYOEnabled:
+			cfg.BYOEnabled = v == "1" || strings.EqualFold(v, "true")
+		case SettingBillingBYOPriceIDR:
+			if n, aerr := strconv.ParseInt(v, 10, 64); aerr == nil && n >= 0 {
+				cfg.BYOPriceIDR = n
+			}
 		}
 	}
 	return cfg, rows.Err()
@@ -97,6 +111,10 @@ func SaveBillingConfig(db *sql.DB, cfg BillingRuntimeConfig) error {
 		return errors.New("store: SaveBillingConfig: db nil")
 	}
 	ttl := clampQRISTTL(cfg.QRISTTLMinutes)
+	byoPrice := cfg.BYOPriceIDR
+	if byoPrice < 0 {
+		byoPrice = 0
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -109,6 +127,8 @@ func SaveBillingConfig(db *sql.DB, cfg BillingRuntimeConfig) error {
 		{SettingBillingQRISUniqueCode, strconv.Itoa(boolInt(cfg.QRISUniqueCode))},
 		{SettingBillingQRISTTLMinutes, strconv.Itoa(ttl)},
 		{SettingBillingQRISInjectMeta, strconv.Itoa(boolInt(cfg.QRISInjectMeta))},
+		{SettingBillingBYOEnabled, strconv.Itoa(boolInt(cfg.BYOEnabled))},
+		{SettingBillingBYOPriceIDR, strconv.FormatInt(byoPrice, 10)},
 	}
 	for _, p := range pairs {
 		if _, err := tx.Exec(`

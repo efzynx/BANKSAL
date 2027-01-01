@@ -16,7 +16,7 @@
   import { dateLocale, tr } from '../lib/i18n.svelte';
 
   export interface CheckoutTarget {
-    kind: 'subscription' | 'donation';
+    kind: 'subscription' | 'byo_unlock' | 'donation';
     title: string;
     tier_slug?: string;
     billing_period?: 'monthly' | 'yearly' | 'once';
@@ -381,6 +381,9 @@
           {#if order.kind === 'subscription'}
             <div><span class="muted">{tr('Active From', 'Aktif Mulai')}</span><strong>{fmtDate(order.period_start)}</strong></div>
             <div><span class="muted">{tr('Expires', 'Berakhir')}</span><strong>{fmtDate(order.period_end)}</strong></div>
+          {:else if order.kind === 'byo_unlock'}
+            <div><span class="muted">{tr('Add-On', 'Add-On')}</span><strong>{tr('BYO R2 Storage', 'BYO R2 Storage')}</strong></div>
+            <div><span class="muted">{tr('Access', 'Akses')}</span><strong>{tr('Lifetime (No Expiry)', 'Seumur Hidup (Permanen)')}</strong></div>
           {:else}
             <div><span class="muted">{tr('Type', 'Jenis')}</span><strong>{tr('Voluntary Supporter', 'Donatur Sukarela')}</strong></div>
           {/if}
@@ -388,7 +391,9 @@
         <p class="t-body-sm muted">
           {order.kind === 'subscription'
             ? tr('Your account tier, Vault quota, and feature access have been updated automatically.', 'Tier akun, kuota Vault, dan akses fitur Anda sudah diperbarui secara otomatis.')
-            : tr('Your voluntary donation has been recorded. Thank you for supporting BANKSAL.', 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL.')}
+            : order.kind === 'byo_unlock'
+              ? tr('BYO R2 lifetime access is now active on your account. Connect your Cloudflare R2 bucket in Vault → BYO R2.', 'Akses BYO R2 seumur hidup sudah aktif di akun Anda. Hubungkan bucket Cloudflare R2 Anda di menu Vault → BYO R2.')
+              : tr('Your voluntary donation has been recorded. Thank you for supporting BANKSAL.', 'Donasi sukarela Anda sudah tercatat. Terima kasih telah mendukung BANKSAL.')}
         </p>
         <div class="modal__footer">
           <button type="button" class="btn btn--secondary" onclick={printReceipt}>

@@ -16,6 +16,7 @@ const (
 	BillingProviderQRISManual = "qris_manual"
 
 	BillingKindSubscription = "subscription"
+	BillingKindBYOUnlock    = "byo_unlock"
 	BillingKindDonation     = "donation"
 
 	BillingPeriodMonthly = "monthly"
@@ -1393,6 +1394,17 @@ func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount 
 				return nil, err
 			}
 		}
+	} else if order.Kind == BillingKindBYOUnlock {
+		if _, err := tx.Exec(`
+			UPDATE users
+			SET byo_storage_enabled = 1,
+			    byo_expires_at = NULL,
+			    byo_purchased_at = CASE WHEN byo_purchased_at > 0 THEN byo_purchased_at ELSE ? END
+			WHERE id = ?`,
+			nowUnix, order.UserID,
+		); err != nil {
+			return nil, fmt.Errorf("store: aktivasi BYO R2 user #%d: %w", order.UserID, err)
+		}
 	}
 
 	var reviewedAt int64
@@ -1416,9 +1428,13 @@ func applyBillingFulfillmentBy(db *sql.DB, whereSQL, arg string, verifiedAmount 
 
 	kind := "billing_paid"
 	detail := fmt.Sprintf("%s %s Rp%d", order.Kind, order.TierSlug, order.AmountIDR)
-	if order.Kind == BillingKindDonation {
+	switch order.Kind {
+	case BillingKindDonation:
 		kind = "donation_paid"
 		detail = fmt.Sprintf("donation Rp%d", order.AmountIDR)
+	case BillingKindBYOUnlock:
+		kind = "byo_unlock_paid"
+		detail = fmt.Sprintf("byo_unlock Rp%d", order.AmountIDR)
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO events (at, kind, key_id, user_id, ip_hash, detail) VALUES (?, ?, NULL, ?, NULL, ?)`,
@@ -1447,7 +1463,7 @@ func applyUserTierTemplateTx(tx *sql.Tx, userID int64, tierSlug, tierSource stri
 		SET tier = ?,
 		    tier_source = ?,
 		    storage_quota_bytes = ?,
-		    byo_storage_enabled = ?,
+		    byo_storage_enabled = CASE WHEN byo_purchased_at > 0 THEN 1 ELSE ? END,
 		    byo_expires_at = NULL
 		WHERE id = ? AND role != 'owner'`,
 		tierSlug, tierSource, quotaBytes, boolInt(tierDef.BYOEnabled), userID,

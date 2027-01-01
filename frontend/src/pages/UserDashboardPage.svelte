@@ -301,7 +301,15 @@
           <div class="udash-meta-item">
             <span class="t-label-sm muted">BYO R2</span>
             <div style="margin-top:4px;">
-              <Badge label={overview.tier.byo_active ? tr('Enabled', 'Aktif') : tr('Locked', 'Terkunci')} tone={overview.tier.byo_active ? 'success' : 'neutral'} small />
+              {#if overview.tier.byo_source === 'lifetime' || overview.tier.byo_purchased}
+                <Badge label={tr('Lifetime', 'Seumur Hidup')} tone="success" small />
+              {:else if overview.tier.byo_source === 'owner'}
+                <Badge label="Owner" tone="success" small />
+              {:else if overview.tier.byo_active}
+                <Badge label={overview.tier.byo_source === 'manual' ? tr('Active (Admin)', 'Aktif (Admin)') : tr('Active (Tier)', 'Aktif (Tier)')} tone="success" small />
+              {:else}
+                <Badge label={tr('Locked', 'Terkunci')} tone="neutral" small />
+              {/if}
             </div>
           </div>
         </div>

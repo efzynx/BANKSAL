@@ -1332,20 +1332,27 @@ func (s *server) handleAPIMeOverview(w http.ResponseWriter, r *http.Request, _ a
 		}
 	}
 
+	byoActive := u.BYOActive(nowUnix)
+	byoSource := u.BYOSource(td.BYOEnabled, nowUnix)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tier": map[string]any{
-			"slug":        string(u.Tier),
-			"name":        td.Name,
-			"badge_color": td.BadgeColor,
-			"source":      u.TierSource,
-			"byo_active":  u.BYOActive(nowUnix),
+			"slug":             string(u.Tier),
+			"name":             td.Name,
+			"badge_color":      td.BadgeColor,
+			"source":           u.TierSource,
+			"byo_active":       byoActive,
+			"byo_purchased":    u.BYOPurchasedAt > 0,
+			"byo_purchased_at": u.BYOPurchasedAt,
+			"byo_source":       byoSource,
 		},
 		"subscription": subOut,
 		"vault": map[string]any{
-			"used_bytes":  u.StorageUsedBytes,
-			"quota_bytes": u.StorageQuotaBytes,
-			"unlimited":   u.IsOwner() || td.VaultUnlimited,
-			"byo_active":  u.BYOActive(nowUnix),
+			"used_bytes":    u.StorageUsedBytes,
+			"quota_bytes":   u.StorageQuotaBytes,
+			"unlimited":     u.IsOwner() || td.VaultUnlimited,
+			"byo_active":    byoActive,
+			"byo_purchased": u.BYOPurchasedAt > 0,
+			"byo_source":    byoSource,
 		},
 		"usage": map[string]any{
 			"tracks_today": tracksToday,

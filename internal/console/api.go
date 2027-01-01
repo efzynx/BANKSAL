@@ -66,6 +66,9 @@ type apiUser struct {
 	StorageUsedBytes  int64  `json:"storage_used_bytes"`
 	BYOStorageEnabled bool   `json:"byo_storage_enabled"`
 	BYOActive         bool   `json:"byo_active"`
+	BYOPurchased      bool   `json:"byo_purchased"`
+	BYOPurchasedAt    int64  `json:"byo_purchased_at,omitempty"`
+	BYOSource         string `json:"byo_source,omitempty"`
 }
 
 // apiUserFor menyusun payload user + kapabilitas tier sesuai kebijakan admin.
@@ -103,8 +106,11 @@ func (s *server) apiUserForAccess(u *store.User, isAdmin bool) *apiUser {
 		CanDownload:       isAdmin || tierDef.CanDownload,
 		StorageQuotaBytes: u.StorageQuotaBytes,
 		StorageUsedBytes:  u.StorageUsedBytes,
-		BYOStorageEnabled: u.BYOStorageEnabled || u.IsOwner(),
+		BYOStorageEnabled: u.BYOStorageEnabled || u.BYOPurchasedAt > 0 || u.IsOwner(),
 		BYOActive:         u.BYOActive(s.now().Unix()),
+		BYOPurchased:      u.BYOPurchasedAt > 0,
+		BYOPurchasedAt:    u.BYOPurchasedAt,
+		BYOSource:         u.BYOSource(tierDef.BYOEnabled, s.now().Unix()),
 	}
 }
 
