@@ -7,6 +7,7 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import AdminBillingPanel from '../components/AdminBillingPanel.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
+  import UnsavedChangesBar from '../components/UnsavedChangesBar.svelte';
   import {
     api,
     ApiError,
@@ -583,22 +584,6 @@
         {tr('Configure quotas, server limits, public registration, and subscription tiers.', 'Atur kuota, batas server, pendaftaran publik, dan izin tiap tier.')}
       </p>
     </div>
-    <div class="set-head-actions only-desktop">
-      {#if dirty}
-        <button type="button" class="btn btn--secondary" onclick={resetChanges} disabled={saving}>
-          {tr('Discard', 'Batalkan')}
-        </button>
-      {/if}
-      <button
-        type="submit"
-        class="btn btn--primary"
-        form="form-pengaturan"
-        disabled={saving || loading}
-      >
-        <Icon name="check" size={15} />
-        <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Changes', 'Simpan Perubahan')}</span>
-      </button>
-    </div>
   </div>
 
   <Subnav kind="admin" active="pengaturan" />
@@ -1005,32 +990,8 @@
             {/if}
 
             {#if dirty}
-              <div class="set-save-bar" role="status" aria-live="polite">
-                <div class="set-save-bar__info">
-                  <span class="set-dirty-dot"></span>
-                  <span>
-                    {tr(
-                      `You have unsaved changes (${changedCount}).`,
-                      `Ada perubahan yang belum disimpan (${changedCount}).`,
-                    )}
-                  </span>
-                </div>
-                <div class="set-save-bar__actions">
-                  <button type="button" class="btn btn--secondary btn--sm" onclick={resetChanges} disabled={saving}>
-                    {tr('Discard', 'Batalkan')}
-                  </button>
-                  <button type="submit" class="btn btn--primary btn--sm" disabled={saving}>
-                    <Icon name="check" size={14} />
-                    <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save', 'Simpan')}</span>
-                  </button>
-                </div>
-              </div>
+              <UnsavedChangesBar {changedCount} {saving} onDiscard={resetChanges} />
             {/if}
-
-            <button type="submit" class="btn btn--primary btn--block only-mobile cta-end" disabled={saving}>
-              <Icon name="check" size={15} />
-              <span>{saving ? tr('Saving...', 'Menyimpan...') : tr('Save Changes', 'Simpan Perubahan')}</span>
-            </button>
           </form>
         {/if}
       </div>

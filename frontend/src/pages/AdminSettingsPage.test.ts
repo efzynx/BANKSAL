@@ -46,10 +46,11 @@ describe('AdminSettingsPage', () => {
 
     await user.clear(kuotaIpInput);
     await user.type(kuotaIpInput, '10001');
-    expect(screen.getByText(/You have unsaved changes/i)).toBeInTheDocument();
+    expect(screen.getByText(/You have unsaved changes \(1\)\./i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Save Changes/i })).not.toBeInTheDocument();
 
-    const saveBtns = screen.getAllByRole('button', { name: /Save Changes/i });
-    await user.click(saveBtns[0]);
+    const saveBtn = screen.getByRole('button', { name: /^Save$/i });
+    await user.click(saveBtn);
     expect(await screen.findByText(/between 1 and 10000/i)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -74,8 +75,9 @@ describe('AdminSettingsPage', () => {
 
     await user.clear(kuotaIpInput);
     await user.type(kuotaIpInput, '150');
-    await user.click(saveBtns[0]);
+    await user.click(screen.getByRole('button', { name: /^Save$/i }));
     expect(await screen.findByText(/Settings saved/i)).toBeInTheDocument();
+    expect(screen.queryByText(/You have unsaved changes/i)).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const putBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
     expect(putBody.durasi_maksimal_key).toBe(30);
