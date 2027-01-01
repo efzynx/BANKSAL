@@ -60,6 +60,7 @@ type apiPlayerTrack struct {
 	LyricsSynced       bool    `json:"lyrics_synced"`
 	Favorite           bool    `json:"favorite"`
 	AddedAt            int64   `json:"added_at"`
+	PlaylistPosition   *int    `json:"playlist_position,omitempty"`
 }
 
 func toAPIPlayerTrackBase(t store.Track, fav bool, viewerUserID int64, tierCanDownload bool) apiPlayerTrack {
@@ -878,15 +879,24 @@ func (s *server) handleAPIPlaylistGet(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load playlist"})
 		return
 	}
-	tracks, err := store.ListPlaylistTracks(s.db, u.ID, id)
+	entries, err := store.ListPlaylistTrackEntries(s.db, u.ID, id)
 	if err != nil {
 		slogError(r, err)
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to load playlist tracks"})
 		return
 	}
+	tracks := make([]store.Track, len(entries))
+	for i, e := range entries {
+		tracks[i] = e.Track
+	}
+	apiTracks := s.toAPIPlayerTracks(r, u, tracks)
+	for i, e := range entries {
+		pos := e.Position
+		apiTracks[i].PlaylistPosition = &pos
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"playlist": toAPIPlaylist(*pl),
-		"tracks":   s.toAPIPlayerTracks(r, u, tracks),
+		"tracks":   apiTracks,
 	})
 }
 
