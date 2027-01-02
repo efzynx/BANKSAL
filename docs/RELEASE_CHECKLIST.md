@@ -6,7 +6,7 @@ the repository contents alone.
 
 ## GitHub repository settings
 
-- [ ] Enable **Private vulnerability reporting** in both repositories
+- [x] Enable **Private vulnerability reporting** in both repositories
       (Settings -> Code security -> Private vulnerability reporting), so
       `SECURITY.md` reporting works as written.
 - [ ] Update the BANKSAL repository description; the current one still
@@ -27,9 +27,10 @@ the repository contents alone.
 
 ## Documentation and assets
 
-- [ ] Replace the screenshot files shared between the two repositories with
-      per-client screenshots (web console for BANKSAL, desktop/Android for
-      Banksal Player) and restore specific captions in both READMEs.
+- [x] Replace the screenshot files shared between the two repositories with
+      per-client screenshots (web console management pages for BANKSAL under
+      `web/` on the orphan `media` branch, desktop/Android for Banksal
+      Player) and restore specific captions in both READMEs.
 - [ ] Update `pkgver` in `packaging/PKGBUILD` to match the BANKSAL release
       version (and reset `pkgrel=1` for the new upstream version), since both
       `makepkg` and `./run.sh` read `pkgver` to stamp `console.Version`; verify

@@ -27,29 +27,48 @@ Store FLAC, ALAC, WAV, and M4A libraries on local disk or Cloudflare R2, and str
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/main-player.webp" />
-    <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" alt="BANKSAL playback interface" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/browse.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/light/browse.webp" />
+    <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/browse.webp" alt="BANKSAL Web Console library management" width="100%" />
   </picture>
 </p>
+<p align="center"><sub><strong>Library management</strong> — Global catalog, Personal Vault, and Collections with lossless and Hi-Res filters.</sub></p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" />
-        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/browse.webp" />
-        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" alt="Library Browser" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/vault.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/light/vault.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/vault.webp" alt="BANKSAL Web Console Personal Vault and uploads" width="100%" />
       </picture>
-      <sub><strong>Library browsing</strong> — Filter across All, Local, Global, Vault, and Collections with lossless and Hi-Res filters.</sub>
+      <sub><strong>Personal Vault &amp; BYO R2</strong> — Chunked uploads, per-track visibility, metadata editing, and account quota tracking.</sub>
     </td>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/vault.webp" />
-        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/vault.webp" />
-        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/vault.webp" alt="Personal Vault and Uploads" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/dashboard.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/light/dashboard.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/dashboard.webp" alt="BANKSAL Web Console user dashboard and listening statistics" width="100%" />
       </picture>
-      <sub><strong>Personal Vault &amp; BYO R2</strong> — Chunked uploads, per-track visibility, metadata editing, and account quota tracking.</sub>
+      <sub><strong>User dashboard</strong> — Listening statistics, tier validity, Vault quota, and active devices.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/admin.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/light/admin.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/admin.webp" alt="BANKSAL Admin Console" width="100%" />
+      </picture>
+      <sub><strong>Admin Console</strong> — Live playback statistics, R2 storage explorer, tiers, quotas, and payments.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/settings.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/light/settings.webp" />
+        <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/web/dark/settings.webp" alt="BANKSAL Web Console user settings" width="100%" />
+      </picture>
+      <sub><strong>Settings &amp; credentials</strong> — OpenSubsonic App Passwords, native access tokens, and account preferences.</sub>
     </td>
   </tr>
 </table>
