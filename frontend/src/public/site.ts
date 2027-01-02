@@ -87,7 +87,9 @@ async function checkSessionCTA() {
     const data = (await res.json()) as { authenticated?: boolean };
     if (!data?.authenticated) return;
     isAuthenticated = true;
+    document.documentElement.dataset.auth = '1';
     syncAuthCTA();
+    window.dispatchEvent(new CustomEvent('banksal:auth', { detail: true }));
   } catch {
     // Public pages remain usable when the API is unreachable or cross-origin cookies are absent.
   }

@@ -48,7 +48,10 @@ interface BillingChannelsResponse {
 
 const ALLOWED_COLORS = new Set(['neutral', 'blue', 'gold', 'emerald', 'violet', 'rose']);
 const EASE = [0.22, 1, 0.36, 1] as const;
-const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reducedMotion = () =>
+  typeof window === 'undefined' || typeof window.matchMedia !== 'function'
+    ? true
+    : window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function getApiBase(): string {
   const raw = (import.meta.env.VITE_API_BASE as string | undefined) || '';
@@ -84,31 +87,71 @@ function bindCardHover(cards: NodeListOf<HTMLElement>) {
   });
 }
 
-function appendPlanFeatures(list: HTMLElement, plan: BillingPlan, lang: Lang, byoAddonEnabled: boolean) {
+function formatTierList(names: string[], lang: Lang): string {
+  if (names.length <= 1) return names[0] ?? '';
+  const conj = lang === 'id' ? 'dan' : 'and';
+  if (names.length === 2) return `${names[0]} ${conj} ${names[1]}`;
+  const sep = lang === 'id' ? ` ${conj} ` : `, ${conj} `;
+  return `${names.slice(0, -1).join(', ')}${sep}${names[names.length - 1]}`;
+}
+
+export function buildBYODescription(plans: BillingPlan[], lang: Lang): string {
+  const byoTierNames = plans
+    .filter((p) => Boolean(p.byo_enabled))
+    .map((p) => p.name.trim())
+    .filter(Boolean);
+  if (byoTierNames.length === 0) {
+    return t('pricing.byo_desc', lang);
+  }
+  const key = byoTierNames.length === 1 ? 'pricing.byo_desc_with_tier' : 'pricing.byo_desc_with_tiers';
+  return t(key, lang, { tiers: formatTierList(byoTierNames, lang) });
+}
+
+export function buildPlanFeatureTexts(plan: BillingPlan, lang: Lang, byoAddonEnabled: boolean): string[] {
+  const items: string[] = [];
   const vaultText = plan.vault_unlimited
     ? t('pricing.vault_unlimited', lang)
     : plan.vault_quota_gb > 0
       ? t('pricing.vault_gb', lang, { n: plan.vault_quota_gb })
       : t('pricing.vault_none', lang);
-  list.append(makeEl('li', undefined, vaultText));
-  if (plan.exempt_stream_quota) {
-    list.append(makeEl('li', undefined, t('pricing.stream_exempt', lang)));
+  items.push(vaultText);
+
+  if (!plan.can_stream) {
+    items.push(t('pricing.stream_off', lang));
+  } else if (plan.exempt_stream_quota) {
+    items.push(t('pricing.stream_exempt', lang));
   } else if (plan.daily_track_quota && plan.daily_track_quota > 0) {
-    list.append(makeEl('li', undefined, t('pricing.stream_quota', lang, { n: plan.daily_track_quota })));
+    items.push(t('pricing.stream_quota', lang, { n: plan.daily_track_quota }));
   } else {
-    list.append(makeEl('li', undefined, t(plan.can_stream ? 'pricing.stream_on' : 'pricing.stream_off', lang)));
+    items.push(t('pricing.stream_on', lang));
   }
-  list.append(makeEl('li', undefined, t(plan.can_download ? 'pricing.dl_on' : 'pricing.dl_off', lang)));
-  list.append(
-    makeEl(
-      'li',
-      undefined,
-      t(plan.byo_enabled ? 'pricing.byo_on' : byoAddonEnabled ? 'pricing.byo_addon_hint' : 'pricing.byo_off', lang),
-    ),
+
+  const canDownloadCatalog = Boolean(plan.can_stream && plan.can_download);
+  items.push(t(canDownloadCatalog ? 'pricing.dl_on' : 'pricing.dl_off', lang));
+  items.push(
+    t(plan.byo_enabled ? 'pricing.byo_on' : byoAddonEnabled ? 'pricing.byo_addon_hint' : 'pricing.byo_off', lang),
   );
+  return items;
 }
 
-function renderPlanCards(
+function appendPlanFeatures(list: HTMLElement, plan: BillingPlan, lang: Lang, byoAddonEnabled: boolean) {
+  for (const text of buildPlanFeatureTexts(plan, lang, byoAddonEnabled)) {
+    list.append(makeEl('li', undefined, text));
+  }
+}
+
+function isVisitorSignedIn(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.auth === '1';
+}
+
+function syncFreeCta(btn: HTMLAnchorElement, lang: Lang) {
+  const signedIn = isVisitorSignedIn();
+  btn.setAttribute('data-auth-cta', '');
+  btn.href = signedIn ? '/app/player' : '/register';
+  btn.textContent = t(signedIn ? 'nav.open_app' : 'nav.signup', lang);
+}
+
+export function renderPlanCards(
   container: HTMLElement,
   plans: BillingPlan[],
   billingEnabled: boolean,
@@ -146,8 +189,8 @@ function renderPlanCards(
     article.append(list);
 
     if (!compact) {
-      const btn = makeEl('a', 'btn btn--secondary btn--block', t('nav.signup', lang));
-      btn.href = '/register';
+      const btn = makeEl('a', 'btn btn--secondary btn--block');
+      syncFreeCta(btn, lang);
       article.append(btn);
     }
 
@@ -217,6 +260,7 @@ function renderBYOAddonCard(
   addon: BillingBYOAddon | undefined,
   billingEnabled: boolean,
   lang: Lang,
+  plans: BillingPlan[],
 ) {
   if (!slot) return;
   slot.replaceChildren();
@@ -231,7 +275,7 @@ function renderBYOAddonCard(
   head.append(makeEl('h3', 't-display-sm', fmtIDR(addon.price_idr)));
   head.append(makeEl('span', 't-label-sm muted', t('pricing.byo_once', lang)));
   article.append(head);
-  article.append(makeEl('p', 't-body-sm muted', t('pricing.byo_desc', lang)));
+  article.append(makeEl('p', 't-body-sm muted', buildBYODescription(plans, lang)));
 
   const list = makeEl('ul', 'pr-list');
   list.append(makeEl('li', undefined, t('pricing.byo_f1', lang)));
@@ -337,7 +381,7 @@ async function initPricing() {
       Boolean(loadedBYOAddon?.enabled),
       loadedFreePlan,
     );
-    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
     syncMetaText(lang);
   } catch {
     const snap = readSnapshotFallback();
@@ -360,7 +404,7 @@ async function initPricing() {
         Boolean(loadedBYOAddon?.enabled),
         loadedFreePlan,
       );
-      if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+      if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
       syncMetaText(lang);
     } else if (!container.hasChildNodes()) {
       const card = makeEl('div', 'card');
@@ -410,8 +454,15 @@ async function initPricing() {
         loadedFreePlan,
       );
     }
-    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
     syncMetaText(lang);
+  });
+
+  window.addEventListener('banksal:auth', () => {
+    const lang = getLang();
+    for (const btn of container.querySelectorAll<HTMLAnchorElement>('.pr-card--free [data-auth-cta]')) {
+      syncFreeCta(btn, lang);
+    }
   });
 
   if (channelsEl) {

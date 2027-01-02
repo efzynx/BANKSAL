@@ -39,13 +39,12 @@ const LEGACY_REDIRECT_PATHS = new Set([
 ]);
 
 function isAppNavPath(pathname) {
-  if (LEGACY_REDIRECT_PATHS.has(pathname)) {
-    return false;
-  }
   return (
+    pathname === '/app' ||
     pathname.startsWith('/app/') ||
     pathname === '/login' ||
-    pathname === '/register'
+    pathname === '/register' ||
+    LEGACY_REDIRECT_PATHS.has(pathname)
   );
 }
 
@@ -87,7 +86,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok) {
+          if (resp.ok && resp.type !== 'opaqueredirect') {
             const copy = resp.clone();
             void caches.open(SHELL_CACHE).then((c) => c.put('/app.html', copy));
           }
