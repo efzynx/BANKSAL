@@ -238,7 +238,7 @@
       if (gen !== resetGen) return;
       await signOut();
       showToast(tr('Password reset successfully. Please sign in with your new password.', 'Kata sandi berhasil direset. Silakan masuk kembali dengan kata sandi baru.'), 'success');
-      navigate('/masuk', { replace: true });
+      navigate('/login', { replace: true });
     } catch (err) {
       if (gen !== resetGen) return;
       resetError = err instanceof ApiError ? err.detail || err.message : tr('Reset code is invalid or expired.', 'Kode reset tidak valid atau kedaluwarsa.');
@@ -418,7 +418,7 @@
 
   async function handleLogout() {
     await signOut();
-    navigate('/masuk', { replace: true });
+    navigate('/login', { replace: true });
   }
 </script>
 

@@ -23,7 +23,7 @@
   });
 
   let registerHref = $derived(
-    addAccountMode ? `/daftar?add=1&next=${encodeURIComponent(backUrl)}` : '/daftar',
+    addAccountMode ? `/register?add=1&next=${encodeURIComponent(backUrl)}` : '/register',
   );
 
   let username = $state('');

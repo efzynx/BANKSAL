@@ -605,9 +605,9 @@ paths:
 
   /api/v1/billing/plans:
     get:
-      summary: Public active subscription tiers, standalone BYO R2 one-time add-on pricing, and donation limits
+      summary: Public active subscription tiers, optional non-purchasable default free tier (`free_plan`), standalone BYO R2 one-time add-on pricing, and donation limits
       security: []
-      responses: { "200": { description: Billing plans and BYO add-on metadata } }
+      responses: { "200": { description: Billing plans, optional default free_plan, and BYO add-on metadata } }
 
   /api/v1/billing/channels:
     get:

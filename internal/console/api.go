@@ -809,12 +809,12 @@ func (s *server) views() *views {
 	return &views{db: s.db, cfg: s.cfg, now: s.now()}
 }
 
-// homePath adalah beranda sesuai peran: owner ke panel admin, member ke /saya.
+// homePath returns the default app path per role: owner to /app/admin, member to /app/profile.
 func (s *server) homePath(sess auth.Session) string {
 	if sess.IsOwner() {
-		return "/admin"
+		return "/app/admin"
 	}
-	return "/saya"
+	return "/app/profile"
 }
 
 // loginAttempt memverifikasi satu percobaan login dan mengembalikan akun yang

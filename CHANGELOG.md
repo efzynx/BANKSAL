@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Bilingual Web Console & Public Site (EN/ID):** English default with Indonesian toggle across public pages, Web Player, User Dashboard, User Settings, and Admin Console, plus `Accept-Language` header localization on API responses.
-- **User Dashboard & Settings (`/app/dashboard`, `/app/pengaturan`):** listening statistics with time-period breakdowns, tier validity, Personal Vault quota, concurrent active devices and credentials monitor, OpenSubsonic App Password management, and theme/aura preferences.
+- **User Dashboard & Settings (`/app/profile`, `/app/settings`):** listening statistics with time-period breakdowns, tier validity, Personal Vault quota, concurrent active devices and credentials monitor, OpenSubsonic App Password management, and theme/aura preferences.
 - **Admin Live Global Statistics:** aggregated playback metrics across all client types (Desktop, Android, Web, OpenSubsonic, and External Addon) with auto-refreshing concurrent listener timeline.
 - **One-Time Lifetime BYO R2 Unlock:** standalone lifetime BYO R2 add-on (`byo_unlock`) independent of monthly/yearly tiers, protected across tier changes and subscription expiry, with admin configuration and manual override controls.
 - **Personal Vault Metadata Editing (`PATCH /api/v1/me/vault/tracks/{id}`):** server-side editing for title, artist, album, `album_artist`, and nullable `track_no`.

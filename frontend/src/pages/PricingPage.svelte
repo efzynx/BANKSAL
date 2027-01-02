@@ -172,7 +172,7 @@
 
   function startPlanCheckout(plan: ApiBillingPlan) {
     if (!session.authenticated) {
-      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
+      navigate(`/login?next=${encodeURIComponent('/app/plans')}`);
       return;
     }
     const rel = planRelation(plan);
@@ -203,7 +203,7 @@
 
   function startBYOCheckout() {
     if (!session.authenticated) {
-      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
+      navigate(`/login?next=${encodeURIComponent('/app/plans')}`);
       return;
     }
     if (!byoAddon?.enabled || byoAddon.price_idr <= 0 || byoPermanent || byoStatusUnknown) {
@@ -227,7 +227,7 @@
 
   function startDonationCheckout() {
     if (!session.authenticated) {
-      navigate(`/masuk?next=${encodeURIComponent('/app/paket')}`);
+      navigate(`/login?next=${encodeURIComponent('/app/plans')}`);
       return;
     }
     if (activeOrder) {
@@ -293,7 +293,7 @@
       <p class="t-body-lg muted">{tr('Choose a subscription for Server Vault & Global quota, unlock BYO R2 permanently with a one-time payment, or support BANKSAL.', 'Pilih langganan untuk kuota Vault Server & Global, buka BYO R2 seumur hidup dengan sekali bayar, atau dukung BANKSAL.')}</p>
     </div>
     {#if !session.authenticated}
-      <button type="button" class="btn btn--primary" onclick={() => navigate('/masuk?next=%2Fapp%2Fpaket')}>
+      <button type="button" class="btn btn--primary" onclick={() => navigate('/login?next=%2Fapp%2Fplans')}>
         {tr('Sign In to Subscribe', 'Masuk untuk Membeli')}
       </button>
     {/if}

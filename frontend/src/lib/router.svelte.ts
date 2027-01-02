@@ -42,19 +42,32 @@ export function navigate(to: string, opts?: { replace?: boolean }) {
 }
 
 export const LEGACY_APP_REDIRECTS: Record<string, string> = {
+  '/masuk': '/login',
+  '/daftar': '/register',
   '/app': '/app/player',
   '/player': '/app/player',
   '/now': '/app/now',
-  '/koleksi': '/app/koleksi',
+  '/koleksi': '/app/collections',
+  '/app/koleksi': '/app/collections',
   '/vault': '/app/vault',
   '/offline': '/app/offline',
-  '/paket': '/app/paket',
-  '/saya': '/app/saya',
-  '/saya/key': '/app/saya/key',
+  '/paket': '/app/plans',
+  '/app/paket': '/app/plans',
+  '/saya': '/app/profile',
+  '/app/saya': '/app/profile',
+  '/saya/profil': '/app/profile/account',
+  '/app/saya/profil': '/app/profile/account',
+  '/saya/key': '/app/profile/keys',
+  '/app/saya/key': '/app/profile/keys',
+  '/saya/pengaturan': '/app/settings',
+  '/app/saya/pengaturan': '/app/settings',
+  '/app/pengaturan': '/app/settings',
   '/admin': '/app/admin',
   '/admin/key': '/app/admin/key',
-  '/admin/pengguna': '/app/admin/pengguna',
-  '/admin/pengaturan': '/app/admin/pengaturan',
+  '/admin/pengguna': '/app/admin/users',
+  '/app/admin/pengguna': '/app/admin/users',
+  '/admin/pengaturan': '/app/admin/settings',
+  '/app/admin/pengaturan': '/app/admin/settings',
   '/admin/storage': '/app/admin/storage',
 };
 
@@ -70,7 +83,13 @@ export function isSafeNext(next: string, disallowPrefix?: string): boolean {
 }
 
 export function normalizeAppNext(raw: string | null | undefined): string | null {
-  if (!raw || !isSafeNext(raw, '/masuk') || !isSafeNext(raw, '/daftar')) {
+  if (
+    !raw ||
+    !isSafeNext(raw, '/login') ||
+    !isSafeNext(raw, '/register') ||
+    !isSafeNext(raw, '/masuk') ||
+    !isSafeNext(raw, '/daftar')
+  ) {
     return null;
   }
   const parsed = new URL(raw, 'https://banksal.local');

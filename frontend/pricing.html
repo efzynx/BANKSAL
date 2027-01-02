@@ -55,7 +55,7 @@
           <a class="site-nav__link" href="/privacy" data-i18n="nav.privacy">Privacy</a>
           <span class="nav-sep" aria-hidden="true"></span>
           <div class="site-nav__actions">
-            <a class="site-nav__link" href="/masuk" data-auth-login data-i18n="nav.login">Sign In</a>
+            <a class="site-nav__link" href="/login" data-auth-login data-i18n="nav.login">Sign In</a>
             <div class="lang-switch" role="group" aria-label="Language">
               <button type="button" data-set-lang="en" aria-pressed="true" class="is-active">EN</button>
               <button type="button" data-set-lang="id" aria-pressed="false">ID</button>
@@ -66,7 +66,7 @@
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
               </svg>
             </button>
-            <a class="btn btn--primary btn--sm" href="/daftar" data-auth-cta data-i18n="nav.signup">Create Account</a>
+            <a class="btn btn--primary btn--sm" href="/register" data-auth-cta data-i18n="nav.signup">Create Account</a>
           </div>
         </nav>
 
@@ -94,8 +94,8 @@
               <a href="/privacy" data-i18n="nav.privacy">Privacy</a>
               <a href="/refund" data-i18n="footer.refund">Refund Policy</a>
               <div class="mobile-menu__divider"></div>
-              <a href="/masuk" data-auth-login data-i18n="nav.login">Sign In</a>
-              <a class="btn btn--primary btn--sm" href="/daftar" data-auth-cta data-i18n="nav.signup">Create Account</a>
+              <a href="/login" data-auth-login data-i18n="nav.login">Sign In</a>
+              <a class="btn btn--primary btn--sm" href="/register" data-auth-cta data-i18n="nav.signup">Create Account</a>
             </div>
           </details>
         </div>
@@ -108,7 +108,7 @@
         <div class="section__head">
           <h1 id="pricing-title" class="t-display-lg" data-i18n="pricing.heading">Plans and pricing</h1>
           <p class="t-body-lg muted" data-i18n="pricing.sub">
-            Plan names, IDR rates, and quotas sync directly from active server configuration (GET /api/v1/billing/plans).
+            Current plan names, IDR rates, and quotas, kept in sync with the server.
           </p>
         </div>
       </section>
@@ -124,12 +124,12 @@
         <div id="pricing-plans" class="pr-grid" data-plans-grid data-plans-mode="full"><!-- BILLING_SNAPSHOT_FULL --></div>
         <div id="pricing-byo-addon" class="pr-byo-slot" data-byo-addon hidden></div>
         <p class="pricing-footnote">
-          <span data-i18n="pricing.selfhost_note_lead">Self-hosting the same GPL-3.0 software on your own server is free.</span>
+          <span data-i18n="pricing.selfhost_note_lead">Self-hosting the same GPL-3.0-or-later software on your own server is free.</span>
           <a class="link" href="/#self-host" data-i18n="pricing.selfhost_note_link">See self-host requirements</a>
         </p>
         <noscript>
           <div class="card">
-            <p class="t-body-sm muted">Enable JavaScript or sign in to <a class="link" href="/app/paket">/app/paket</a> to view the latest monthly and yearly IDR rates from the server.</p>
+            <p class="t-body-sm muted">Enable JavaScript or sign in to <a class="link" href="/app/plans">/app/plans</a> to view the latest monthly and yearly IDR rates from the server.</p>
           </div>
         </noscript>
       </section>
@@ -141,7 +141,7 @@
             Payment methods follow the active channels enabled by the server admin (such as QRIS Direct or Mayar V2).
           </p>
           <p class="t-body-sm muted" data-i18n="pricing.pay_note">
-            This /pricing page is public for reviewing plans. Checkout, upgrades, renewals, cancelling pending orders, order history, and receipts happen inside /app/paket after signing in.
+            This /pricing page is public for reviewing plans. Checkout, upgrades, renewals, cancelling pending orders, order history, and receipts happen inside /app/plans after signing in.
           </p>
         </article>
 
@@ -187,11 +187,11 @@
             <span class="t-label-sm" data-i18n="footer.nav_title">Navigation</span>
             <ul class="site-footer__links">
               <li><a href="/" data-i18n="nav.home">Home</a></li>
-              <li><a href="/masuk" data-i18n="nav.login">Sign In</a></li>
-              <li><a href="/daftar" data-i18n="nav.signup">Create Account</a></li>
-              <li><a href="/app/paket" data-i18n="nav.manage_plans">Manage plans (/app/paket)</a></li>
+              <li><a href="/login" data-i18n="nav.login">Sign In</a></li>
+              <li><a href="/register" data-i18n="nav.signup">Create Account</a></li>
+              <li><a href="/app/plans" data-i18n="nav.manage_plans">Manage plans (/app/plans)</a></li>
               <li><a href="https://github.com/efzynx/BANKSAL" target="_blank" rel="noopener noreferrer" data-i18n="nav.github">GitHub</a></li>
-              <li><a href="https://github.com/efzynx/BANKSAL/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="nav.license">License (GPL-3.0)</a></li>
+              <li><a href="https://github.com/efzynx/BANKSAL/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="nav.license">License (GPL-3.0-or-later)</a></li>
             </ul>
           </div>
           <div class="site-footer__col">

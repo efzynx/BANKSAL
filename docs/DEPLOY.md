@@ -102,7 +102,7 @@ Then configure:
 2. **Cloudflare Tunnel → Public Hostnames:**
    - `api.example.com` → `http://localhost:8080`
    - `addon.example.com` → `http://localhost:8081` (only if using the optional external addon listener)
-3. **Vercel (or another static host):** set `VITE_API_BASE=https://api.example.com`, attach Custom Domain `banksal.example.com`, commit updated `frontend/vercel.json`, and redeploy. If hosting outside Vercel (for example Nginx, Caddy, or Cloudflare Pages), configure equivalent rewrite rules from [`frontend/vercel.json`](../frontend/vercel.json): rewrite `/app/*`, `/masuk`, and `/daftar` to `/app.html` so direct navigation and reloads do not 404, map `/pricing`, `/terms`, `/privacy`, and `/refund` to their respective `.html` files, and carry over the legacy redirects (`/app`, `/player`, `/vault`, `/admin/*`, etc.).
+3. **Vercel (or another static host):** set `VITE_API_BASE=https://api.example.com`, attach Custom Domain `banksal.example.com`, commit updated `frontend/vercel.json`, and redeploy. If hosting outside Vercel (for example Nginx, Caddy, or Cloudflare Pages), configure equivalent rewrite rules from [`frontend/vercel.json`](../frontend/vercel.json): rewrite `/app/*`, `/login`, and `/register` to `/app.html` so direct navigation and reloads do not 404, map `/pricing`, `/terms`, `/privacy`, and `/refund` to their respective `.html` files, and carry over the permanent redirects from legacy routes (`/masuk`, `/daftar`, `/app/koleksi`, `/app/paket`, `/app/saya*`, `/app/admin/pengguna`, `/app/admin/pengaturan`, `/app`, `/player`, `/vault`, `/admin/*`, etc.).
 4. **Verify CORS preflight:**
    ```bash
    curl -i -X OPTIONS https://api.example.com/api/v1/session \

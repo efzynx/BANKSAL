@@ -261,7 +261,7 @@
             <h2 class="t-title-lg" id="tier-status-title">{tr('Tier & Quota Status', 'Status Tier & Kuota')}</h2>
             <p class="t-body-md muted">{tr('Addon key limits follow your tier automatically on upgrade or downgrade.', 'Batas key addon otomatis mengikuti tier saat naik atau turun.')}</p>
           </div>
-          <a class="btn btn--secondary btn--sm" href="/app/paket" onclick={(e) => linkClick(e, '/app/paket')}>
+          <a class="btn btn--secondary btn--sm" href="/app/plans" onclick={(e) => linkClick(e, '/app/plans')}>
             {tr('Manage Plan', 'Kelola Paket')}
           </a>
         </div>
@@ -492,7 +492,7 @@
             {tr(`${rp(overview.usage.active_keys)} active of ${rp(overview.usage.key_count)} keys · Used only for the BitChord addon. Resets at 00:00 WIB.`, `${rp(overview.usage.active_keys)} aktif dari ${rp(overview.usage.key_count)} key · Khusus untuk addon BitChord. Reset 00.00 WIB.`)}
           </p>
         </div>
-        <a class="btn btn--secondary btn--sm" href="/app/saya/key" onclick={(e) => linkClick(e, '/app/saya/key')}>
+        <a class="btn btn--secondary btn--sm" href="/app/profile/keys" onclick={(e) => linkClick(e, '/app/profile/keys')}>
           {tr('Manage Keys', 'Kelola Key')}
         </a>
       </div>
@@ -543,7 +543,7 @@
           text={tr('Create a key only if you want to connect the BitChord external addon. banksal-player and OpenSubsonic do not use this key.', 'Buat key hanya jika Anda ingin memasang addon eksternal BitChord. banksal-player dan OpenSubsonic tidak memakai key ini.')}
           actionLabel={tr('Create Addon Key', 'Buat Key Addon')}
           actionIcon="add"
-          onAction={() => navigate('/app/saya/key')}
+          onAction={() => navigate('/app/profile/keys')}
         />
       {/if}
     </section>

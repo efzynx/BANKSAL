@@ -169,7 +169,7 @@ func NewManager(secure bool) *Manager {
 		ttl:       SessionTTL,
 		secure:    secure,
 		now:       time.Now,
-		loginPath: "/masuk",
+		loginPath: "/login",
 	}
 	m.lastSweep = m.now()
 	return m
@@ -642,7 +642,7 @@ func FromContext(ctx context.Context) (Session, bool) {
 
 // ---- middleware ----------------------------------------------------------
 
-// RequireSession menolak request tanpa sesi: GET/HEAD diarahkan ke /masuk,
+// RequireSession menolak request tanpa sesi: GET/HEAD diarahkan ke /login,
 // metode lain (POST) dijawab 403 halaman "Akses ditolak".
 func (m *Manager) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

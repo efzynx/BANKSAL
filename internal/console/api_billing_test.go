@@ -46,6 +46,15 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 		t.Fatalf("plans disabled = %d %s", resp.StatusCode, body)
 	}
 	var plansDoc struct {
+		FreePlan *struct {
+			Slug            string `json:"slug"`
+			Name            string `json:"name"`
+			VaultQuotaGB    int    `json:"vault_quota_gb"`
+			DailyTrackQuota int    `json:"daily_track_quota"`
+			CanStream       bool   `json:"can_stream"`
+			CanDownload     bool   `json:"can_download"`
+			BYOEnabled      bool   `json:"byo_enabled"`
+		} `json:"free_plan"`
 		Plans []struct {
 			Slug            string `json:"slug"`
 			DailyTrackQuota int    `json:"daily_track_quota"`
@@ -54,13 +63,44 @@ func TestAPIBillingEndpointsAndIsolation(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &plansDoc); err != nil {
 		t.Fatalf("decode plans: %v", err)
 	}
+	if plansDoc.FreePlan == nil {
+		t.Fatalf("free_plan nil, want default non-purchasable tier: %s", body)
+	}
+	if plansDoc.FreePlan.Slug != "free" || plansDoc.FreePlan.VaultQuotaGB != store.DefaultSettings.TierFreeVaultQuotaGB || plansDoc.FreePlan.DailyTrackQuota != h.cfg.DailyTracksPerIP || !plansDoc.FreePlan.CanStream || plansDoc.FreePlan.CanDownload || plansDoc.FreePlan.BYOEnabled {
+		t.Fatalf("unexpected default free_plan = %+v", plansDoc.FreePlan)
+	}
 	for _, pl := range plansDoc.Plans {
+		if pl.Slug == "free" {
+			t.Fatalf("non-purchasable free tier should not duplicate in plans: %+v", plansDoc.Plans)
+		}
 		if pl.Slug == "pro" && pl.DailyTrackQuota != h.cfg.DailyTracksPerIP {
 			t.Fatalf("pro daily_track_quota = %d, want %d", pl.DailyTrackQuota, h.cfg.DailyTracksPerIP)
 		}
 		if pl.Slug == "premium" && pl.DailyTrackQuota != 0 {
 			t.Fatalf("premium daily_track_quota = %d, want 0 (exempt)", pl.DailyTrackQuota)
 		}
+	}
+
+	// Ubah kuota tier Free lewat admin dan pastikan /api/v1/billing/plans langsung merefleksikannya.
+	if _, err := store.UpdateTier(h.db, "free", store.TierInput{
+		Name: "Free", BadgeColor: "neutral", SortOrder: 10, IsDefault: true,
+		CanStream: true, CanDownload: false, VaultQuotaGB: 2, KeyDays: 7,
+		Description: "Default starter tier.",
+	}); err != nil {
+		t.Fatalf("update free tier: %v", err)
+	}
+	_, bodyUpdated := owner.do(http.MethodGet, "/api/v1/billing/plans", nil, nil)
+	var updatedDoc struct {
+		FreePlan *struct {
+			VaultQuotaGB int    `json:"vault_quota_gb"`
+			Description  string `json:"description"`
+		} `json:"free_plan"`
+	}
+	if err := json.Unmarshal([]byte(bodyUpdated), &updatedDoc); err != nil {
+		t.Fatalf("decode updated plans: %v", err)
+	}
+	if updatedDoc.FreePlan == nil || updatedDoc.FreePlan.VaultQuotaGB != 2 || updatedDoc.FreePlan.Description != "Default starter tier." {
+		t.Fatalf("updated free_plan = %+v, want 2 GB + description", updatedDoc.FreePlan)
 	}
 
 	// Buat harness terpisah dengan mock Mayar aktif.
