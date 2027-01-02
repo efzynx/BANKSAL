@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
-  title: BANKSAL v2 Native API
-  version: 2.0.0
+  title: BANKSAL Native API
+  version: 1.0.0
   description: >
-    Official REST API specification for BANKSAL v2 used by the Web Console / PWA
+    Official REST API specification for BANKSAL used by the Web Console / PWA
     (Svelte 5) and native Desktop/Android clients (`banksal-player`). Supports
     session cookies (`banksal_session` + `X-CSRF-Token` header for mutations)
     and Bearer tokens (`Authorization: Bearer bks_pat_...`, scope `player` or

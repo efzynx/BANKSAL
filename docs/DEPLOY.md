@@ -1,4 +1,4 @@
-# Deploying BANKSAL v2
+# Deploying BANKSAL
 
 Guide for deploying BANKSAL on a Linux VPS (single Go binary + embedded SQLite), hosting the Svelte 5 + Vite frontend (a static SPA) on Vercel (or any static host with equivalent rewrites; see [`frontend/vercel.json`](../frontend/vercel.json)), and exposing endpoints securely through Cloudflare Tunnel or Caddy. All server commands use `./run.sh` from the repository root.
 
@@ -181,7 +181,7 @@ git pull --ff-only origin main
 ./run.sh status
 ```
 
-If upgrading from v1.x, remove any legacy `LIBRARY_MODE=upstream` entry from `.env` before restarting (`upstream` mode was removed in v2 and fails startup validation).
+If upgrading from an older setup that configured `LIBRARY_MODE=upstream`, remove that entry from `.env` before restarting (`upstream` mode is not supported and fails startup validation).
 
 To roll back: run `./run.sh stop`, restore your pre-upgrade database backup with `./run.sh restore <backup.db>`, check out the previous commit/tag, and run `./run.sh start`. Do not downgrade the binary against a newer schema without restoring the matching database snapshot.
 

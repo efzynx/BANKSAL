@@ -2,10 +2,9 @@
 
 ## Supported versions
 
-Security fixes are made on `main` and apply to the current v2 line. Older
-major versions are not maintained; if you self-host, upgrade to the latest
-`main` (or the latest v2 release, once tagged) before reporting an issue that
-may already be fixed.
+Security fixes are made on `main` and apply to the current `1.x` release line.
+Older major versions are not maintained; if you self-host, upgrade to the latest
+tagged release or `main` before reporting an issue that may already be fixed.
 
 ## Reporting a vulnerability
 
