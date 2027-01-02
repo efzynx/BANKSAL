@@ -20,7 +20,7 @@ pkgname=banksal
 # `internal/console/server.go`. It defaults to "dev" for local builds; the
 # PKGBUILD stamps the release value via -ldflags -X, and ./run.sh doctor
 # checks both so they cannot diverge.
-pkgver=2.0.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="BANKSAL: personal lossless music library and player (OpenSubsonic, Vault, BYO R2) in a single Go binary"
 arch=('x86_64' 'aarch64')

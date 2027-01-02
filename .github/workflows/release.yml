@@ -1,0 +1,253 @@
+name: Stable Release
+
+# Triggered only on stable semver tags (vX.Y.Z); pre-release tags such as
+# v1.0.0-beta.1 are excluded.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-*"
+
+concurrency:
+  group: stable-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Tag, Version & Tests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag, main ancestry, and PKGBUILD version
+        id: meta
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG_NAME}" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+            echo "::error::Invalid stable release tag '${TAG_NAME}'. Expected strict SemVer format vX.Y.Z without leading zeroes (for example, v1.0.0)."
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Tag '${TAG_NAME}' does not point to a commit on main. Stable releases must be tagged from main."
+            exit 1
+          fi
+
+          PKGVER="$(sed -n 's/^pkgver=//p' packaging/PKGBUILD | head -n 1 | tr -d '[:space:]')"
+          if [ "${PKGVER}" != "${VERSION}" ]; then
+            echo "::error::packaging/PKGBUILD pkgver ('${PKGVER}') does not match release tag '${TAG_NAME}' ('${VERSION}'). Update PKGBUILD before tagging."
+            exit 1
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG_NAME}"
+            echo "commit_sha=${COMMIT_SHA}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Check gofmt
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "::error::The following files are not formatted with gofmt:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        run: go test -race ./... -count=1
+
+  build:
+    name: Build Linux (${{ matrix.arch }})
+    needs: validate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Build static binary and stage archive
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          STAGE="banksal-${VERSION}-linux-${TARGET_ARCH}"
+          mkdir -p "${STAGE}/packaging" dist
+
+          CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_ARCH}" go build -trimpath \
+            -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=${VERSION}" \
+            -o "${STAGE}/banksal" ./cmd/banksal
+
+          if [ "${TARGET_ARCH}" = "amd64" ]; then
+            REPORTED="$("./${STAGE}/banksal" version)"
+            if [ "${REPORTED}" != "${VERSION}" ]; then
+              echo "::error::Built binary reported version '${REPORTED}', expected '${VERSION}'."
+              exit 1
+            fi
+          fi
+
+          cp LICENSE .env.example "${STAGE}/"
+          cp packaging/INSTALL-RELEASE.md "${STAGE}/INSTALL.md"
+          cp packaging/banksal.service packaging/10-execstart.conf "${STAGE}/packaging/"
+          tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: banksal-linux-${{ matrix.arch }}
+          path: dist/
+
+  publish:
+    name: Publish Stable GitHub Release
+    needs: [validate, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Verify remote tag commit and latest release status
+        id: tag_check
+        shell: python3 {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          EXPECTED_SHA: ${{ needs.validate.outputs.commit_sha }}
+        run: |
+          import json, os, re, sys, urllib.error, urllib.parse, urllib.request
+
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG_NAME"]
+          version = os.environ["VERSION"]
+          expected_sha = os.environ["EXPECTED_SHA"]
+
+          def api_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "banksal-release-workflow",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8")), resp.headers.get("Link", "")
+
+          encoded_tag = urllib.parse.quote(tag, safe="")
+          try:
+              ref_data, _ = api_get(f"https://api.github.com/repos/{repo}/git/ref/tags/{encoded_tag}")
+          except urllib.error.HTTPError as exc:
+              print(f"::error::Remote tag '{tag}' could not be resolved (HTTP {exc.code}). Aborting publish.", file=sys.stderr)
+              sys.exit(1)
+
+          obj = ref_data.get("object", {})
+          for _ in range(5):
+              if obj.get("type") != "tag":
+                  break
+              tag_data, _ = api_get(obj["url"])
+              obj = tag_data.get("object", {})
+
+          resolved_sha = obj.get("sha", "")
+          if obj.get("type") != "commit" or resolved_sha != expected_sha:
+              print(
+                  f"::error::Remote tag '{tag}' resolves to '{resolved_sha}' ({obj.get('type')}), expected validated commit '{expected_sha}'. Aborting publish.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          stable_re = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+          cur = tuple(int(p) for p in version.split("."))
+          highest = cur
+
+          next_url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
+          while next_url:
+              releases, link_hdr = api_get(next_url)
+              for rel in releases:
+                  if rel.get("draft") or rel.get("prerelease"):
+                      continue
+                  m = stable_re.match(rel.get("tag_name") or "")
+                  if m:
+                      ver_tuple = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                      if ver_tuple > highest:
+                          highest = ver_tuple
+              next_match = re.search(r'<([^>]+)>;\s*rel="next"', link_hdr)
+              next_url = next_match.group(1) if next_match else ""
+
+          make_latest = "true" if cur >= highest else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"make_latest={make_latest}\n")
+          print(f"Verified tag {tag} -> {resolved_sha}; make_latest={make_latest} (highest stable={highest})")
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: "BANKSAL ${{ needs.validate.outputs.tag }}"
+          prerelease: false
+          make_latest: ${{ steps.tag_check.outputs.make_latest }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            Stable release of **BANKSAL ${{ needs.validate.outputs.version }}**.
+
+            ### Release Assets
+            - `banksal-${{ needs.validate.outputs.version }}-linux-amd64.tar.gz` — Static Linux `x86_64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files
+            - `banksal-${{ needs.validate.outputs.version }}-linux-arm64.tar.gz` — Static Linux `arm64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files
+            - `SHA256SUMS.txt` — SHA-256 checksums for all archives
+
+            Verify checksums with `sha256sum -c SHA256SUMS.txt`.
+          files: artifacts/*

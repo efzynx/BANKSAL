@@ -18,10 +18,10 @@ Store FLAC, ALAC, WAV, and M4A libraries on local disk or Cloudflare R2, and str
 > features are optional and can be left unconfigured — they only matter for
 > operators running a multi-user service.
 >
-> **Project status.** This is the v2 line. Features listed under
-> [`[Unreleased]`](CHANGELOG.md) in the changelog are present on `main` but are
-> not part of a tagged release yet, so treat this README as describing `main`,
-> not only the latest release.
+> **Project status.** This is the `1.x` release line. Tagged stable releases
+> are published under GitHub Releases (starting with `v1.0.0`), while
+> [`[Unreleased]`](CHANGELOG.md) tracks changes merged on `main` ahead of the
+> next tag.
 
 ---
 
@@ -121,7 +121,7 @@ Typical production topology splits domains across the same registrable domain: w
 
 ## Quick Start
 
-Requires Go 1.27+ (to build the static binary) and Linux with `systemd --user` (or run directly with `./run.sh --foreground`). No prebuilt binary or Docker image is published from this repository yet; building from source is currently the only installation path. On Arch Linux, [`packaging/PKGBUILD`](packaging/PKGBUILD) builds a package from a locally created source tarball and installs the systemd user unit from [`packaging/banksal.service`](packaging/banksal.service).
+Prebuilt static Linux archives (`amd64` and `arm64`, with `INSTALL.md`, `LICENSE`, `.env.example`, systemd user units, and `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/efzynx/BANKSAL/releases) for every stable `vX.Y.Z` tag. To build from source instead, you need Go 1.27+ and Linux with `systemd --user` (or run directly with `./run.sh --foreground`). On Arch Linux, [`packaging/PKGBUILD`](packaging/PKGBUILD) builds a package from a locally created source tarball and installs the systemd user unit from [`packaging/banksal.service`](packaging/banksal.service).
 
 ```bash
 git clone https://github.com/efzynx/BANKSAL ~/BANKSAL && cd ~/BANKSAL
@@ -185,7 +185,7 @@ See [`AGENTS.md`](AGENTS.md) for repository invariants, Vault/addon isolation ru
 
 - **Same-site domains are required for the web console.** Session cookies use `SameSite=Strict`, so the web portal and API must share a registrable domain (for example `banksal.example.com` and `api.example.com`). See [`docs/DEPLOY.md`](docs/DEPLOY.md) §1 and §5.
 - **Storage is Cloudflare R2 or local disk.** Global audio comes from a primary R2 bucket (`R2_*`) or a local directory (`BANKSAL_LIBRARY_DIR`); there is no generic S3 endpoint option documented for the primary library. Personal Vault files live in the primary R2 bucket, and eligible accounts may additionally attach their own R2 bucket (BYO R2).
-- **Building requires Go 1.27+.** There is no published prebuilt binary or Docker image yet (see [Quick Start](#quick-start)).
+- **Prebuilt Linux archives or Go 1.27+ source builds.** Stable tags publish static Linux `amd64`/`arm64` `.tar.gz` archives on GitHub Releases (no official Docker image is published; see [Quick Start](#quick-start)).
 - **The frontend is hosted separately.** The Svelte 5 + Vite web console in `frontend/` is built and deployed as static files (for example on Vercel) and talks to the API via `VITE_API_BASE`; the Go binary does not serve the web console.
 - **Billing is optional.** Tiers, Mayar / QRIS checkout, and donations only apply to multi-user operators. A private single-user instance can ignore them entirely.
 

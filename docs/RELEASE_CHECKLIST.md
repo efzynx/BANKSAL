@@ -31,24 +31,25 @@ the repository contents alone.
       per-client screenshots (web console management pages for BANKSAL under
       `web/` on the orphan `media` branch, desktop/Android for Banksal
       Player) and restore specific captions in both READMEs.
-- [ ] Update `pkgver` in `packaging/PKGBUILD` to match the BANKSAL release
-      version (and reset `pkgrel=1` for the new upstream version), since both
-      `makepkg` and `./run.sh` read `pkgver` to stamp `console.Version`; verify
-      the built binary reports the expected version via `banksal version`.
-- [ ] Cut the BANKSAL `CHANGELOG.md` `[Unreleased]` section into a dated
-      release entry and tag it.
-- [ ] Decide the Banksal Player release version and align
-      `Cargo.toml`, `android/app/build.gradle.kts`, and the
-      `beta-preview.yml` default before tagging; add the dated entry to its
-      `CHANGELOG.md`.
+- [x] Update `pkgver` in `packaging/PKGBUILD` to match the BANKSAL release
+      version (`1.0.0`, `pkgrel=1`), since both `makepkg` and `./run.sh` read
+      `pkgver` to stamp `console.Version`; `release.yml` also verifies the built
+      binary reports the expected version via `banksal version`.
+- [x] Cut the BANKSAL `CHANGELOG.md` `[Unreleased]` section into a dated
+      `1.0.0` release entry ready for tagging.
+- [x] Align Banksal Player `Cargo.toml`, `android/app/build.gradle.kts`
+      (`appVersionName = "1.0.0"`, `appVersionCode = 21000099`),
+      `beta-preview.yml` default, and `CHANGELOG.md` for `1.0.0`.
 - [ ] Promote Banksal Player `beta` to `main` only after the release build
-      is verified on physical devices.
+      is verified on physical devices, then tag `v1.0.0` on `main` in both
+      repositories.
 
 ## Build and packaging
 
-- [ ] macOS is not a supported Banksal Player target; keep it out of
-      `beta-preview.yml` and the documentation.
+- [x] macOS is not a supported Banksal Player target; keep it out of
+      `beta-preview.yml`, `release.yml`, and the documentation.
 - [ ] For a real Arch package release, replace `sha256sums=('SKIP')` in
       `packaging/PKGBUILD` with the tarball checksum.
-- [ ] Verify the Android release APK is signed with the permanent keystore
-      secret, not the ephemeral fallback in the workflow.
+- [x] Enforce permanent keystore signing and `ANDROID_RELEASE_CERT_SHA256`
+      verification in Banksal Player `release.yml` (ephemeral keystores and
+      `CN=Android Debug` are rejected).
