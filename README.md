@@ -7,9 +7,21 @@
 Self-hosted private lossless music cloud, web player, and API backend.<br/>
 Store FLAC, ALAC, WAV, and M4A libraries on local disk or Cloudflare R2, and stream without transcoding across the web console, OpenSubsonic clients, or [banksal-player](https://github.com/efzynx/banksal-player).
 
-[Features](#features) · [Architecture](#architecture) · [Endpoints](#services--endpoints) · [Quick Start](#quick-start) · [Deployment](#deployment--operations) · [Docs](#documentation)
+[Features](#features) · [Architecture](#architecture) · [Endpoints](#services--endpoints) · [Quick Start](#quick-start) · [Deployment](#deployment--operations) · [Limitations & FAQ](#limitations--faq) · [Docs](#documentation)
 
 </div>
+
+> **Hosted or self-hosted.** A hosted instance runs at
+> [banksal.my.id](https://banksal.my.id) (API at `api.banksal.my.id`) from this
+> same codebase. You can also self-host it for a private, single-user library;
+> in that setup the subscription tiers, billing (Mayar / QRIS), and donation
+> features are optional and can be left unconfigured — they only matter for
+> operators running a multi-user service.
+>
+> **Project status.** This is the v2 line. Features listed under
+> [`[Unreleased]`](CHANGELOG.md) in the changelog are present on `main` but are
+> not part of a tagged release yet, so treat this README as describing `main`,
+> not only the latest release.
 
 ---
 
@@ -17,7 +29,7 @@ Store FLAC, ALAC, WAV, and M4A libraries on local disk or Cloudflare R2, and str
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" />
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/main-player.webp" />
-    <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" alt="BANKSAL Player and Queue" width="100%" />
+    <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/main-player.webp" alt="BANKSAL playback interface" width="100%" />
   </picture>
 </p>
 
@@ -29,7 +41,7 @@ Store FLAC, ALAC, WAV, and M4A libraries on local disk or Cloudflare R2, and str
         <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/light/browse.webp" />
         <img src="https://raw.githubusercontent.com/efzynx/BANKSAL/media/desktop/dark/browse.webp" alt="Library Browser" width="100%" />
       </picture>
-      <sub><strong>Library Browser</strong> — Filter across All, Local, Global, Vault, and Collections with lossless and Hi-Res filters.</sub>
+      <sub><strong>Library browsing</strong> — Filter across All, Local, Global, Vault, and Collections with lossless and Hi-Res filters.</sub>
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -90,7 +102,7 @@ Typical production topology splits domains across the same registrable domain: w
 
 ## Quick Start
 
-Requires Go 1.27+ (to build the static binary) and Linux with `systemd --user` (or run directly with `./run.sh --foreground`).
+Requires Go 1.27+ (to build the static binary) and Linux with `systemd --user` (or run directly with `./run.sh --foreground`). No prebuilt binary or Docker image is published from this repository yet; building from source is currently the only installation path. On Arch Linux, [`packaging/PKGBUILD`](packaging/PKGBUILD) builds a package from a locally created source tarball and installs the systemd user unit from [`packaging/banksal.service`](packaging/banksal.service).
 
 ```bash
 git clone https://github.com/efzynx/BANKSAL ~/BANKSAL && cd ~/BANKSAL
@@ -146,9 +158,24 @@ See [`AGENTS.md`](AGENTS.md) for repository invariants, Vault/addon isolation ru
 | [`docs/openapi.yaml`](docs/openapi.yaml) | `/api/v1/*` REST API specification |
 | [`stream-worker/README.md`](stream-worker/README.md) | Optional Cloudflare Stream Worker edge proxy setup |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and operator notes |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution workflow and verification commands |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting policy |
+| [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) | Maintainer release checklist (BANKSAL + Banksal Player) |
+
+## Limitations & FAQ
+
+- **Same-site domains are required for the web console.** Session cookies use `SameSite=Strict`, so the web portal and API must share a registrable domain (for example `banksal.example.com` and `api.example.com`). See [`docs/DEPLOY.md`](docs/DEPLOY.md) §1 and §5.
+- **Storage is Cloudflare R2 or local disk.** Global audio comes from a primary R2 bucket (`R2_*`) or a local directory (`BANKSAL_LIBRARY_DIR`); there is no generic S3 endpoint option documented for the primary library. Personal Vault files live in the primary R2 bucket, and eligible accounts may additionally attach their own R2 bucket (BYO R2).
+- **Building requires Go 1.27+.** There is no published prebuilt binary or Docker image yet (see [Quick Start](#quick-start)).
+- **The frontend is hosted separately.** The Svelte 5 + Vite web console in `frontend/` is built and deployed as static files (for example on Vercel) and talks to the API via `VITE_API_BASE`; the Go binary does not serve the web console.
+- **Billing is optional.** Tiers, Mayar / QRIS checkout, and donations only apply to multi-user operators. A private single-user instance can ignore them entirely.
+
+## Contributing & Security
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for branch naming, commit style, and verification commands, and [`SECURITY.md`](SECURITY.md) for how to report vulnerabilities privately.
 
 ## License
 
 Copyright (C) 2026–2027 Ahmad Fauzan Adiman.
 
-Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Bundled fonts in `frontend/` are licensed under the SIL Open Font License (OFL).
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`). Bundled fonts in `frontend/` are licensed under the SIL Open Font License (OFL).

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines, architecture notes, and workflow constraints for contributors and automated agents working on **BANKSAL** (`efzynx/BANKSAL`), a public open-source Go backend and SvelteKit web console for lossless music streaming and Personal Vault management.
+Guidelines, architecture notes, and workflow constraints for contributors and automated agents working on **BANKSAL** (`efzynx/BANKSAL`), a public open-source Go backend and Svelte 5 + Vite web console (static SPA) for lossless music streaming and Personal Vault management.
 
 ## Public Repository Standards
 
@@ -13,12 +13,12 @@ Guidelines, architecture notes, and workflow constraints for contributors and au
 
 ## Architecture Overview
 
-Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
+Single Go binary exposing two HTTP listeners alongside a Svelte 5 + Vite frontend:
 
 - **Console, Native API & OpenSubsonic (`:8080`):**
   - Native REST API: `/api/v1/*` (`internal/console/`)
   - OpenSubsonic API: `/rest/*` (`internal/subsonic/`)
-  - Web frontend: `frontend/` (SvelteKit + TypeScript, built/deployed independently via `frontend/vercel.json`)
+  - Web frontend: `frontend/` (Svelte 5 + Vite + TypeScript static SPA, built/deployed independently via `frontend/vercel.json`; there is no SvelteKit / `@sveltejs/kit` dependency)
 - **External Addon Listener (`:8081`):**
   - `internal/addon/` serves `/{key}/manifest.json`, `/{key}/healthz`, `/{key}/search`, `/{key}/cover/{hash}`, `/{key}/stream/{id}`, and `/{key}/media/{id}`.
   - **Strict isolation invariant:** The addon listener serves the **Global** catalog only. Personal Vault tracks must never be exposed through addon endpoints.
@@ -28,9 +28,10 @@ Single Go binary exposing two HTTP listeners alongside a SvelteKit frontend:
 
 ## Domain & Runtime Conventions
 
-- **Web portal:** `https://banksal.my.id`
-- **API / native client origin:** `https://api.banksal.my.id`
-- **External addon origin:** `https://addon1.banksal.my.id/<key>/manifest.json` (`bks_live_*` keys)
+- **Web portal:** `https://banksal.example.com` (placeholder; production uses the operator's own domain)
+- **API / native client origin:** `https://api.example.com`
+- **External addon origin:** `https://addon.example.com/<key>/manifest.json` (`bks_live_*` keys)
+- The web portal and API must share a registrable domain (same-site session cookies); see `docs/DEPLOY.md` §1.
 - **Server deployment:** Operated via `run.sh` on the host VPS. Do not assume container orchestration unless added to the repository.
 
 ## Domain Invariants & Completed Features

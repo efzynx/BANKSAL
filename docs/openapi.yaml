@@ -11,6 +11,13 @@ info:
     Bearer token administration, and BYO R2 configuration require browser
     session cookies (+ `X-CSRF-Token` on mutations); the `admin` Bearer scope is
     disabled. Send `Accept-Language: en` or `id` for localized error messages.
+    Coverage: every route registered in `internal/console/server.go` is listed
+    here, including public status/health, session account management, addon
+    API keys, profile/avatar, owner administration (users, settings, tiers,
+    events, storage), and the Mayar webhook. Detailed request/response
+    schemas are documented for the main player-facing routes; administrative
+    and account-management operations carry summaries and status codes only,
+    so treat their payloads as defined by the server implementation.
 servers:
   - url: https://api.banksal.example
     description: Production
@@ -585,7 +592,7 @@ paths:
 
   /api/v1/billing/checkout:
     post:
-      summary: Create a checkout order for a subscription tier, one-time BYO R2 unlock (`kind: byo_unlock`), or voluntary donation
+      summary: "Create a checkout order for a subscription tier, one-time BYO R2 unlock (`kind: byo_unlock`), or voluntary donation"
       responses:
         "200": { description: Reused existing pending checkout order }
         "201": { description: Checkout order created }
@@ -725,3 +732,426 @@ paths:
         "200": { description: Password reset }
         "400": { description: Invalid email/code or password too short }
         "429": { description: Too many failed attempts }
+
+  # Routes below were added for full coverage of internal/console/server.go.
+  # Payload schemas for these operations are defined by the server implementation.
+
+  /api/status:
+    get:
+      summary: "Public server status"
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /healthz:
+    get:
+      summary: "Health and database ping"
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /api/v1/session/accounts:
+    post:
+      summary: "Add another account to the current browser session (multi-account sign-in)"
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /api/v1/session/switch:
+    post:
+      summary: "Switch the active account in the current browser session"
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /api/v1/session/accounts/{id}:
+    delete:
+      summary: "Remove a saved account from the current browser session"
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+
+  /api/v1/tracks:
+    get:
+      summary: "List tracks visible to the authenticated player/account"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/keys:
+    get:
+      summary: "List external addon API keys for the current account"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+    post:
+      summary: "Create an external addon API key"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/keys/{id}/secret:
+    get:
+      summary: "Reveal the secret of an external addon API key"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/keys/revoke-all:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Revoke all external addon API keys"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/keys/{id}/revoke:
+    post:
+      summary: "Revoke an external addon API key"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/keys/{id}/restore:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Restore a revoked external addon API key"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/keys/{id}:
+    patch:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update an external addon API key"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    delete:
+      summary: "Permanently delete an external addon API key"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/me/vault/visibility:
+    patch:
+      summary: "Update visibility of Personal Vault tracks"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/me/profile:
+    get:
+      summary: "Current account profile"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+    patch:
+      summary: "Update current account profile"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/me/password:
+    post:
+      summary: "Change the current account password"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/me/avatar:
+    put:
+      summary: "Upload or replace the current account avatar"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+    delete:
+      summary: "Remove the current account avatar"
+      security: [{ sessionCookie: [] }, { bearerToken: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+
+  /api/v1/users/{id}/avatar:
+    get:
+      summary: "Public avatar image for a user"
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+
+  /api/v1/users:
+    get:
+      summary: "(Owner-only, cookie session) List user accounts"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Create a user account"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/users/{id}:
+    patch:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update a user account"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    delete:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Delete a user account"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/settings:
+    get:
+      summary: "(Owner-only, cookie session) Read server settings"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    put:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update server settings"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/tiers:
+    get:
+      summary: "(Owner-only, cookie session) List subscription tier templates"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Create a subscription tier template"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/tiers/{slug}:
+    put:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Update a subscription tier template"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    delete:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Delete a subscription tier template"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/events:
+    get:
+      summary: "(Owner-only, cookie session) List audit / server events"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/webhooks/mayar:
+    post:
+      summary: "Mayar payment webhook (provider-signed; no session or bearer auth)"
+      security: []
+      responses:
+        "200": { description: OK }
+
+  /api/v1/admin/billing/transactions:
+    get:
+      summary: "(Owner-only, cookie session) List billing transactions"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/admin/billing/orders/{id}/approve:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Approve a pending billing order"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/admin/billing/orders/{id}/reject:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Reject a pending billing order"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage:
+    get:
+      summary: "(Owner-only, cookie session) List Global storage objects"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/delete:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Delete Global storage objects"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/organize:
+    get:
+      summary: "(Owner-only, cookie session) Preview Global storage organization"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Start Global storage organization job"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/index:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Start Global storage indexing job"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/jobs:
+    get:
+      summary: "(Owner-only, cookie session) Current storage job status"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/jobs/{id}:
+    get:
+      summary: "(Owner-only, cookie session) Storage job status by id"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/jobs/{id}/cancel:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Cancel a storage job"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/uploads:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Initialize a Global storage upload"
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/uploads/{id}:
+    put:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Upload a Global storage chunk"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+    delete:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Cancel a Global storage upload"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }
+
+  /api/v1/storage/uploads/{id}/complete:
+    post:
+      summary: "(Owner-only, cookie session + X-CSRF-Token) Complete a Global storage upload"
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK }
+        "401": { description: Authentication required }
+        "403": { description: Owner session required }

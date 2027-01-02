@@ -1,6 +1,6 @@
 # Deploying BANKSAL v2
 
-Guide for deploying BANKSAL on a Linux VPS (single Go binary + embedded SQLite), hosting the SvelteKit frontend on Vercel (or any static host), and exposing endpoints securely through Cloudflare Tunnel or Caddy. All server commands use `./run.sh` from the repository root.
+Guide for deploying BANKSAL on a Linux VPS (single Go binary + embedded SQLite), hosting the Svelte 5 + Vite frontend (a static SPA) on Vercel (or any static host), and exposing endpoints securely through Cloudflare Tunnel or Caddy. All server commands use `./run.sh` from the repository root.
 
 ## 1. Architecture Overview
 
