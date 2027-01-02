@@ -1,15 +1,23 @@
 name: Stable Release
 
-# Triggered only on stable semver tags (vX.Y.Z); pre-release tags such as
-# v1.0.0-beta.1 are excluded.
+# Triggered either by pushing a stable semver tag (vX.Y.Z, excluding pre-releases
+# such as v1.0.0-beta.1) or manually via workflow_dispatch from `main`.
+# When dispatched manually, the annotated Git tag is created automatically if missing,
+# and the matching `## [X.Y.Z]` section from CHANGELOG.md is included in the release body.
 on:
   push:
     tags:
       - "v*.*.*"
       - "!v*-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Stable semver version (e.g. 1.0.0 or v1.0.0; tag is created automatically if missing)"
+        required: true
+        type: string
 
 concurrency:
-  group: stable-release-${{ github.ref_name }}
+  group: stable-release-${{ github.event_name == 'workflow_dispatch' && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -29,37 +37,102 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate tag, main ancestry, and PKGBUILD version
+      - name: Validate tag or dispatch version, main ancestry, and PKGBUILD version
         id: meta
-        shell: bash
+        shell: python3 {0}
         env:
-          TAG_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          set -euo pipefail
-          if [[ ! "${TAG_NAME}" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
-            echo "::error::Invalid stable release tag '${TAG_NAME}'. Expected strict SemVer format vX.Y.Z without leading zeroes (for example, v1.0.0)."
-            exit 1
-          fi
-          VERSION="${BASH_REMATCH[1]}"
-          COMMIT_SHA="$(git rev-parse HEAD)"
+          import os, pathlib, re, subprocess, sys
 
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo "::error::Tag '${TAG_NAME}' does not point to a commit on main. Stable releases must be tagged from main."
-            exit 1
-          fi
+          event_name = os.environ["EVENT_NAME"]
+          github_ref = os.environ["GITHUB_REF"]
+          ref_name = os.environ["REF_NAME"]
 
-          PKGVER="$(sed -n 's/^pkgver=//p' packaging/PKGBUILD | head -n 1 | tr -d '[:space:]')"
-          if [ "${PKGVER}" != "${VERSION}" ]; then
-            echo "::error::packaging/PKGBUILD pkgver ('${PKGVER}') does not match release tag '${TAG_NAME}' ('${VERSION}'). Update PKGBUILD before tagging."
-            exit 1
-          fi
+          if event_name == "workflow_dispatch":
+              if github_ref != "refs/heads/main":
+                  print(
+                      f"::error::Manual Stable Release must be dispatched from 'main' (got '{github_ref}').",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              raw = os.environ["INPUT_VERSION"].strip()
+              if raw.startswith(("v", "V")):
+                  raw = raw[1:]
+              m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", raw)
+              if not m:
+                  print(
+                      f"::error::Invalid stable release version '{raw}'. Expected strict SemVer X.Y.Z without leading zeroes (for example, 1.0.0).",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              version = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+              tag = f"v{version}"
+          else:
+              tag = ref_name.strip()
+              m = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
+              if not m:
+                  print(
+                      f"::error::Invalid stable release tag '{tag}'. Expected strict SemVer format vX.Y.Z without leading zeroes (for example, v1.0.0).",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              version = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
 
-          {
-            echo "version=${VERSION}"
-            echo "tag=${TAG_NAME}"
-            echo "commit_sha=${COMMIT_SHA}"
-          } >> "${GITHUB_OUTPUT}"
+          commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+          subprocess.run(
+              ["git", "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+              check=True,
+          )
+          anc = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main"])
+          if anc.returncode != 0:
+              print(
+                  f"::error::Tag '{tag}' does not point to a commit on main. Stable releases must be released from main.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          pkgbuild = pathlib.Path("packaging/PKGBUILD").read_text(encoding="utf-8")
+          pm = re.search(r"(?m)^pkgver=([^\s#]+)", pkgbuild)
+          pkgver = pm.group(1).strip() if pm else ""
+          if pkgver != version:
+              print(
+                  f"::error::packaging/PKGBUILD pkgver ('{pkgver}') does not match release '{tag}' ('{version}'). Update PKGBUILD before releasing.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Fail fast if the target tag already exists on origin pointing to a different commit.
+          ls_out = subprocess.check_output(
+              ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
+              text=True,
+          ).strip()
+          if ls_out:
+              tag_map = {}
+              for line in ls_out.splitlines():
+                  sha, ref = line.split("\t", 1)
+                  tag_map[ref] = sha
+              existing_sha = tag_map.get(f"refs/tags/{tag}^{{}}") or tag_map.get(f"refs/tags/{tag}")
+              if existing_sha != commit_sha:
+                  print(
+                      f"::error::Remote tag '{tag}' already exists and points to '{existing_sha}', expected '{commit_sha}'. Bump version or fix the tag before releasing.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              print(f"Existing remote tag '{tag}' matches commit {commit_sha}.")
+          else:
+              print(f"Remote tag '{tag}' does not exist yet; publish job will create it at {commit_sha}.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"commit_sha={commit_sha}\n")
+
+          print(f"Validated stable release {tag} (event={event_name}, sha={commit_sha}, PKGBUILD={pkgver})")
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -95,6 +168,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
 
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -142,18 +217,25 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout validated commit for CHANGELOG
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
       - name: Download built archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
 
-      - name: Verify remote tag commit and latest release status
+      - name: Verify or create remote tag and compute latest release status
         id: tag_check
         shell: python3 {0}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           TAG_NAME: ${{ needs.validate.outputs.tag }}
           VERSION: ${{ needs.validate.outputs.version }}
           EXPECTED_SHA: ${{ needs.validate.outputs.commit_sha }}
@@ -162,41 +244,79 @@ jobs:
 
           token = os.environ["GITHUB_TOKEN"]
           repo = os.environ["GITHUB_REPOSITORY"]
+          event_name = os.environ["EVENT_NAME"]
           tag = os.environ["TAG_NAME"]
           version = os.environ["VERSION"]
           expected_sha = os.environ["EXPECTED_SHA"]
 
-          def api_get(url):
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Authorization": f"Bearer {token}",
-                      "Accept": "application/vnd.github+json",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                      "User-Agent": "banksal-release-workflow",
-                  },
-              )
+          def api_request(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "banksal-release-workflow",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
               with urllib.request.urlopen(req, timeout=30) as resp:
                   return json.loads(resp.read().decode("utf-8")), resp.headers.get("Link", "")
 
+          def resolve_tag_commit(ref_obj):
+              obj = ref_obj.get("object", {})
+              for _ in range(5):
+                  if obj.get("type") != "tag":
+                      break
+                  tag_data, _ = api_request("GET", obj["url"])
+                  obj = tag_data.get("object", {})
+              return obj.get("type"), obj.get("sha", "")
+
           encoded_tag = urllib.parse.quote(tag, safe="")
+          ref_url = f"https://api.github.com/repos/{repo}/git/ref/tags/{encoded_tag}"
+          ref_data = None
           try:
-              ref_data, _ = api_get(f"https://api.github.com/repos/{repo}/git/ref/tags/{encoded_tag}")
+              ref_data, _ = api_request("GET", ref_url)
           except urllib.error.HTTPError as exc:
-              print(f"::error::Remote tag '{tag}' could not be resolved (HTTP {exc.code}). Aborting publish.", file=sys.stderr)
-              sys.exit(1)
+              if exc.code != 404:
+                  print(f"::error::Failed to query remote tag '{tag}' (HTTP {exc.code}). Aborting publish.", file=sys.stderr)
+                  sys.exit(1)
 
-          obj = ref_data.get("object", {})
-          for _ in range(5):
-              if obj.get("type") != "tag":
-                  break
-              tag_data, _ = api_get(obj["url"])
-              obj = tag_data.get("object", {})
+          if ref_data is None:
+              if event_name != "workflow_dispatch":
+                  print(f"::error::Remote tag '{tag}' could not be resolved (HTTP 404). Aborting publish.", file=sys.stderr)
+                  sys.exit(1)
+              tag_obj, _ = api_request(
+                  "POST",
+                  f"https://api.github.com/repos/{repo}/git/tags",
+                  {
+                      "tag": tag,
+                      "message": f"BANKSAL {tag}",
+                      "object": expected_sha,
+                      "type": "commit",
+                  },
+              )
+              try:
+                  ref_data, _ = api_request(
+                      "POST",
+                      f"https://api.github.com/repos/{repo}/git/refs",
+                      {
+                          "ref": f"refs/tags/{tag}",
+                          "sha": tag_obj["sha"],
+                      },
+                  )
+                  print(f"Created annotated tag {tag} -> {expected_sha} (tag object {tag_obj['sha']})")
+              except urllib.error.HTTPError as exc:
+                  if exc.code == 422:
+                      ref_data, _ = api_request("GET", ref_url)
+                  else:
+                      print(f"::error::Failed to create ref 'refs/tags/{tag}' (HTTP {exc.code}). Aborting publish.", file=sys.stderr)
+                      sys.exit(1)
 
-          resolved_sha = obj.get("sha", "")
-          if obj.get("type") != "commit" or resolved_sha != expected_sha:
+          obj_type, resolved_sha = resolve_tag_commit(ref_data)
+          if obj_type != "commit" or resolved_sha != expected_sha:
               print(
-                  f"::error::Remote tag '{tag}' resolves to '{resolved_sha}' ({obj.get('type')}), expected validated commit '{expected_sha}'. Aborting publish.",
+                  f"::error::Remote tag '{tag}' resolves to '{resolved_sha}' ({obj_type}), expected validated commit '{expected_sha}'. Aborting publish.",
                   file=sys.stderr,
               )
               sys.exit(1)
@@ -207,7 +327,7 @@ jobs:
 
           next_url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
           while next_url:
-              releases, link_hdr = api_get(next_url)
+              releases, link_hdr = api_request("GET", next_url)
               for rel in releases:
                   if rel.get("draft") or rel.get("prerelease"):
                       continue
@@ -224,6 +344,50 @@ jobs:
               fh.write(f"make_latest={make_latest}\n")
           print(f"Verified tag {tag} -> {resolved_sha}; make_latest={make_latest} (highest stable={highest})")
 
+      - name: Build release notes from CHANGELOG.md
+        shell: python3 {0}
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          import os, pathlib, re
+
+          version = os.environ["VERSION"]
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          section = ""
+          if changelog_path.is_file():
+              lines = changelog_path.read_text(encoding="utf-8").splitlines()
+              heading_re = re.compile(rf"^##\s+\[{re.escape(version)}\](?:\s|$)")
+              next_re = re.compile(r"^##\s+")
+              collecting = False
+              buf = []
+              for line in lines:
+                  if not collecting:
+                      if heading_re.match(line):
+                          collecting = True
+                      continue
+                  if next_re.match(line):
+                      break
+                  buf.append(line)
+              section = "\n".join(buf).strip()
+
+          parts = [f"Stable release of **BANKSAL {version}**."]
+          if section:
+              parts.append(section)
+          else:
+              print(f"::warning::No CHANGELOG.md section found for version '{version}'; publishing with asset summary and auto-generated PR notes.")
+
+          parts.append(
+              "\n".join([
+                  "### Release Assets",
+                  f"- `banksal-{version}-linux-amd64.tar.gz` — Static Linux `x86_64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files",
+                  f"- `banksal-{version}-linux-arm64.tar.gz` — Static Linux `arm64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files",
+                  "- `SHA256SUMS.txt` — SHA-256 checksums for all archives",
+                  "",
+                  "Verify checksums with `sha256sum -c SHA256SUMS.txt`.",
+              ])
+          )
+          pathlib.Path("release-body.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
       - name: Generate SHA256SUMS
         shell: bash
         run: |
@@ -237,17 +401,10 @@ jobs:
         with:
           tag_name: ${{ needs.validate.outputs.tag }}
           name: "BANKSAL ${{ needs.validate.outputs.tag }}"
+          target_commitish: ${{ needs.validate.outputs.commit_sha }}
           prerelease: false
           make_latest: ${{ steps.tag_check.outputs.make_latest }}
           fail_on_unmatched_files: true
           generate_release_notes: true
-          body: |
-            Stable release of **BANKSAL ${{ needs.validate.outputs.version }}**.
-
-            ### Release Assets
-            - `banksal-${{ needs.validate.outputs.version }}-linux-amd64.tar.gz` — Static Linux `x86_64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files
-            - `banksal-${{ needs.validate.outputs.version }}-linux-arm64.tar.gz` — Static Linux `arm64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files
-            - `SHA256SUMS.txt` — SHA-256 checksums for all archives
-
-            Verify checksums with `sha256sum -c SHA256SUMS.txt`.
+          body_path: release-body.md
           files: artifacts/*
