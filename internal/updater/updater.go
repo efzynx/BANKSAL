@@ -28,7 +28,7 @@ import (
 
 const (
 	GitHubRepo         = "efzynx/BANKSAL"
-	ReleasesAPIURL     = "https://api.github.com/repos/efzynx/BANKSAL/releases?per_page=30"
+	ReleasesAPIURL     = "https://api.github.com/repos/efzynx/BANKSAL/releases?per_page=100"
 	ChecksumsFilename  = "SHA256SUMS.txt"
 	SignatureFilename  = "SHA256SUMS.txt.minisig"
 	CacheTTL           = 6 * time.Hour
@@ -559,73 +559,26 @@ func NewHTTPClient() *http.Client {
 	}
 }
 
-func FetchLatest(ctx context.Context, client *http.Client, channel Channel, currentVersion, etag, exePath string) (CheckResult, string, error) {
-	now := time.Now().Unix()
+func EvaluateCheckResult(latest *ReleaseInfo, channel Channel, currentVersion, exePath string, now int64) CheckResult {
 	canUpdate, blocked := SelfUpdateEligibility(currentVersion, exePath)
 	res := CheckResult{
 		Channel:        channel,
 		CurrentVersion: currentVersion,
+		Release:        latest,
 		CheckedAt:      now,
 		CanSelfUpdate:  canUpdate,
 		BlockedReason:  blocked,
 		SignatureReady: strings.TrimSpace(ReleaseMinisignPublicKey) != "",
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ReleasesAPIURL, nil)
-	if err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, etag, err
-	}
-	req.Header.Set("User-Agent", "banksal-server/"+currentVersion)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if strings.TrimSpace(etag) != "" {
-		req.Header.Set("If-None-Match", strings.TrimSpace(etag))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, etag, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotModified {
-		res.Status = "not_modified"
-		res.FromCache = true
-		return res, etag, nil
-	}
-	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
-		res.Status = "rate_limited"
-		res.Message = "GitHub API rate limit reached"
-		return res, etag, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		res.Status = "error"
-		res.Message = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		return res, etag, fmt.Errorf("updater: HTTP %d", resp.StatusCode)
-	}
-	if nextTag := strings.TrimSpace(resp.Header.Get("ETag")); nextTag != "" {
-		etag = nextTag
-	}
-	var list []GitHubRelease
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list); err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, etag, err
-	}
-	latest := SelectLatestRelease(list, channel, runtime.GOOS, runtime.GOARCH, GitHubRepo)
-	res.Release = latest
 	if latest == nil {
 		res.Status = "up_to_date"
-		return res, etag, nil
+		return res
 	}
 	curVer, curOK := ParseSemVer(currentVersion)
 	relVer, relOK := ParseSemVer(latest.Version)
 	if !curOK || !relOK {
 		res.Status = "up_to_date"
-		return res, etag, nil
+		return res
 	}
 	switch cmp := relVer.Compare(curVer); {
 	case cmp > 0:
@@ -640,7 +593,108 @@ func FetchLatest(ctx context.Context, client *http.Client, channel Channel, curr
 	default:
 		res.Status = "up_to_date"
 	}
-	return res, etag, nil
+	return res
+}
+
+func parseNextLinkURL(linkHeader string) string {
+	for _, part := range strings.Split(linkHeader, ",") {
+		segs := strings.Split(part, ";")
+		if len(segs) < 2 {
+			continue
+		}
+		isNext := false
+		for _, attr := range segs[1:] {
+			if strings.EqualFold(strings.TrimSpace(attr), `rel="next"`) {
+				isNext = true
+				break
+			}
+		}
+		if !isNext {
+			continue
+		}
+		raw := strings.TrimSpace(segs[0])
+		if strings.HasPrefix(raw, "<") && strings.HasSuffix(raw, ">") {
+			raw = raw[1 : len(raw)-1]
+		}
+		u, err := url.Parse(raw)
+		if err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), "api.github.com") {
+			return u.String()
+		}
+	}
+	return ""
+}
+
+func FetchLatest(ctx context.Context, client *http.Client, channel Channel, currentVersion, etag, exePath string) (CheckResult, string, error) {
+	now := time.Now().Unix()
+	canUpdate, blocked := SelfUpdateEligibility(currentVersion, exePath)
+	baseRes := CheckResult{
+		Channel:        channel,
+		CurrentVersion: currentVersion,
+		CheckedAt:      now,
+		CanSelfUpdate:  canUpdate,
+		BlockedReason:  blocked,
+		SignatureReady: strings.TrimSpace(ReleaseMinisignPublicKey) != "",
+	}
+
+	var all []GitHubRelease
+	nextURL := ReleasesAPIURL
+	nextEtag := etag
+	for page := 0; page < 5 && nextURL != ""; page++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, nextURL, nil)
+		if err != nil {
+			baseRes.Status = "error"
+			baseRes.Message = err.Error()
+			return baseRes, etag, err
+		}
+		req.Header.Set("User-Agent", "banksal-server/"+currentVersion)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if page == 0 && strings.TrimSpace(etag) != "" {
+			req.Header.Set("If-None-Match", strings.TrimSpace(etag))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			baseRes.Status = "error"
+			baseRes.Message = err.Error()
+			return baseRes, etag, err
+		}
+		if page == 0 && resp.StatusCode == http.StatusNotModified {
+			_ = resp.Body.Close()
+			baseRes.Status = "not_modified"
+			baseRes.FromCache = true
+			return baseRes, etag, nil
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
+			_ = resp.Body.Close()
+			baseRes.Status = "rate_limited"
+			baseRes.Message = "GitHub API rate limit reached"
+			return baseRes, etag, nil
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_ = resp.Body.Close()
+			baseRes.Status = "error"
+			baseRes.Message = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			return baseRes, etag, fmt.Errorf("updater: HTTP %d", resp.StatusCode)
+		}
+		if page == 0 {
+			if t := strings.TrimSpace(resp.Header.Get("ETag")); t != "" {
+				nextEtag = t
+			}
+		}
+		var list []GitHubRelease
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&list)
+		linkHdr := resp.Header.Get("Link")
+		_ = resp.Body.Close()
+		if err != nil {
+			baseRes.Status = "error"
+			baseRes.Message = err.Error()
+			return baseRes, etag, err
+		}
+		all = append(all, list...)
+		nextURL = parseNextLinkURL(linkHdr)
+	}
+	latest := SelectLatestRelease(all, channel, runtime.GOOS, runtime.GOARCH, GitHubRepo)
+	return EvaluateCheckResult(latest, channel, currentVersion, exePath, now), nextEtag, nil
 }
 
 func fetchBounded(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, ua string) ([]byte, error) {
@@ -667,24 +721,37 @@ func fetchBounded(ctx context.Context, client *http.Client, rawURL string, maxBy
 	return data, nil
 }
 
+func ValidateReleaseURLForTag(rawURL, repo, tag, expectedFilename string) (string, error) {
+	cleaned, err := ValidateReleaseURL(rawURL, repo, expectedFilename)
+	if err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(cleaned)
+	expectedPrefix := "/" + strings.ToLower(repo) + "/releases/download/" + strings.ToLower(tag) + "/"
+	if !strings.HasPrefix(strings.ToLower(u.Path), expectedPrefix) {
+		return "", ErrInvalidURL
+	}
+	return cleaned, nil
+}
+
 // DownloadAndVerify fetches SHA256SUMS.txt, verifies its minisign signature,
 // downloads the release archive, checks SHA-256, and returns the verified archive path.
 func DownloadAndVerify(ctx context.Context, client *http.Client, rel *ReleaseInfo, destDir, pubKey, repo, currentVersion string) (string, string, error) {
 	if strings.TrimSpace(pubKey) == "" {
 		return "", "", ErrSigningKeyNotConfigured
 	}
-	if rel == nil || rel.Asset == nil || rel.ChecksumsURL == "" || rel.ChecksumsSigURL == "" {
+	if rel == nil || rel.Asset == nil || rel.ChecksumsURL == "" || rel.ChecksumsSigURL == "" || rel.TagName == "" {
 		return "", "", ErrInvalidURL
 	}
-	assetURL, err := ValidateReleaseURL(rel.Asset.DownloadURL, repo, rel.Asset.Name)
+	assetURL, err := ValidateReleaseURLForTag(rel.Asset.DownloadURL, repo, rel.TagName, rel.Asset.Name)
 	if err != nil {
 		return "", "", err
 	}
-	sumsURL, err := ValidateReleaseURL(rel.ChecksumsURL, repo, ChecksumsFilename)
+	sumsURL, err := ValidateReleaseURLForTag(rel.ChecksumsURL, repo, rel.TagName, ChecksumsFilename)
 	if err != nil {
 		return "", "", err
 	}
-	sigURL, err := ValidateReleaseURL(rel.ChecksumsSigURL, repo, SignatureFilename)
+	sigURL, err := ValidateReleaseURLForTag(rel.ChecksumsSigURL, repo, rel.TagName, SignatureFilename)
 	if err != nil {
 		return "", "", err
 	}
@@ -698,8 +765,13 @@ func DownloadAndVerify(ctx context.Context, client *http.Client, rel *ReleaseInf
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := VerifyMinisignSignature(pubKey, sumsBytes, string(sigBytes)); err != nil {
+	trustedComment, err := VerifyMinisignSignature(pubKey, sumsBytes, string(sigBytes))
+	if err != nil {
 		return "", "", err
+	}
+	expectedIdentity := fmt.Sprintf("banksal %s %s", rel.TagName, rel.Channel)
+	if strings.TrimSpace(trustedComment) != expectedIdentity {
+		return "", "", fmt.Errorf("%w: unexpected signed release identity %q", ErrInvalidSignature, trustedComment)
 	}
 	expected, err := ParseSHA256Sums(string(sumsBytes), rel.Asset.Name)
 	if err != nil {
@@ -810,16 +882,53 @@ func ExtractBinary(archivePath, destBinaryPath string) error {
 	return errors.New("updater: archive does not contain banksal binary")
 }
 
-// SwapExecutableAtomically keeps `<exe>.prev` as rollback backup and swaps `staged` into `exe`.
+// SwapExecutableAtomically preserves `<exe>.prev` without removing the live path
+// and atomically replaces `exePath` with the fsynced `stagedPath` on the same filesystem.
 func SwapExecutableAtomically(exePath, stagedPath string) error {
 	prevPath := exePath + ".prev"
-	_ = os.Remove(prevPath)
-	if err := os.Rename(exePath, prevPath); err != nil {
+	prevTmp := prevPath + ".tmp"
+	src, err := os.Open(exePath)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(stagedPath, exePath); err != nil {
-		_ = os.Rename(prevPath, exePath)
+	info, err := src.Stat()
+	if err != nil {
+		_ = src.Close()
 		return err
+	}
+	dst, err := os.OpenFile(prevTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		_ = src.Close()
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	syncErr := dst.Sync()
+	closeDst := dst.Close()
+	_ = src.Close()
+	if copyErr != nil || syncErr != nil || closeDst != nil {
+		_ = os.Remove(prevTmp)
+		if copyErr != nil {
+			return copyErr
+		}
+		if syncErr != nil {
+			return syncErr
+		}
+		return closeDst
+	}
+	if err := os.Rename(prevTmp, prevPath); err != nil {
+		_ = os.Remove(prevTmp)
+		return err
+	}
+	if sf, err := os.OpenFile(stagedPath, os.O_RDONLY, 0); err == nil {
+		_ = sf.Sync()
+		_ = sf.Close()
+	}
+	if err := os.Rename(stagedPath, exePath); err != nil {
+		return err
+	}
+	if df, err := os.Open(filepath.Dir(exePath)); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
 	}
 	return nil
 }

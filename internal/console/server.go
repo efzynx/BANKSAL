@@ -91,6 +91,7 @@ type Options struct {
 	Billing          *billing.Service
 	BYOStorageFactor func(store.UserStorage, string, string) (storage.Store, error)
 	Now              func() time.Time
+	BackgroundCtx    context.Context
 }
 
 // New merakit http.Handler API konsol lengkap dengan sesi 12 jam, CSRF header,
@@ -204,6 +205,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 			resealLegacyUserSecrets(db, encKey)
 		} else if !errors.Is(err, secretbox.ErrInvalidKey) {
 			slog.Warn("console: gagal parsing encryption key saat startup", "err", err.Error())
+		}
+		if opts.BackgroundCtx != nil {
+			s.startAutoUpdateScheduler(opts.BackgroundCtx)
 		}
 	}
 

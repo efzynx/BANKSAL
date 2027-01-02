@@ -14,37 +14,56 @@ import (
 	"github.com/efzynx/banksal/internal/store"
 )
 
+type announcementSubscriber struct {
+	ch       chan []byte
+	tier     string
+	isOwner  bool
+	platform string
+}
+
 type announcementHub struct {
 	mu   sync.Mutex
-	subs map[chan []byte]struct{}
+	subs map[*announcementSubscriber]struct{}
 }
 
 func newAnnouncementHub() *announcementHub {
-	return &announcementHub{subs: make(map[chan []byte]struct{})}
+	return &announcementHub{subs: make(map[*announcementSubscriber]struct{})}
 }
 
-func (h *announcementHub) subscribe() (chan []byte, func()) {
-	ch := make(chan []byte, 8)
+func (h *announcementHub) subscribe(tier string, isOwner bool, platform string) (chan []byte, func()) {
+	sub := &announcementSubscriber{
+		ch:       make(chan []byte, 8),
+		tier:     tier,
+		isOwner:  isOwner,
+		platform: platform,
+	}
 	h.mu.Lock()
-	h.subs[ch] = struct{}{}
+	h.subs[sub] = struct{}{}
 	h.mu.Unlock()
-	return ch, func() {
+	return sub.ch, func() {
 		h.mu.Lock()
-		delete(h.subs, ch)
-		close(ch)
+		delete(h.subs, sub)
+		close(sub.ch)
 		h.mu.Unlock()
 	}
 }
 
-func (h *announcementHub) broadcast(payload []byte) {
+func (h *announcementHub) broadcastRefresh(ann *store.Announcement) {
 	if h == nil {
 		return
 	}
+	payload := []byte(`{"type":"refresh"}`)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for ch := range h.subs {
+	for sub := range h.subs {
+		if ann != nil {
+			if !store.MatchesAnnouncementAudience(ann.Audience, sub.tier, sub.isOwner) ||
+				!store.MatchesAnnouncementPlatform(ann.Platforms, sub.platform) {
+				continue
+			}
+		}
 		select {
-		case ch <- payload:
+		case sub.ch <- payload:
 		default:
 		}
 	}
@@ -65,11 +84,15 @@ func (s *server) handleAPIAnnouncementsList(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *server) handleAPIAnnouncementsStream(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+func (s *server) handleAPIAnnouncementsStream(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "streaming unsupported"})
 		return
+	}
+	platform := strings.TrimSpace(r.URL.Query().Get("platform"))
+	if platform == "" {
+		platform = "web"
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -78,7 +101,8 @@ func (s *server) handleAPIAnnouncementsStream(w http.ResponseWriter, r *http.Req
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
-	ch, unsub := s.annHub.subscribe()
+	isOwner := strings.EqualFold(string(u.Role), "owner")
+	ch, unsub := s.annHub.subscribe(string(u.Tier), isOwner, platform)
 	defer unsub()
 
 	ticker := time.NewTicker(25 * time.Second)
@@ -106,6 +130,15 @@ func (s *server) handleAPIAnnouncementRead(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid announcement id"})
 		return
 	}
+	isOwner := strings.EqualFold(string(u.Role), "owner")
+	if _, err := store.GetActiveAnnouncementForUser(s.db, id, u.ID, string(u.Tier), isOwner); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "announcement not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to verify announcement"})
+		return
+	}
 	if err := store.MarkAnnouncementRead(s.db, id, u.ID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to update read state"})
 		return
@@ -119,6 +152,20 @@ func (s *server) handleAPIAnnouncementDismiss(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid announcement id"})
 		return
 	}
+	isOwner := strings.EqualFold(string(u.Role), "owner")
+	ann, err := store.GetActiveAnnouncementForUser(s.db, id, u.ID, string(u.Tier), isOwner)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, apiError{Error: "announcement not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to verify announcement"})
+		return
+	}
+	if !ann.Dismissible {
+		writeJSON(w, http.StatusForbidden, apiError{Error: "announcement is not dismissible"})
+		return
+	}
 	if err := store.DismissAnnouncement(s.db, id, u.ID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to dismiss announcement"})
 		return
@@ -127,7 +174,8 @@ func (s *server) handleAPIAnnouncementDismiss(w http.ResponseWriter, r *http.Req
 }
 
 func (s *server) handleAPIPushVAPIDKey(w http.ResponseWriter, _ *http.Request, _ auth.Session, _ *store.User) {
-	keys, err := loadOrCreateVAPIDKeys(s.db)
+	encKey, _ := s.encryptionKey()
+	keys, err := loadOrCreateVAPIDKeys(s.db, encKey)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to initialize VAPID key"})
 		return
@@ -210,16 +258,18 @@ func (s *server) handleAPIAdminAnnouncementsCreate(w http.ResponseWriter, r *htt
 		return
 	}
 	store.LogEventUser(s.db, "admin_announcement_create", &u.ID, nil, nil, fmt.Sprintf("id=%d kind=%s publish=%v", created.ID, created.Kind, body.PublishNow))
-	pushSent := 0
+	pushQueued := false
 	if body.PublishNow {
 		s.notifyAnnouncementPublished(created)
 		if created.SendPush {
-			pushSent = s.dispatchWebPush(created, 0)
+			pushQueued = true
+			annCopy := *created
+			go s.dispatchWebPush(&annCopy, 0)
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"announcement": created,
-		"push_sent":    pushSent,
+		"push_queued":  pushQueued,
 	})
 }
 
@@ -268,13 +318,15 @@ func (s *server) handleAPIAdminAnnouncementsPublish(w http.ResponseWriter, r *ht
 	}
 	store.LogEventUser(s.db, "admin_announcement_publish", &u.ID, nil, nil, fmt.Sprintf("id=%d audience=%s", id, ann.Audience))
 	s.notifyAnnouncementPublished(ann)
-	pushSent := 0
+	pushQueued := false
 	if ann.SendPush {
-		pushSent = s.dispatchWebPush(ann, 0)
+		pushQueued = true
+		annCopy := *ann
+		go s.dispatchWebPush(&annCopy, 0)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"announcement": ann,
-		"push_sent":    pushSent,
+		"push_queued":  pushQueued,
 	})
 }
 
@@ -293,6 +345,7 @@ func (s *server) handleAPIAdminAnnouncementsDelete(w http.ResponseWriter, r *htt
 		return
 	}
 	store.LogEventUser(s.db, "admin_announcement_delete", &u.ID, nil, nil, fmt.Sprintf("id=%d", id))
+	s.annHub.broadcastRefresh(nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -319,16 +372,5 @@ func (s *server) handleAPIAdminAnnouncementsTestPush(w http.ResponseWriter, r *h
 }
 
 func (s *server) notifyAnnouncementPublished(ann *store.Announcement) {
-	if ann == nil {
-		return
-	}
-	if b, err := json.Marshal(map[string]any{
-		"type":       "announcement",
-		"id":         ann.ID,
-		"updated_at": ann.UpdatedAt,
-		"severity":   ann.Severity,
-		"kind":       ann.Kind,
-	}); err == nil {
-		s.annHub.broadcast(b)
-	}
+	s.annHub.broadcastRefresh(ann)
 }

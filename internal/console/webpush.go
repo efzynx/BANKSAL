@@ -18,19 +18,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/efzynx/banksal/internal/secretbox"
 	"github.com/efzynx/banksal/internal/store"
 	"golang.org/x/crypto/hkdf"
 )
 
 const (
-	settingVAPIDPub  = "webpush_vapid_public_key"
-	settingVAPIDPriv = "webpush_vapid_private_key"
+	settingVAPIDPriv     = "webpush_vapid_private_key"
+	maxWebPushPayloadLen = 3993
+	vapidAAD             = "banksal:vapid_private_key"
+)
+
+var (
+	vapidInitMu       sync.Mutex
+	webPushHTTPClient = &http.Client{Timeout: 10 * time.Second}
 )
 
 type vapidKeys struct {
@@ -38,56 +48,89 @@ type vapidKeys struct {
 	privateKey *ecdsa.PrivateKey
 }
 
-func loadOrCreateVAPIDKeys(db *sql.DB) (*vapidKeys, error) {
+func decodeVAPIDPrivate(rawStored string, encKey []byte) (*vapidKeys, error) {
+	b64 := strings.TrimSpace(rawStored)
+	if strings.HasPrefix(b64, "enc:") {
+		if len(encKey) == 0 {
+			return nil, errors.New("webpush: encrypted VAPID key present but BANKSAL_ENCRYPTION_KEY is unavailable")
+		}
+		ct, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(b64, "enc:"))
+		if err != nil {
+			return nil, err
+		}
+		plain, err := secretbox.Open(encKey, ct, []byte(vapidAAD))
+		if err != nil {
+			return nil, err
+		}
+		b64 = string(plain)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, err
+	}
+	pk, err := x509.ParsePKCS8PrivateKey(raw)
+	if err != nil {
+		return nil, err
+	}
+	ecPriv, ok := pk.(*ecdsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("webpush: VAPID private key must be ECDSA P-256")
+	}
+	pubUncompressed := elliptic.Marshal(elliptic.P256(), ecPriv.PublicKey.X, ecPriv.PublicKey.Y)
+	return &vapidKeys{
+		publicKey:  base64.RawURLEncoding.EncodeToString(pubUncompressed),
+		privateKey: ecPriv,
+	}, nil
+}
+
+func loadOrCreateVAPIDKeys(db *sql.DB, encKey []byte) (*vapidKeys, error) {
 	pubEnv := strings.TrimSpace(os.Getenv("BANKSAL_VAPID_PUBLIC_KEY"))
 	privEnv := strings.TrimSpace(os.Getenv("BANKSAL_VAPID_PRIVATE_KEY"))
 	if pubEnv != "" && privEnv != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(privEnv)
+		keys, err := decodeVAPIDPrivate(privEnv, nil)
 		if err != nil {
 			return nil, fmt.Errorf("webpush: invalid BANKSAL_VAPID_PRIVATE_KEY: %w", err)
 		}
-		priv, err := x509.ParsePKCS8PrivateKey(raw)
-		if err != nil {
-			return nil, fmt.Errorf("webpush: parse BANKSAL_VAPID_PRIVATE_KEY: %w", err)
-		}
-		ecPriv, ok := priv.(*ecdsa.PrivateKey)
-		if !ok {
-			return nil, errors.New("webpush: VAPID private key must be ECDSA P-256")
-		}
-		return &vapidKeys{publicKey: pubEnv, privateKey: ecPriv}, nil
+		keys.publicKey = pubEnv
+		return keys, nil
 	}
 
-	pubSaved, _ := store.GetRawSetting(db, settingVAPIDPub)
-	privSaved, _ := store.GetRawSetting(db, settingVAPIDPriv)
-	if pubSaved != "" && privSaved != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(privSaved)
-		if err == nil {
-			if pk, err := x509.ParsePKCS8PrivateKey(raw); err == nil {
-				if ecPriv, ok := pk.(*ecdsa.PrivateKey); ok {
-					return &vapidKeys{publicKey: pubSaved, privateKey: ecPriv}, nil
-				}
-			}
-		}
+	vapidInitMu.Lock()
+	defer vapidInitMu.Unlock()
+
+	privSaved, err := store.GetRawSetting(db, settingVAPIDPriv)
+	if err != nil {
+		return nil, err
+	}
+	if privSaved != "" {
+		return decodeVAPIDPrivate(privSaved, encKey)
 	}
 
 	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	pubUncompressed := elliptic.Marshal(elliptic.P256(), ecPriv.PublicKey.X, ecPriv.PublicKey.Y)
-	pubB64 := base64.RawURLEncoding.EncodeToString(pubUncompressed)
 	privDER, err := x509.MarshalPKCS8PrivateKey(ecPriv)
 	if err != nil {
 		return nil, err
 	}
 	privB64 := base64.RawURLEncoding.EncodeToString(privDER)
-	if err := store.SetRawSetting(db, settingVAPIDPub, pubB64); err != nil {
+	toStore := privB64
+	if len(encKey) > 0 {
+		ct, err := secretbox.Seal(encKey, []byte(privB64), []byte(vapidAAD))
+		if err != nil {
+			return nil, err
+		}
+		toStore = "enc:" + base64.RawURLEncoding.EncodeToString(ct)
+	}
+	if err := store.InsertRawSettingIfAbsent(db, settingVAPIDPriv, toStore); err != nil {
 		return nil, err
 	}
-	if err := store.SetRawSetting(db, settingVAPIDPriv, privB64); err != nil {
+	winner, err := store.GetRawSetting(db, settingVAPIDPriv)
+	if err != nil {
 		return nil, err
 	}
-	return &vapidKeys{publicKey: pubB64, privateKey: ecPriv}, nil
+	return decodeVAPIDPrivate(winner, encKey)
 }
 
 func makeVAPIDAuthHeader(keys *vapidKeys, endpoint, subject string) (string, error) {
@@ -206,62 +249,134 @@ func isAllowedWebPushEndpoint(raw string) bool {
 	return false
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	if maxRunes <= 1 {
+		return string(r[:maxRunes])
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
+func buildBoundedWebPushPayload(ann *store.Announcement) []byte {
+	title := firstNonEmpty(ann.TitleEN, ann.TitleID)
+	body := firstNonEmpty(ann.BodyEN, ann.BodyID)
+	for maxBody := 1800; maxBody >= 0; maxBody -= 200 {
+		t := truncateRunes(title, 180)
+		b := truncateRunes(body, maxBody)
+		raw, err := json.Marshal(map[string]any{
+			"id":       ann.ID,
+			"title":    t,
+			"body":     b,
+			"severity": ann.Severity,
+			"kind":     ann.Kind,
+			"url":      "/app/player",
+		})
+		if err == nil && len(raw) <= maxWebPushPayloadLen {
+			return raw
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"id":       ann.ID,
+		"title":    "BANKSAL",
+		"body":     "New announcement",
+		"severity": ann.Severity,
+		"kind":     ann.Kind,
+		"url":      "/app/player",
+	})
+	return raw
+}
+
+func (s *server) announcementActiveForWebPush(ann *store.Announcement) bool {
+	if !store.MatchesAnnouncementPlatform(ann.Platforms, "web") {
+		return false
+	}
+	now := s.now().Unix()
+	if ann.StartsAt != nil && *ann.StartsAt > now {
+		return false
+	}
+	if ann.ExpiresAt != nil && *ann.ExpiresAt <= now {
+		return false
+	}
+	return true
+}
+
 func (s *server) dispatchWebPush(ann *store.Announcement, onlyUserID int64) int {
 	if s.db == nil || ann == nil {
 		return 0
 	}
-	keys, err := loadOrCreateVAPIDKeys(s.db)
+	if onlyUserID <= 0 && !s.announcementActiveForWebPush(ann) {
+		return 0
+	}
+	encKey, _ := s.encryptionKey()
+	keys, err := loadOrCreateVAPIDKeys(s.db, encKey)
 	if err != nil {
+		slog.Warn("webpush: failed to load VAPID keys", "err", err.Error())
 		return 0
 	}
 	subs, err := store.ListWebPushSubscriptionsForAudience(s.db, ann.Audience, onlyUserID)
 	if err != nil || len(subs) == 0 {
 		return 0
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"id":       ann.ID,
-		"title":    firstNonEmpty(ann.TitleEN, ann.TitleID),
-		"body":     firstNonEmpty(ann.BodyEN, ann.BodyID),
-		"severity": ann.Severity,
-		"kind":     ann.Kind,
-		"url":      "/app/home",
-	})
-	client := &http.Client{Timeout: 10 * time.Second}
-	sent := 0
+	payload := buildBoundedWebPushPayload(ann)
 	subject := "mailto:noreply@banksal.my.id"
+	sem := make(chan struct{}, 8)
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		sent int
+	)
 
 	for _, sub := range subs {
 		if !isAllowedWebPushEndpoint(sub.Endpoint) {
 			continue
 		}
-		enc, err := encryptWebPushPayload(sub, payload)
-		if err != nil {
-			continue
-		}
-		authHeader, err := makeVAPIDAuthHeader(keys, sub.Endpoint, subject)
-		if err != nil {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(enc))
-		if err == nil {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(sub store.WebPushSubscription) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			enc, err := encryptWebPushPayload(sub, payload)
+			if err != nil {
+				slog.Warn("webpush: encrypt failed", "sub_id", sub.ID, "err", err.Error())
+				return
+			}
+			authHeader, err := makeVAPIDAuthHeader(keys, sub.Endpoint, subject)
+			if err != nil {
+				slog.Warn("webpush: auth header failed", "sub_id", sub.ID, "err", err.Error())
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(enc))
+			if err != nil {
+				return
+			}
 			req.Header.Set("Content-Encoding", "aes128gcm")
 			req.Header.Set("Content-Type", "application/octet-stream")
 			req.Header.Set("TTL", "86400")
 			req.Header.Set("Authorization", authHeader)
-			resp, err := client.Do(req)
-			if err == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				_ = resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					sent++
-				} else if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-					_ = store.DeleteWebPushSubscriptionByEndpoint(s.db, sub.Endpoint)
-				}
+			resp, err := webPushHTTPClient.Do(req)
+			if err != nil {
+				slog.Warn("webpush: send failed", "sub_id", sub.ID, "err", err.Error())
+				return
 			}
-		}
-		cancel()
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				mu.Lock()
+				sent++
+				mu.Unlock()
+			} else if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				_ = store.DeleteWebPushSubscriptionByEndpoint(s.db, sub.Endpoint)
+			} else {
+				slog.Warn("webpush: push service rejected", "sub_id", sub.ID, "status", resp.StatusCode)
+			}
+		}(sub)
 	}
+	wg.Wait()
 	return sent
 }
 

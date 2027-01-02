@@ -1,5 +1,6 @@
 import {
   api,
+  apiAssetUrl,
   configureApi,
   type ApiServerInfo,
   type ApiSessionAccount,
@@ -114,7 +115,32 @@ export async function addAccount(username: string, password: string): Promise<Ap
   return data;
 }
 
+async function detachBrowserPush(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      await fetch(apiAssetUrl('/api/v1/push/subscribe'), {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session.csrf ? { 'X-CSRF-Token': session.csrf } : {}),
+        },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => {});
+      await sub.unsubscribe().catch(() => {});
+    }
+  } catch {
+    /* ignore unsupported/restricted push state */
+  }
+}
+
 export async function switchAccount(userId: number): Promise<ApiSessionResponse> {
+  await detachBrowserPush();
   const data = await api.switchAccount(userId);
   applyPayload(data);
   session.loading = false;
@@ -169,6 +195,7 @@ export function setRegistrationOpen(open: boolean) {
 }
 
 export async function signOut(): Promise<void> {
+  await detachBrowserPush();
   try {
     const data = await api.logout();
     applyPayload(data);

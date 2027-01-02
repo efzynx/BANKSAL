@@ -18,6 +18,30 @@ import (
 	"github.com/efzynx/banksal/internal/updater"
 )
 
+func (s *server) startAutoUpdateScheduler(ctx context.Context) {
+	if ctx == nil || s.db == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, auto, _ := s.readUpdateConfig()
+				if !auto {
+					continue
+				}
+				checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				_ = s.performUpdateCheck(checkCtx, false)
+				cancel()
+			}
+		}
+	}()
+}
+
 const (
 	settingUpdateChannel    = "update_channel"
 	settingUpdateAutoCheck  = "update_auto_check"
@@ -89,12 +113,13 @@ func (s *server) handleAPIAdminUpdateStatus(w http.ResponseWriter, _ *http.Reque
 	if raw, err := store.GetRawSetting(s.db, cacheKey); err == nil && raw != "" {
 		var tmp updater.CheckResult
 		if json.Unmarshal([]byte(raw), &tmp) == nil {
-			tmp.FromCache = true
-			tmp.CurrentVersion = Version
-			tmp.CanSelfUpdate = canUpdate
-			tmp.BlockedReason = blocked
-			tmp.SignatureReady = strings.TrimSpace(updater.ReleaseMinisignPublicKey) != ""
-			cached = &tmp
+			reeval := updater.EvaluateCheckResult(tmp.Release, ch, Version, exe, tmp.CheckedAt)
+			reeval.FromCache = true
+			if tmp.Status == "error" || tmp.Status == "rate_limited" {
+				reeval.Status = tmp.Status
+				reeval.Message = tmp.Message
+			}
+			cached = &reeval
 		}
 	}
 
@@ -124,9 +149,15 @@ func (s *server) handleAPIAdminUpdateSettingsPut(w http.ResponseWriter, r *http.
 	if body.Channel != nil {
 		next := updater.ParseChannel(*body.Channel)
 		prevRaw, _ := store.GetRawSetting(s.db, settingUpdateChannel)
-		_ = store.SetRawSetting(s.db, settingUpdateChannel, string(next))
+		if err := store.SetRawSetting(s.db, settingUpdateChannel, string(next)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save update channel"})
+			return
+		}
 		if string(updater.ParseChannel(prevRaw)) != string(next) {
-			_ = store.SetRawSetting(s.db, settingUpdateSkippedTag, "")
+			if err := store.SetRawSetting(s.db, settingUpdateSkippedTag, ""); err != nil {
+				writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to reset skipped tag"})
+				return
+			}
 		}
 	}
 	if body.AutoCheck != nil {
@@ -134,10 +165,16 @@ func (s *server) handleAPIAdminUpdateSettingsPut(w http.ResponseWriter, r *http.
 		if *body.AutoCheck {
 			val = "1"
 		}
-		_ = store.SetRawSetting(s.db, settingUpdateAutoCheck, val)
+		if err := store.SetRawSetting(s.db, settingUpdateAutoCheck, val); err != nil {
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save auto_check setting"})
+			return
+		}
 	}
 	if body.SkippedTag != nil {
-		_ = store.SetRawSetting(s.db, settingUpdateSkippedTag, strings.TrimSpace(*body.SkippedTag))
+		if err := store.SetRawSetting(s.db, settingUpdateSkippedTag, strings.TrimSpace(*body.SkippedTag)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, apiError{Error: "failed to save skipped tag"})
+			return
+		}
 	}
 	ch, auto, skip := s.readUpdateConfig()
 	store.LogEventUser(s.db, "admin_update_settings", &u.ID, nil, nil, fmt.Sprintf("channel=%s auto=%v", ch, auto))
@@ -148,12 +185,7 @@ func (s *server) handleAPIAdminUpdateSettingsPut(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *server) handleAPIAdminUpdateCheck(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
-	var body struct {
-		Force bool `json:"force"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body)
-
+func (s *server) performUpdateCheck(ctx context.Context, force bool) updater.CheckResult {
 	ch, _, _ := s.readUpdateConfig()
 	cacheKey, etagKey, lastTryKey := channelKeys(ch)
 	exe, _ := os.Executable()
@@ -167,44 +199,54 @@ func (s *server) handleAPIAdminUpdateCheck(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if cached != nil && !body.Force && now-cached.CheckedAt < int64(updater.CacheTTL.Seconds()) {
-		cached.FromCache = true
-		writeJSON(w, http.StatusOK, cached)
-		return
+	if cached != nil && !force && now-cached.CheckedAt < int64(updater.CacheTTL.Seconds()) {
+		reeval := updater.EvaluateCheckResult(cached.Release, ch, Version, exe, cached.CheckedAt)
+		reeval.FromCache = true
+		return reeval
 	}
-	if body.Force {
+	if force {
 		lastRaw, _ := store.GetRawSetting(s.db, lastTryKey)
 		last, _ := strconv.ParseInt(lastRaw, 10, 64)
 		if now-last < int64(updater.ManualMinInterval.Seconds()) && cached != nil {
-			cached.FromCache = true
-			writeJSON(w, http.StatusOK, cached)
-			return
+			reeval := updater.EvaluateCheckResult(cached.Release, ch, Version, exe, cached.CheckedAt)
+			reeval.FromCache = true
+			return reeval
 		}
 	}
 	_ = store.SetRawSetting(s.db, lastTryKey, strconv.FormatInt(now, 10))
-	etag, _ := store.GetRawSetting(s.db, etagKey)
+	etag := ""
+	if cached != nil {
+		etag, _ = store.GetRawSetting(s.db, etagKey)
+	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
 	res, nextEtag, _ := updater.FetchLatest(ctx, updater.NewHTTPClient(), ch, Version, etag, exe)
 	if res.Status == "not_modified" && cached != nil {
-		cached.CheckedAt = now
-		cached.FromCache = true
-		if b, err := json.Marshal(cached); err == nil {
+		reeval := updater.EvaluateCheckResult(cached.Release, ch, Version, exe, now)
+		reeval.FromCache = true
+		if b, err := json.Marshal(reeval); err == nil {
 			_ = store.SetRawSetting(s.db, cacheKey, string(b))
 		}
-		writeJSON(w, http.StatusOK, cached)
-		return
-	}
-	if nextEtag != "" {
-		_ = store.SetRawSetting(s.db, etagKey, nextEtag)
+		return reeval
 	}
 	if res.Status != "error" && res.Status != "rate_limited" {
 		if b, err := json.Marshal(res); err == nil {
 			_ = store.SetRawSetting(s.db, cacheKey, string(b))
 		}
+		if nextEtag != "" {
+			_ = store.SetRawSetting(s.db, etagKey, nextEtag)
+		}
 	}
-	writeJSON(w, http.StatusOK, res)
+	return res
+}
+
+func (s *server) handleAPIAdminUpdateCheck(w http.ResponseWriter, r *http.Request, _ auth.Session, _ *store.User) {
+	var body struct {
+		Force bool `json:"force"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.performUpdateCheck(ctx, body.Force))
 }
 
 func (s *server) handleAPIAdminUpdateInstall(w http.ResponseWriter, r *http.Request, _ auth.Session, u *store.User) {
@@ -241,7 +283,8 @@ func (s *server) handleAPIAdminUpdateInstall(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusConflict, apiError{Error: "target tag does not match latest checked release"})
 		return
 	}
-	if cached.Status != "update_available" {
+	reeval := updater.EvaluateCheckResult(cached.Release, ch, Version, exe, cached.CheckedAt)
+	if reeval.Status != "update_available" {
 		writeJSON(w, http.StatusConflict, apiError{Error: "release is not eligible for install"})
 		return
 	}

@@ -336,7 +336,12 @@ func run() (err error) {
 		}
 	}()
 
-	portalHandler := console.NewWithOptions(db, cfg, console.Options{Limits: lim, Storage: st, Billing: billSvc})
+	portalHandler := console.NewWithOptions(db, cfg, console.Options{
+		Limits:        lim,
+		Storage:       st,
+		Billing:       billSvc,
+		BackgroundCtx: baseCtx,
+	})
 	addonHandler := addon.NewServerWith(db, cfg, addon.Deps{
 		Limits:  lim,
 		Version: console.Version,

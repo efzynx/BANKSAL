@@ -125,7 +125,7 @@ self.addEventListener('push', (event) => {
   }
   const title = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : 'BANKSAL';
   const body = typeof payload.body === 'string' ? payload.body : '';
-  const url = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/app/home';
+  const url = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/app/player';
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
@@ -142,7 +142,7 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl =
     event.notification && event.notification.data && typeof event.notification.data.url === 'string'
       ? event.notification.data.url
-      : '/app/home';
+      : '/app/player';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {

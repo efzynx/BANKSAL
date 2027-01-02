@@ -47,7 +47,7 @@ jobs:
           raw = os.environ["INPUT_VERSION"].strip()
           if raw.startswith(("v", "V")):
               raw = raw[1:]
-          m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-((?:alpha|beta|rc|preview)(?:[.-][0-9A-Za-z.-]+)?)", raw, re.IGNORECASE)
+          m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-((?:alpha|beta|rc|preview)(?:-[0-9A-Za-z-]+)?(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)", raw, re.IGNORECASE)
           if not m:
               print(f"::error::Invalid preview version '{raw}'. Must include a prerelease suffix such as 1.0.1-beta.1 so it never collides with stable releases.", file=sys.stderr)
               sys.exit(1)
@@ -117,6 +117,9 @@ jobs:
     name: Publish Beta Pre-Release
     needs: [validate, build]
     if: ${{ inputs.publish_prerelease == true }}
+    concurrency:
+      group: banksal-beta-${{ needs.validate.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -127,16 +130,50 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Guard against non-prerelease tag namespace
+      - name: Guard against non-prerelease tag namespace and commit mismatch
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           PREVIEW_TAG: ${{ needs.validate.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.validate.outputs.commit_sha }}
         run: |
           set -euo pipefail
           if [[ "${PREVIEW_TAG}" != *-* ]]; then
             echo "::error::Refusing to publish preview release under bare tag '${PREVIEW_TAG}'."
             exit 1
           fi
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["PREVIEW_TAG"]
+          expected = os.environ["EXPECTED_SHA"]
+          def get(url):
+              req = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "banksal-beta-workflow",
+              })
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode("utf-8"))
+          enc = urllib.parse.quote(tag, safe="")
+          try:
+              ref = get(f"https://api.github.com/repos/{repo}/git/ref/tags/{enc}")
+          except urllib.error.HTTPError as e:
+              if e.code == 404:
+                  sys.exit(0)
+              raise
+          obj = ref.get("object", {})
+          for _ in range(5):
+              if obj.get("type") != "tag":
+                  break
+              obj = get(obj["url"]).get("object", {})
+          if obj.get("type") != "commit" or obj.get("sha") != expected:
+              print(f"::error::Existing tag {tag} points to {obj.get('sha')}, expected {expected}. Bump the prerelease version.", file=sys.stderr)
+              sys.exit(1)
+          PY
 
       - name: Generate SHA256SUMS and sign with minisign
         shell: bash
@@ -159,11 +196,16 @@ jobs:
           curl -fsSL -o "${MINISIGN_TGZ}" "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz"
           echo "${EXPECTED_SHA}  ${MINISIGN_TGZ}" | sha256sum -c -
           tar -xzf "${MINISIGN_TGZ}" -C "${TMP_DIR}"
-          MINISIGN_BIN="$(find "${TMP_DIR}" -type f -name minisign -perm -u+x | head -n 1)"
-          if [ -z "${MINISIGN_BIN}" ]; then
-            echo "::error::minisign binary not found inside verified archive."
+          case "$(uname -m)" in
+            x86_64) MINISIGN_BIN="${TMP_DIR}/minisign-linux/x86_64/minisign" ;;
+            aarch64|arm64) MINISIGN_BIN="${TMP_DIR}/minisign-linux/aarch64/minisign" ;;
+            *) echo "::error::Unsupported runner architecture $(uname -m) for minisign."; exit 1 ;;
+          esac
+          if [ ! -x "${MINISIGN_BIN}" ]; then
+            echo "::error::Expected minisign binary missing at ${MINISIGN_BIN}."
             exit 1
           fi
+          "${MINISIGN_BIN}" -v
           KEY_FILE="${TMP_DIR}/release.sec"
           printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"

@@ -72,14 +72,25 @@ func NormalizeAnnouncementKind(raw string) string {
 	}
 }
 
-func NormalizeAudience(raw string) string {
+func ParseAudience(raw string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "all", nil
+	}
 	switch s {
-	case "tier:free", "tier:pro", "tier:premium", "owner":
-		return s
+	case "all", "tier:free", "tier:pro", "tier:premium", "owner":
+		return s, nil
 	default:
+		return "", fmt.Errorf("%w: unsupported target_audience %q", ErrInvalid, raw)
+	}
+}
+
+func NormalizeAudience(raw string) string {
+	aud, err := ParseAudience(raw)
+	if err != nil {
 		return "all"
 	}
+	return aud
 }
 
 func ValidateSafeHTTPSURL(raw string) (string, error) {
@@ -91,28 +102,43 @@ func ValidateSafeHTTPSURL(raw string) (string, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return "", fmt.Errorf("%w: URL must use https:// without embedded credentials", ErrInvalid)
 	}
+	return u.String(), nil
+}
+
+func ValidateMigrationServerURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%w: migration server URL must be https:// without credentials, query, or fragment", ErrInvalid)
+	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func normalizePlatformsJSON(list []string) string {
+func normalizePlatformsJSON(list []string) (string, error) {
+	if len(list) == 0 {
+		return `["web","android","desktop"]`, nil
+	}
 	allowed := map[string]bool{"web": true, "android": true, "desktop": true}
 	out := make([]string, 0, 3)
 	seen := map[string]bool{}
 	for _, raw := range list {
 		p := strings.ToLower(strings.TrimSpace(raw))
 		if p == "all" {
-			return `["web","android","desktop"]`
+			return `["web","android","desktop"]`, nil
 		}
-		if allowed[p] && !seen[p] {
+		if !allowed[p] {
+			return "", fmt.Errorf("%w: unsupported target platform %q", ErrInvalid, raw)
+		}
+		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
 	}
-	if len(out) == 0 {
-		return `["web","android","desktop"]`
-	}
 	b, _ := json.Marshal(out)
-	return string(b)
+	return string(b), nil
 }
 
 func decodePlatformsJSON(raw string) []string {
@@ -173,15 +199,21 @@ func CreateAnnouncement(db *sql.DB, a *Announcement) (*Announcement, error) {
 	}
 	a.Kind = NormalizeAnnouncementKind(a.Kind)
 	if a.Kind == "migration" {
-		if a.NewServerURL, err = ValidateSafeHTTPSURL(a.NewServerURL); err != nil {
+		if a.NewServerURL, err = ValidateMigrationServerURL(a.NewServerURL); err != nil {
 			return nil, err
 		}
 	} else {
 		a.NewServerURL = ""
 	}
 	a.Severity = NormalizeSeverity(a.Severity)
-	a.Audience = NormalizeAudience(a.Audience)
-	platJSON := normalizePlatformsJSON(a.Platforms)
+	a.Audience, err = ParseAudience(a.Audience)
+	if err != nil {
+		return nil, err
+	}
+	platJSON, err := normalizePlatformsJSON(a.Platforms)
+	if err != nil {
+		return nil, err
+	}
 	a.Platforms = decodePlatformsJSON(platJSON)
 	now := time.Now().Unix()
 	a.CreatedAt = now
@@ -232,15 +264,21 @@ func UpdateAnnouncement(db *sql.DB, a *Announcement) (*Announcement, error) {
 	}
 	a.Kind = NormalizeAnnouncementKind(a.Kind)
 	if a.Kind == "migration" {
-		if a.NewServerURL, err = ValidateSafeHTTPSURL(a.NewServerURL); err != nil {
+		if a.NewServerURL, err = ValidateMigrationServerURL(a.NewServerURL); err != nil {
 			return nil, err
 		}
 	} else {
 		a.NewServerURL = ""
 	}
 	a.Severity = NormalizeSeverity(a.Severity)
-	a.Audience = NormalizeAudience(a.Audience)
-	platJSON := normalizePlatformsJSON(a.Platforms)
+	a.Audience, err = ParseAudience(a.Audience)
+	if err != nil {
+		return nil, err
+	}
+	platJSON, err := normalizePlatformsJSON(a.Platforms)
+	if err != nil {
+		return nil, err
+	}
 	a.Platforms = decodePlatformsJSON(platJSON)
 	a.UpdatedAt = time.Now().Unix()
 
@@ -420,6 +458,42 @@ func ListActiveAnnouncementsForUser(db *sql.DB, userID int64, userTier string, i
 	return out, unread, rows.Err()
 }
 
+func MatchesAnnouncementAudience(audience, userTier string, isOwner bool) bool {
+	return matchesAudience(audience, userTier, isOwner)
+}
+
+func MatchesAnnouncementPlatform(platforms []string, requested string) bool {
+	return matchesPlatform(platforms, requested)
+}
+
+func GetActiveAnnouncementForUser(db *sql.DB, announcementID, userID int64, userTier string, isOwner bool) (*Announcement, error) {
+	now := time.Now().Unix()
+	row := db.QueryRow(`
+		SELECT a.id, a.created_by, a.created_at, a.updated_at,
+		       a.title_en, a.title_id, a.body_en, a.body_id,
+		       a.severity, a.kind, a.target_audience, a.target_platforms,
+		       a.action_label, a.action_url, a.new_server_url,
+		       a.pinned, a.dismissible, a.send_push,
+		       a.starts_at, a.expires_at, a.published_at, 0
+		FROM announcements a
+		WHERE a.id = ?
+		  AND a.published_at IS NOT NULL
+		  AND (a.starts_at IS NULL OR a.starts_at <= ?)
+		  AND (a.expires_at IS NULL OR a.expires_at > ?)
+	`, announcementID, now, now)
+	ann, err := scanAdminAnnouncement(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !matchesAudience(ann.Audience, userTier, isOwner) {
+		return nil, ErrNotFound
+	}
+	return ann, nil
+}
+
 func MarkAnnouncementRead(db *sql.DB, announcementID, userID int64) error {
 	now := time.Now().Unix()
 	_, err := db.Exec(`
@@ -559,7 +633,7 @@ func GetRawSetting(db *sql.DB, key string) (string, error) {
 		return "", nil
 	}
 	var val string
-	err := db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	err := db.QueryRow(`SELECT v FROM settings WHERE k = ?`, key).Scan(&val)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -578,8 +652,16 @@ func SetRawSetting(db *sql.DB, key, value string) error {
 		return ErrInvalid
 	}
 	_, err := db.Exec(`
-		INSERT INTO settings(key, value) VALUES (?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		INSERT INTO settings(k, v) VALUES (?, ?)
+		ON CONFLICT(k) DO UPDATE SET v = excluded.v
 	`, key, value)
+	return err
+}
+
+func InsertRawSettingIfAbsent(db *sql.DB, key, value string) error {
+	if db == nil {
+		return ErrInvalid
+	}
+	_, err := db.Exec(`INSERT OR IGNORE INTO settings(k, v) VALUES (?, ?)`, key, value)
 	return err
 }

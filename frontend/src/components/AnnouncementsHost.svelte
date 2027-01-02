@@ -136,13 +136,20 @@
     }
     let es: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
-      es = new EventSource(apiAssetUrl('/api/v1/announcements/stream'), { withCredentials: true });
+      es = new EventSource(apiAssetUrl('/api/v1/announcements/stream?platform=web'), { withCredentials: true });
+      es.onopen = () => {
+        void loadAnnouncements();
+      };
       es.onmessage = () => {
         void loadAnnouncements();
       };
     }
+    const timer = window.setInterval(() => {
+      void loadAnnouncements();
+    }, 5 * 60 * 1000);
     return () => {
       es?.close();
+      window.clearInterval(timer);
     };
   });
 

@@ -416,11 +416,16 @@ jobs:
           curl -fsSL -o "${MINISIGN_TGZ}" "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz"
           echo "${EXPECTED_SHA}  ${MINISIGN_TGZ}" | sha256sum -c -
           tar -xzf "${MINISIGN_TGZ}" -C "${TMP_DIR}"
-          MINISIGN_BIN="$(find "${TMP_DIR}" -type f -name minisign -perm -u+x | head -n 1)"
-          if [ -z "${MINISIGN_BIN}" ]; then
-            echo "::error::minisign binary not found inside verified archive."
+          case "$(uname -m)" in
+            x86_64) MINISIGN_BIN="${TMP_DIR}/minisign-linux/x86_64/minisign" ;;
+            aarch64|arm64) MINISIGN_BIN="${TMP_DIR}/minisign-linux/aarch64/minisign" ;;
+            *) echo "::error::Unsupported runner architecture $(uname -m) for minisign."; exit 1 ;;
+          esac
+          if [ ! -x "${MINISIGN_BIN}" ]; then
+            echo "::error::Expected minisign binary missing at ${MINISIGN_BIN}."
             exit 1
           fi
+          "${MINISIGN_BIN}" -v
           KEY_FILE="${TMP_DIR}/release.sec"
           printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
           chmod 600 "${KEY_FILE}"

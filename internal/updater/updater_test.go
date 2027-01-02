@@ -143,4 +143,22 @@ func TestValidateReleaseURLAndChecksums(t *testing.T) {
 	if got, err := ParseSHA256Sums(hash+"  banksal-1.0.0-linux-amd64.tar.gz\n", "banksal-1.0.0-linux-amd64.tar.gz"); err != nil || got[0] != 0xaa {
 		t.Fatalf("unexpected checksum parse result: %v %x", err, got[0])
 	}
+	if _, err := ValidateReleaseURLForTag(okURL, GitHubRepo, "v1.0.0", "banksal-1.0.0-linux-amd64.tar.gz"); err != nil {
+		t.Fatalf("expected valid tag-scoped URL: %v", err)
+	}
+	if _, err := ValidateReleaseURLForTag(okURL, GitHubRepo, "v1.0.1", "banksal-1.0.0-linux-amd64.tar.gz"); err == nil {
+		t.Fatal("expected mismatched tag path rejection")
+	}
+	dir := t.TempDir()
+	live := filepath.Join(dir, "banksal")
+	if err := os.WriteFile(live, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SwapExecutableAtomically(live, filepath.Join(dir, "missing-staged")); err == nil {
+		t.Fatal("expected failure when staged executable is missing")
+	}
+	gotLive, err := os.ReadFile(live)
+	if err != nil || string(gotLive) != "old-binary" {
+		t.Fatalf("live binary should remain intact after failed swap: %v %q", err, gotLive)
+	}
 }

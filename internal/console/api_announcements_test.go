@@ -93,4 +93,51 @@ func TestAnnouncementsRBACAndAudienceIsolation(t *testing.T) {
 	if respSub.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for disallowed push endpoint, got %d (%s)", respSub.StatusCode, bodySub)
 	}
+
+	respTypo, bodyTypo := owner.do(http.MethodPost, "/api/v1/admin/announcements", map[string]any{
+		"title_en":        "Owner Only",
+		"body_en":         "Private",
+		"target_audience": "onwer",
+		"publish_now":     true,
+	}, owner.csrfHeader())
+	if respTypo.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid target_audience typo, got %d (%s)", respTypo.StatusCode, bodyTypo)
+	}
+
+	respPriv, bodyPriv := owner.do(http.MethodPost, "/api/v1/admin/announcements", map[string]any{
+		"title_en":        "Owner Secret",
+		"body_en":         "Internal",
+		"target_audience": "owner",
+		"dismissible":     false,
+		"publish_now":     true,
+	}, owner.csrfHeader())
+	if respPriv.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for owner-only announcement, got %d (%s)", respPriv.StatusCode, bodyPriv)
+	}
+	var privCreated struct {
+		Announcement store.Announcement `json:"announcement"`
+	}
+	if err := json.Unmarshal([]byte(bodyPriv), &privCreated); err != nil {
+		t.Fatal(err)
+	}
+	respInacc, _ := member.do(http.MethodPost, "/api/v1/announcements/"+itoa64(privCreated.Announcement.ID)+"/read", map[string]any{}, member.csrfHeader())
+	if respInacc.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when member marks owner-only notice read, got %d", respInacc.StatusCode)
+	}
+	respNoDis, _ := owner.do(http.MethodPost, "/api/v1/announcements/"+itoa64(privCreated.Announcement.ID)+"/dismiss", map[string]any{}, owner.csrfHeader())
+	if respNoDis.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 dismissing non-dismissible notice, got %d", respNoDis.StatusCode)
+	}
+
+	respSet, bodySet := owner.do(http.MethodPut, "/api/v1/admin/update/settings", map[string]any{
+		"channel":    "beta",
+		"auto_check": false,
+	}, owner.csrfHeader())
+	if respSet.StatusCode != http.StatusOK || !strings.Contains(bodySet, `"channel":"beta"`) || !strings.Contains(bodySet, `"auto_check":false`) {
+		t.Fatalf("expected update settings persisted in settings(k,v), got %d %s", respSet.StatusCode, bodySet)
+	}
+	respStat, bodyStat := owner.do(http.MethodGet, "/api/v1/admin/update/status", nil, nil)
+	if respStat.StatusCode != http.StatusOK || !strings.Contains(bodyStat, `"channel":"beta"`) || !strings.Contains(bodyStat, `"auto_check":false`) {
+		t.Fatalf("expected update status to reflect saved settings, got %d %s", respStat.StatusCode, bodyStat)
+	}
 }

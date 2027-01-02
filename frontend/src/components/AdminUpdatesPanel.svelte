@@ -56,45 +56,76 @@
     }
   }
 
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollInFlight = false;
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    pollInFlight = false;
+  }
+
   async function installUpdate() {
     const tag = status?.result?.release?.tag_name;
-    if (!tag) return;
+    if (!tag || installing) return;
+    stopPolling();
     installing = true;
     try {
-      await request('POST', '/api/v1/admin/update/install', {
+      const jobSnap = await request<{ running?: boolean; stage?: string; error?: string }>('POST', '/api/v1/admin/update/install', {
         tag_name: tag,
         ack_beta_risk: status.channel === 'beta' ? ackBeta : false,
       });
+      status = { ...(status || {}), job: jobSnap };
       showToast(tr('Downloading, verifying, backing up DB, and restarting…', 'Mengunduh, memverifikasi, membackup DB, dan restart…'), 'success');
-      const poll = setInterval(async () => {
+      pollTimer = setInterval(async () => {
+        if (pollInFlight) return;
+        pollInFlight = true;
         try {
-          const job = await request<{ running?: boolean; stage?: string }>('GET', '/api/v1/admin/update/job', undefined, { skipUnauthorizedHook: true });
+          const job = await request<{ running?: boolean; stage?: string; error?: string }>('GET', '/api/v1/admin/update/job', undefined, { skipUnauthorizedHook: true });
           status = { ...(status || {}), job };
           if (!job.running && job.stage !== 'restarting') {
-            clearInterval(poll);
+            stopPolling();
             installing = false;
+            if (job.stage === 'failed') {
+              showToast(job.error || tr('Update failed.', 'Pembaruan gagal.'), 'error');
+            } else {
+              await loadStatus();
+              const targetVer = tag.replace(/^v/i, '');
+              if (status?.current_version === targetVer) {
+                showToast(tr('Server restarted on new version.', 'Server aktif kembali pada versi baru.'), 'success');
+              }
+            }
           }
         } catch {
           // Server restarting; poll /healthz until back online.
           const hz = await fetch(apiAssetUrl('/healthz')).catch(() => null);
           if (hz?.ok) {
-            clearInterval(poll);
+            stopPolling();
             installing = false;
             await loadStatus();
-            showToast(tr('Server restarted on new version.', 'Server aktif kembali pada versi baru.'), 'success');
+            const targetVer = tag.replace(/^v/i, '');
+            if (status?.current_version === targetVer) {
+              showToast(tr('Server restarted on new version.', 'Server aktif kembali pada versi baru.'), 'success');
+            } else {
+              showToast(tr('Server returned, but version did not change. Check server logs.', 'Server aktif kembali, namun versi belum berubah. Periksa log server.'), 'error');
+            }
           }
+        } finally {
+          pollInFlight = false;
         }
       }, 2000);
     } catch (err) {
+      installing = false;
       const msg = err instanceof ApiError ? (err.detail || err.message) : '';
       showToast(msg || tr('Update refused.', 'Pembaruan ditolak.'), 'error');
-    } finally {
-      if (!status?.job?.running) installing = false;
     }
   }
 
   $effect(() => {
     void loadStatus();
+    return () => stopPolling();
   });
 
   let curRes = $derived(status?.result);
@@ -152,8 +183,10 @@
           {tr('Release found, but archive or minisign signature is missing.', 'Rilis ditemukan, namun arsip atau signature minisign belum lengkap.')}
         {:else if curRes.status === 'rate_limited'}
           {tr('GitHub API rate limit reached.', 'Batas API GitHub tercapai.')}
-        {:else}
+        {:else if curRes.status === 'up_to_date'}
           {tr('Server is up to date.', 'Server sudah versi terbaru.')}
+        {:else}
+          {tr('Unable to check updates.', 'Gagal memeriksa pembaruan.')}{curRes.message ? ` (${curRes.message})` : ''}
         {/if}
       </strong>
       {#if curRes.status === 'update_available' && status?.can_self_update}
