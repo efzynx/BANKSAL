@@ -15,13 +15,13 @@
       ? ([
           { key: 'ringkasan', href: '/app/admin', label: tr('Overview', 'Ringkasan'), icon: 'monitoring' },
           { key: 'keys', href: '/app/admin/key', label: 'API Keys', icon: 'vpn_key' },
-          { key: 'pengguna', href: '/app/admin/pengguna', label: tr('Users', 'Pengguna'), icon: 'verified_user' },
+          { key: 'pengguna', href: '/app/admin/users', label: tr('Users', 'Pengguna'), icon: 'verified_user' },
           { key: 'storage', href: '/app/admin/storage', label: tr('Storage', 'Penyimpanan'), icon: 'cloud' },
-          { key: 'pengaturan', href: '/app/admin/pengaturan', label: tr('Settings', 'Pengaturan'), icon: 'shield_lock' },
+          { key: 'pengaturan', href: '/app/admin/settings', label: tr('Settings', 'Pengaturan'), icon: 'shield_lock' },
         ] as const)
       : ([
-          { key: 'saya_profil', href: '/app/saya/profil', label: tr('Profile', 'Profil'), icon: 'person' },
-          { key: 'saya_key', href: '/app/saya/key', label: 'API Keys', icon: 'vpn_key' },
+          { key: 'saya_profil', href: '/app/profile/account', label: tr('Profile', 'Profil'), icon: 'person' },
+          { key: 'saya_key', href: '/app/profile/keys', label: 'API Keys', icon: 'vpn_key' },
         ] as const),
   );
 </script>

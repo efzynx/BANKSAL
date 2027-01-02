@@ -893,8 +893,8 @@
                     </div>
                     <p class="setting__hint">
                       {tr(
-                        'When closed, /daftar and POST /api/v1/register reject new sign-ups (HTTP 403).',
-                        'Saat ditutup, halaman /daftar dan endpoint POST /api/v1/register menolak pendaftaran baru (HTTP 403).',
+                        'When closed, /register and POST /api/v1/register reject new sign-ups (HTTP 403).',
+                        'Saat ditutup, halaman /register dan endpoint POST /api/v1/register menolak pendaftaran baru (HTTP 403).',
                       )}
                     </p>
                   </div>

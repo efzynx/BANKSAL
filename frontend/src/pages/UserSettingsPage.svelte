@@ -136,21 +136,21 @@
       </div>
 
       <div class="stack gap-12">
-        <a class="uset-link" href="/app/saya" onclick={(e) => linkClick(e, '/app/saya')}>
+        <a class="uset-link" href="/app/profile" onclick={(e) => linkClick(e, '/app/profile')}>
           <span class="icon-tile icon-tile--sm"><Icon name="monitoring" size={16} /></span>
           <span class="uset-link__text">
             <strong>{tr('Dashboard & Active Devices', 'Dashboard & Perangkat Aktif')}</strong>
             <span class="t-label-sm muted">{tr('Playtime, tier expiry, Vault quota, and active tokens.', 'Durasi putar, masa aktif tier, kuota Vault, dan token aktif.')}</span>
           </span>
         </a>
-        <a class="uset-link" href="/app/saya/profil" onclick={(e) => linkClick(e, '/app/saya/profil')}>
+        <a class="uset-link" href="/app/profile/account" onclick={(e) => linkClick(e, '/app/profile/account')}>
           <span class="icon-tile icon-tile--sm"><Icon name="person" size={16} /></span>
           <span class="uset-link__text">
             <strong>{tr('Profile & Password', 'Profil & Kata Sandi')}</strong>
             <span class="t-label-sm muted">{tr('Avatar, username, email verification, and password.', 'Avatar, username, verifikasi email, dan kata sandi.')}</span>
           </span>
         </a>
-        <a class="uset-link" href="/app/saya/key" onclick={(e) => linkClick(e, '/app/saya/key')}>
+        <a class="uset-link" href="/app/profile/keys" onclick={(e) => linkClick(e, '/app/profile/keys')}>
           <span class="icon-tile icon-tile--sm"><Icon name="vpn_key" size={16} /></span>
           <span class="uset-link__text">
             <strong>{tr('BitChord Addon Keys', 'API Key Addon BitChord')}</strong>

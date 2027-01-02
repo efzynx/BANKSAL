@@ -153,11 +153,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/app/koleksi"
+        href="/app/collections"
         title={tr('Playlists, Favorites & History', 'Playlist, Favorit & Riwayat')}
         aria-label={tr('Playlists, Favorites & History', 'Playlist, Favorit & Riwayat')}
         aria-current={active === 'koleksi' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/app/koleksi')}
+        onclick={(e) => linkClick(e, '/app/collections')}
       >
         <span class="rail-btn__icon">
           <Icon name="queue_music" size={20} />
@@ -195,11 +195,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/app/paket"
+        href="/app/plans"
         title={tr('Plans & Support', 'Paket & Donasi')}
         aria-label={tr('Plans & Support', 'Paket & Donasi')}
         aria-current={active === 'paket' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/app/paket')}
+        onclick={(e) => linkClick(e, '/app/plans')}
       >
         <span class="rail-btn__icon">
           <Icon name="verified_user" size={20} />
@@ -208,11 +208,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/app/saya"
+        href="/app/profile"
         title={tr('Dashboard', 'Dashboard')}
         aria-label={tr('Dashboard', 'Dashboard')}
         aria-current={active === 'saya' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/app/saya')}
+        onclick={(e) => linkClick(e, '/app/profile')}
       >
         <span class="rail-btn__icon">
           <Icon name="monitoring" filled={active === 'saya'} size={20} />
@@ -221,11 +221,11 @@
       </a>
       <a
         class="rail-btn"
-        href="/app/saya/pengaturan"
+        href="/app/settings"
         title={tr('Settings', 'Pengaturan')}
         aria-label={tr('Settings', 'Pengaturan')}
         aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
-        onclick={(e) => linkClick(e, '/app/saya/pengaturan')}
+        onclick={(e) => linkClick(e, '/app/settings')}
       >
         <span class="rail-btn__icon">
           <Icon name="tune" filled={active === 'saya_pengaturan'} size={20} />
@@ -416,11 +416,11 @@
     </a>
     <a
       class="dock-more-item"
-      href="/app/paket"
+      href="/app/plans"
       aria-current={active === 'paket' ? 'page' : undefined}
       onclick={(e) => {
         dockMoreOpen = false;
-        linkClick(e, '/app/paket');
+        linkClick(e, '/app/plans');
       }}
     >
       <Icon name="verified_user" size={18} />
@@ -428,11 +428,11 @@
     </a>
     <a
       class="dock-more-item"
-      href="/app/saya"
+      href="/app/profile"
       aria-current={active === 'saya' ? 'page' : undefined}
       onclick={(e) => {
         dockMoreOpen = false;
-        linkClick(e, '/app/saya');
+        linkClick(e, '/app/profile');
       }}
     >
       <Icon name="monitoring" filled={active === 'saya'} size={18} />
@@ -440,11 +440,11 @@
     </a>
     <a
       class="dock-more-item"
-      href="/app/saya/pengaturan"
+      href="/app/settings"
       aria-current={active === 'saya_pengaturan' ? 'page' : undefined}
       onclick={(e) => {
         dockMoreOpen = false;
-        linkClick(e, '/app/saya/pengaturan');
+        linkClick(e, '/app/settings');
       }}
     >
       <Icon name="tune" filled={active === 'saya_pengaturan'} size={18} />
@@ -481,11 +481,11 @@
   </a>
   <a
     class="keycap-btn"
-    href="/app/koleksi"
+    href="/app/collections"
     title={tr('Collections', 'Koleksi')}
     aria-label={tr('Collections', 'Koleksi')}
     aria-current={active === 'koleksi' ? 'page' : undefined}
-    onclick={(e) => linkClick(e, '/app/koleksi')}
+    onclick={(e) => linkClick(e, '/app/collections')}
   >
     <Icon name="queue_music" size={19} />
     <span>{tr('Collections', 'Koleksi')}</span>

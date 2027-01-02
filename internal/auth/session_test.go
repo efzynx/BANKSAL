@@ -136,7 +136,7 @@ func TestSessionExpiry(t *testing.T) {
 
 func TestRequireSession(t *testing.T) {
 	m := auth.NewManager(false)
-	m.SetLoginPath("/masuk")
+	m.SetLoginPath("/login")
 
 	var reached bool
 	h := m.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,14 +147,14 @@ func TestRequireSession(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	// GET tanpa sesi → redirect /masuk.
+	// GET tanpa sesi → redirect /login.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
 	if rec.Code != http.StatusSeeOther {
 		t.Errorf("GET tanpa sesi = %d, mau 303", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/masuk" {
-		t.Errorf("Location = %q, mau /masuk", loc)
+	if loc := rec.Header().Get("Location"); loc != "/login" {
+		t.Errorf("Location = %q, mau /login", loc)
 	}
 	if reached {
 		t.Error("handler tidak boleh dipanggil tanpa sesi")

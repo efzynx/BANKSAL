@@ -21,7 +21,7 @@
   });
 
   let loginHref = $derived(
-    addAccountMode ? `/masuk?add=1&next=${encodeURIComponent(backUrl)}` : '/masuk',
+    addAccountMode ? `/login?add=1&next=${encodeURIComponent(backUrl)}` : '/login',
   );
 
   let username = $state('');

@@ -639,6 +639,35 @@ table {
   color: var(--ink);
 }
 
+.clients-download {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+  margin-block-start: 6px;
+  padding-block: 16px;
+  padding-inline: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--glass);
+  box-shadow: var(--shadow-inset);
+}
+.clients-download > p:last-child {
+  display: flex;
+  align-items: safe center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-block-start: 2px;
+}
+.clients-download .btn {
+  white-space: normal;
+  text-align: center;
+}
+.clients-download .link {
+  font-size: clamp(13px, 0.85vw, 14px);
+  font-weight: 500;
+}
+
 .hero__stage {
   position: relative;
   display: flex;
@@ -1071,7 +1100,18 @@ table {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
+  line-clamp: 3;
   overflow: hidden;
+}
+.pr-card--byo .t-body-sm {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+.pr-card .pr-save {
+  color: var(--vault);
+  font-weight: 600;
 }
 .pr-list {
   display: flex;
@@ -1330,6 +1370,13 @@ table {
   .hero__actions .link {
     width: 100%;
     margin-top: 2px;
+  }
+  .clients-download {
+    padding-block: 14px;
+    padding-inline: 16px;
+  }
+  .clients-download > p:last-child .btn {
+    flex: 1 1 auto;
   }
   .stage-pair {
     padding-right: 0;

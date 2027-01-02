@@ -1146,7 +1146,7 @@
     <div class="page-head__text">
       <h1 class="t-display-md">Vault</h1>
     </div>
-    <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/saya/key')}>
+    <button type="button" class="btn btn--secondary" onclick={() => navigate('/app/profile/keys')}>
       <Icon name="vpn_key" size={15} />
       <span>Addon Key</span>
     </button>
@@ -1291,7 +1291,7 @@
                 {tr('Open BYO R2 tab', 'Buka tab BYO R2')}
               </button>
             {/if}
-            <button type="button" class="btn btn--ghost btn--sm" onclick={() => navigate('/app/paket')}>
+            <button type="button" class="btn btn--ghost btn--sm" onclick={() => navigate('/app/plans')}>
               {tr('View Plans', 'Lihat Paket')}
             </button>
           </div>
@@ -1604,7 +1604,7 @@
           {tr('Bring Your Own Cloudflare R2 (BYO R2) is not enabled on your account yet. Unlock lifetime BYO R2 access on the Plans page or contact an admin.', 'Fitur Bring Your Own Cloudflare R2 (BYO R2) belum aktif pada akunmu. Buka akses BYO R2 seumur hidup di halaman Paket atau hubungi admin.')}
         </p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn--primary btn--sm" onclick={() => navigate('/app/paket')}>
+          <button type="button" class="btn btn--primary btn--sm" onclick={() => navigate('/app/plans')}>
             {tr('Unlock BYO R2', 'Buka Akses BYO R2')}
           </button>
         </div>
@@ -2024,7 +2024,7 @@
                 {tr('Monitor players currently connected to your account so you can spot unauthorized usage right away.', 'Pantau perangkat yang sedang aktif memakai akun Anda agar penyalahgunaan token cepat terdeteksi.')}
               </p>
             </div>
-            <a class="btn btn--secondary btn--sm" href="/app/saya" onclick={(e) => linkClick(e, '/app/saya')}>
+            <a class="btn btn--secondary btn--sm" href="/app/profile" onclick={(e) => linkClick(e, '/app/profile')}>
               {tr('Open Dashboard', 'Buka Dashboard')}
             </a>
           </div>
@@ -2079,7 +2079,7 @@
 
           <p class="t-label-sm muted" style="margin:14px 0 0;">
             {tr('Looking for Appearance Theme or Player depth aura?', 'Mencari Tema Tampilan atau Player depth aura?')}
-            <a class="accent-ink" href="/app/saya/pengaturan" onclick={(e) => linkClick(e, '/app/saya/pengaturan')}>
+            <a class="accent-ink" href="/app/settings" onclick={(e) => linkClick(e, '/app/settings')}>
               {tr('Open Settings →', 'Buka Pengaturan →')}
             </a>
           </p>

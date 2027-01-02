@@ -1,5 +1,5 @@
 // BANKSAL Service Worker — App Shell (/app, auth) & Offline Lossless Audio Cache
-const SHELL_CACHE = 'banksal-shell-v4';
+const SHELL_CACHE = 'banksal-shell-v5';
 const AUDIO_CACHE_PREFIX = 'banksal-offline-audio-';
 
 const SHELL_ASSETS = [
@@ -8,19 +8,33 @@ const SHELL_ASSETS = [
   '/manifest.webmanifest',
 ];
 
-const LEGACY_APP_PATHS = new Set([
+const LEGACY_REDIRECT_PATHS = new Set([
+  '/masuk',
+  '/daftar',
+  '/app',
   '/player',
   '/now',
   '/koleksi',
+  '/app/koleksi',
   '/vault',
   '/offline',
   '/paket',
+  '/app/paket',
   '/saya',
+  '/app/saya',
+  '/saya/profil',
+  '/app/saya/profil',
   '/saya/key',
+  '/app/saya/key',
+  '/saya/pengaturan',
+  '/app/saya/pengaturan',
+  '/app/pengaturan',
   '/admin',
   '/admin/key',
   '/admin/pengguna',
+  '/app/admin/pengguna',
   '/admin/pengaturan',
+  '/app/admin/pengaturan',
   '/admin/storage',
 ]);
 
@@ -28,9 +42,9 @@ function isAppNavPath(pathname) {
   return (
     pathname === '/app' ||
     pathname.startsWith('/app/') ||
-    pathname === '/masuk' ||
-    pathname === '/daftar' ||
-    LEGACY_APP_PATHS.has(pathname)
+    pathname === '/login' ||
+    pathname === '/register' ||
+    LEGACY_REDIRECT_PATHS.has(pathname)
   );
 }
 
@@ -72,7 +86,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok) {
+          if (resp.ok && resp.type !== 'opaqueredirect') {
             const copy = resp.clone();
             void caches.open(SHELL_CACHE).then((c) => c.put('/app.html', copy));
           }

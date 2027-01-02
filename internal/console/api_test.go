@@ -1826,6 +1826,7 @@ func TestUnknownPathsAre404(t *testing.T) {
 		{http.MethodPost, "/tidak-ada"},
 		{http.MethodGet, "/api/v1/tidak-ada"},
 		{http.MethodGet, "/masuk"},
+		{http.MethodGet, "/login"},
 	} {
 		resp, body := doJSON(t, h, tc.method, tc.path, nil, nil)
 		if resp.StatusCode != http.StatusNotFound {

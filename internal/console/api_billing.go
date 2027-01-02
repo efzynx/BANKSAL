@@ -40,20 +40,25 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dailyCap := s.settings().KuotaPerIP
-	plans := make([]apiBillingPlan, 0, len(tiers))
-	for _, t := range tiers {
+	buildPlan := func(t store.TierDef, isFree bool) apiBillingPlan {
 		planCap := 0
-		if !t.ExemptStreamQuota && dailyCap > 0 {
+		if t.CanStream && !t.ExemptStreamQuota && dailyCap > 0 {
 			planCap = dailyCap
 		}
-		plans = append(plans, apiBillingPlan{
+		monthly := t.PriceMonthlyIDR
+		yearly := t.PriceYearlyIDR
+		if isFree {
+			monthly = 0
+			yearly = 0
+		}
+		return apiBillingPlan{
 			Slug:              t.Slug,
 			Name:              t.Name,
 			BadgeColor:        t.BadgeColor,
 			SortOrder:         t.SortOrder,
 			Description:       t.Description,
-			PriceMonthlyIDR:   t.PriceMonthlyIDR,
-			PriceYearlyIDR:    t.PriceYearlyIDR,
+			PriceMonthlyIDR:   monthly,
+			PriceYearlyIDR:    yearly,
 			CanStream:         t.CanStream,
 			CanDownload:       t.CanDownload,
 			ExemptStreamQuota: t.ExemptStreamQuota,
@@ -61,7 +66,25 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 			BYOEnabled:        t.BYOEnabled,
 			VaultQuotaGB:      t.VaultQuotaGB,
 			VaultUnlimited:    t.VaultUnlimited,
-		})
+		}
+	}
+	plans := make([]apiBillingPlan, 0, len(tiers))
+	for _, t := range tiers {
+		plans = append(plans, buildPlan(t, false))
+	}
+	var freePlan *apiBillingPlan
+	if def, derr := store.DefaultTier(s.db); derr == nil && def != nil && !def.IsPurchasable {
+		alreadyListed := false
+		for _, p := range plans {
+			if strings.EqualFold(p.Slug, def.Slug) {
+				alreadyListed = true
+				break
+			}
+		}
+		if !alreadyListed {
+			fp := buildPlan(*def, true)
+			freePlan = &fp
+		}
 	}
 	activeProviders := []string{}
 	if s.billing != nil {
@@ -73,7 +96,7 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 	if !byoAddonEnabled {
 		byoAddonPrice = 0
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"billing_enabled":  s.billing != nil && s.billing.Enabled(),
 		"active_providers": activeProviders,
 		"donation_min_idr": billing.MinDonationIDR,
@@ -84,7 +107,11 @@ func (s *server) handleAPIBillingPlans(w http.ResponseWriter, r *http.Request) {
 			"billing_period": store.BillingPeriodOnce,
 		},
 		"plans": plans,
-	})
+	}
+	if freePlan != nil {
+		payload["free_plan"] = freePlan
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *server) handleAPIBillingChannels(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,8 @@ Allow: /terms
 Allow: /privacy
 Allow: /refund
 Disallow: /app/
+Disallow: /login
+Disallow: /register
 Disallow: /masuk
 Disallow: /daftar
 

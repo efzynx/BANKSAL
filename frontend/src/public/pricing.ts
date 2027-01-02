@@ -30,6 +30,7 @@ interface BillingPlansResponse {
   donation_min_idr?: number;
   donation_max_idr?: number;
   byo_addon?: BillingBYOAddon;
+  free_plan?: BillingPlan;
   plans?: BillingPlan[];
 }
 
@@ -47,7 +48,10 @@ interface BillingChannelsResponse {
 
 const ALLOWED_COLORS = new Set(['neutral', 'blue', 'gold', 'emerald', 'violet', 'rose']);
 const EASE = [0.22, 1, 0.36, 1] as const;
-const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reducedMotion = () =>
+  typeof window === 'undefined' || typeof window.matchMedia !== 'function'
+    ? true
+    : window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function getApiBase(): string {
   const raw = (import.meta.env.VITE_API_BASE as string | undefined) || '';
@@ -83,7 +87,71 @@ function bindCardHover(cards: NodeListOf<HTMLElement>) {
   });
 }
 
-function renderPlanCards(
+function formatTierList(names: string[], lang: Lang): string {
+  if (names.length <= 1) return names[0] ?? '';
+  const conj = lang === 'id' ? 'dan' : 'and';
+  if (names.length === 2) return `${names[0]} ${conj} ${names[1]}`;
+  const sep = lang === 'id' ? ` ${conj} ` : `, ${conj} `;
+  return `${names.slice(0, -1).join(', ')}${sep}${names[names.length - 1]}`;
+}
+
+export function buildBYODescription(plans: BillingPlan[], lang: Lang): string {
+  const byoTierNames = plans
+    .filter((p) => Boolean(p.byo_enabled))
+    .map((p) => p.name.trim())
+    .filter(Boolean);
+  if (byoTierNames.length === 0) {
+    return t('pricing.byo_desc', lang);
+  }
+  const key = byoTierNames.length === 1 ? 'pricing.byo_desc_with_tier' : 'pricing.byo_desc_with_tiers';
+  return t(key, lang, { tiers: formatTierList(byoTierNames, lang) });
+}
+
+export function buildPlanFeatureTexts(plan: BillingPlan, lang: Lang, byoAddonEnabled: boolean): string[] {
+  const items: string[] = [];
+  const vaultText = plan.vault_unlimited
+    ? t('pricing.vault_unlimited', lang)
+    : plan.vault_quota_gb > 0
+      ? t('pricing.vault_gb', lang, { n: plan.vault_quota_gb })
+      : t('pricing.vault_none', lang);
+  items.push(vaultText);
+
+  if (!plan.can_stream) {
+    items.push(t('pricing.stream_off', lang));
+  } else if (plan.exempt_stream_quota) {
+    items.push(t('pricing.stream_exempt', lang));
+  } else if (plan.daily_track_quota && plan.daily_track_quota > 0) {
+    items.push(t('pricing.stream_quota', lang, { n: plan.daily_track_quota }));
+  } else {
+    items.push(t('pricing.stream_on', lang));
+  }
+
+  const canDownloadCatalog = Boolean(plan.can_stream && plan.can_download);
+  items.push(t(canDownloadCatalog ? 'pricing.dl_on' : 'pricing.dl_off', lang));
+  items.push(
+    t(plan.byo_enabled ? 'pricing.byo_on' : byoAddonEnabled ? 'pricing.byo_addon_hint' : 'pricing.byo_off', lang),
+  );
+  return items;
+}
+
+function appendPlanFeatures(list: HTMLElement, plan: BillingPlan, lang: Lang, byoAddonEnabled: boolean) {
+  for (const text of buildPlanFeatureTexts(plan, lang, byoAddonEnabled)) {
+    list.append(makeEl('li', undefined, text));
+  }
+}
+
+function isVisitorSignedIn(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.auth === '1';
+}
+
+function syncFreeCta(btn: HTMLAnchorElement, lang: Lang) {
+  const signedIn = isVisitorSignedIn();
+  btn.setAttribute('data-auth-cta', '');
+  btn.href = signedIn ? '/app/player' : '/register';
+  btn.textContent = t(signedIn ? 'nav.open_app' : 'nav.signup', lang);
+}
+
+export function renderPlanCards(
   container: HTMLElement,
   plans: BillingPlan[],
   billingEnabled: boolean,
@@ -92,14 +160,41 @@ function renderPlanCards(
   lang: Lang,
   shouldAnimate: boolean,
   byoAddonEnabled = false,
+  freePlan?: BillingPlan,
 ) {
   container.replaceChildren();
 
-  if (plans.length === 0) {
+  if (plans.length === 0 && !freePlan) {
     const empty = makeEl('div', 'card');
     empty.append(makeEl('p', 'muted', t('pricing.empty', lang)));
     container.append(empty);
     return;
+  }
+
+  if (freePlan) {
+    const article = makeEl('article', 'card pr-card pr-card--free');
+    const head = makeEl('div', 'pr-card__head');
+    const color = freePlan.badge_color && ALLOWED_COLORS.has(freePlan.badge_color) ? freePlan.badge_color : 'neutral';
+    head.append(makeEl('span', `tier-chip tier-chip--${color}`, freePlan.name));
+    head.append(makeEl('h3', 't-display-sm', fmtIDR(0)));
+    head.append(makeEl('span', 't-label-sm muted', t('pricing.free_forever', lang)));
+    article.append(head);
+
+    if (freePlan.description) {
+      article.append(makeEl('p', 't-body-sm muted', freePlan.description));
+    }
+
+    const list = makeEl('ul', 'pr-list');
+    appendPlanFeatures(list, freePlan, lang, byoAddonEnabled);
+    article.append(list);
+
+    if (!compact) {
+      const btn = makeEl('a', 'btn btn--secondary btn--block');
+      syncFreeCta(btn, lang);
+      article.append(btn);
+    }
+
+    container.append(article);
   }
 
   for (const plan of plans) {
@@ -119,35 +214,26 @@ function renderPlanCards(
     );
     article.append(head);
 
+    if (period === 'yearly' && plan.price_monthly_idr > 0 && plan.price_yearly_idr > 0) {
+      const saving = plan.price_monthly_idr * 12 - plan.price_yearly_idr;
+      if (saving > 0) {
+        article.append(
+          makeEl('p', 't-body-sm pr-save', t('pricing.yearly_save', lang, { amount: fmtIDR(saving) })),
+        );
+      }
+    }
+
     if (plan.description) {
       article.append(makeEl('p', 't-body-sm muted', plan.description));
     }
 
     const list = makeEl('ul', 'pr-list');
-    const vaultText = plan.vault_unlimited
-      ? t('pricing.vault_unlimited', lang)
-      : t('pricing.vault_gb', lang, { n: plan.vault_quota_gb });
-    list.append(makeEl('li', undefined, vaultText));
-    if (plan.exempt_stream_quota) {
-      list.append(makeEl('li', undefined, t('pricing.stream_exempt', lang)));
-    } else if (plan.daily_track_quota && plan.daily_track_quota > 0) {
-      list.append(makeEl('li', undefined, t('pricing.stream_quota', lang, { n: plan.daily_track_quota })));
-    } else {
-      list.append(makeEl('li', undefined, t(plan.can_stream ? 'pricing.stream_on' : 'pricing.stream_off', lang)));
-    }
-    list.append(makeEl('li', undefined, t(plan.can_download ? 'pricing.dl_on' : 'pricing.dl_off', lang)));
-    list.append(
-      makeEl(
-        'li',
-        undefined,
-        t(plan.byo_enabled ? 'pricing.byo_on' : byoAddonEnabled ? 'pricing.byo_addon_hint' : 'pricing.byo_off', lang),
-      ),
-    );
+    appendPlanFeatures(list, plan, lang, byoAddonEnabled);
     article.append(list);
 
     if (!compact) {
       const btn = makeEl('a', 'btn btn--primary btn--block', `${t('pricing.select', lang)} ${plan.name}`);
-      btn.href = '/app/paket';
+      btn.href = '/app/plans';
       if (!billingEnabled || price <= 0) {
         btn.setAttribute('aria-disabled', 'true');
         btn.textContent = !billingEnabled ? t('pricing.disabled_btn', lang) : t('pricing.unavailable', lang);
@@ -174,6 +260,7 @@ function renderBYOAddonCard(
   addon: BillingBYOAddon | undefined,
   billingEnabled: boolean,
   lang: Lang,
+  plans: BillingPlan[],
 ) {
   if (!slot) return;
   slot.replaceChildren();
@@ -188,7 +275,7 @@ function renderBYOAddonCard(
   head.append(makeEl('h3', 't-display-sm', fmtIDR(addon.price_idr)));
   head.append(makeEl('span', 't-label-sm muted', t('pricing.byo_once', lang)));
   article.append(head);
-  article.append(makeEl('p', 't-body-sm muted', t('pricing.byo_desc', lang)));
+  article.append(makeEl('p', 't-body-sm muted', buildBYODescription(plans, lang)));
 
   const list = makeEl('ul', 'pr-list');
   list.append(makeEl('li', undefined, t('pricing.byo_f1', lang)));
@@ -201,7 +288,7 @@ function renderBYOAddonCard(
     'btn btn--primary btn--block',
     billingEnabled ? `${t('pricing.byo_cta', lang)} — ${fmtIDR(addon.price_idr)}` : t('pricing.disabled_btn', lang),
   );
-  btn.href = '/app/paket';
+  btn.href = '/app/plans';
   if (!billingEnabled) {
     btn.setAttribute('aria-disabled', 'true');
   }
@@ -223,6 +310,7 @@ async function initPricing() {
 
   let currentPeriod: 'monthly' | 'yearly' = 'monthly';
   let loadedPlans: BillingPlan[] = [];
+  let loadedFreePlan: BillingPlan | undefined;
   let loadedBYOAddon: BillingBYOAddon | undefined;
   let loadedEnabled = false;
   let donationMin = 0;
@@ -275,26 +363,48 @@ async function initPricing() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as BillingPlansResponse;
     loadedPlans = data.plans ?? [];
+    loadedFreePlan = data.free_plan;
     loadedBYOAddon = data.byo_addon;
     loadedEnabled = Boolean(data.billing_enabled);
     donationMin = data.donation_min_idr ?? 0;
     donationMax = data.donation_max_idr ?? 0;
 
     const lang = getLang();
-    renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true, Boolean(loadedBYOAddon?.enabled));
-    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+    renderPlanCards(
+      container,
+      loadedPlans,
+      loadedEnabled,
+      currentPeriod,
+      compact,
+      lang,
+      true,
+      Boolean(loadedBYOAddon?.enabled),
+      loadedFreePlan,
+    );
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
     syncMetaText(lang);
   } catch {
     const snap = readSnapshotFallback();
-    if (snap && Array.isArray(snap.plans) && snap.plans.length > 0) {
-      loadedPlans = snap.plans;
+    if (snap && ((Array.isArray(snap.plans) && snap.plans.length > 0) || snap.free_plan)) {
+      loadedPlans = snap.plans ?? [];
+      loadedFreePlan = snap.free_plan;
       loadedBYOAddon = snap.byo_addon;
       loadedEnabled = Boolean(snap.billing_enabled);
       donationMin = snap.donation_min_idr ?? 0;
       donationMax = snap.donation_max_idr ?? 0;
       const lang = getLang();
-      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, false, Boolean(loadedBYOAddon?.enabled));
-      if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+      renderPlanCards(
+        container,
+        loadedPlans,
+        loadedEnabled,
+        currentPeriod,
+        compact,
+        lang,
+        false,
+        Boolean(loadedBYOAddon?.enabled),
+        loadedFreePlan,
+      );
+      if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
       syncMetaText(lang);
     } else if (!container.hasChildNodes()) {
       const card = makeEl('div', 'card');
@@ -313,19 +423,46 @@ async function initPricing() {
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-selected', String(active));
       }
-      if (loadedPlans.length > 0) {
-        renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, getLang(), true, Boolean(loadedBYOAddon?.enabled));
+      if (loadedPlans.length > 0 || loadedFreePlan) {
+        renderPlanCards(
+          container,
+          loadedPlans,
+          loadedEnabled,
+          currentPeriod,
+          compact,
+          getLang(),
+          true,
+          Boolean(loadedBYOAddon?.enabled),
+          loadedFreePlan,
+        );
       }
     });
   }
 
   window.addEventListener('banksal:lang', (ev) => {
     const lang = (ev as CustomEvent<Lang>).detail || getLang();
-    if (loadedPlans.length > 0) {
-      renderPlanCards(container, loadedPlans, loadedEnabled, currentPeriod, compact, lang, true, Boolean(loadedBYOAddon?.enabled));
+    if (loadedPlans.length > 0 || loadedFreePlan) {
+      renderPlanCards(
+        container,
+        loadedPlans,
+        loadedEnabled,
+        currentPeriod,
+        compact,
+        lang,
+        true,
+        Boolean(loadedBYOAddon?.enabled),
+        loadedFreePlan,
+      );
     }
-    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang);
+    if (!compact) renderBYOAddonCard(byoSlot, loadedBYOAddon, loadedEnabled, lang, loadedPlans);
     syncMetaText(lang);
+  });
+
+  window.addEventListener('banksal:auth', () => {
+    const lang = getLang();
+    for (const btn of container.querySelectorAll<HTMLAnchorElement>('.pr-card--free [data-auth-cta]')) {
+      syncFreeCta(btn, lang);
+    }
   });
 
   if (channelsEl) {

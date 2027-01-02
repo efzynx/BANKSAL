@@ -1,18 +1,31 @@
 {
   "redirects": [
+    { "source": "/masuk", "destination": "/login", "permanent": true },
+    { "source": "/daftar", "destination": "/register", "permanent": true },
     { "source": "/app", "destination": "/app/player", "permanent": true },
     { "source": "/player", "destination": "/app/player", "permanent": true },
     { "source": "/now", "destination": "/app/now", "permanent": true },
-    { "source": "/koleksi", "destination": "/app/koleksi", "permanent": true },
+    { "source": "/koleksi", "destination": "/app/collections", "permanent": true },
+    { "source": "/app/koleksi", "destination": "/app/collections", "permanent": true },
     { "source": "/vault", "destination": "/app/vault", "permanent": true },
     { "source": "/offline", "destination": "/app/offline", "permanent": true },
-    { "source": "/paket", "destination": "/app/paket", "permanent": true },
-    { "source": "/saya", "destination": "/app/saya", "permanent": true },
-    { "source": "/saya/key", "destination": "/app/saya/key", "permanent": true },
+    { "source": "/paket", "destination": "/app/plans", "permanent": true },
+    { "source": "/app/paket", "destination": "/app/plans", "permanent": true },
+    { "source": "/saya", "destination": "/app/profile", "permanent": true },
+    { "source": "/app/saya", "destination": "/app/profile", "permanent": true },
+    { "source": "/saya/profil", "destination": "/app/profile/account", "permanent": true },
+    { "source": "/app/saya/profil", "destination": "/app/profile/account", "permanent": true },
+    { "source": "/saya/key", "destination": "/app/profile/keys", "permanent": true },
+    { "source": "/app/saya/key", "destination": "/app/profile/keys", "permanent": true },
+    { "source": "/saya/pengaturan", "destination": "/app/settings", "permanent": true },
+    { "source": "/app/saya/pengaturan", "destination": "/app/settings", "permanent": true },
+    { "source": "/app/pengaturan", "destination": "/app/settings", "permanent": true },
     { "source": "/admin", "destination": "/app/admin", "permanent": true },
     { "source": "/admin/key", "destination": "/app/admin/key", "permanent": true },
-    { "source": "/admin/pengguna", "destination": "/app/admin/pengguna", "permanent": true },
-    { "source": "/admin/pengaturan", "destination": "/app/admin/pengaturan", "permanent": true },
+    { "source": "/admin/pengguna", "destination": "/app/admin/users", "permanent": true },
+    { "source": "/app/admin/pengguna", "destination": "/app/admin/users", "permanent": true },
+    { "source": "/admin/pengaturan", "destination": "/app/admin/settings", "permanent": true },
+    { "source": "/app/admin/pengaturan", "destination": "/app/admin/settings", "permanent": true },
     { "source": "/admin/storage", "destination": "/app/admin/storage", "permanent": true }
   ],
   "rewrites": [
@@ -20,8 +33,8 @@
     { "source": "/terms", "destination": "/terms.html" },
     { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/refund", "destination": "/refund.html" },
-    { "source": "/masuk", "destination": "/app.html" },
-    { "source": "/daftar", "destination": "/app.html" },
+    { "source": "/login", "destination": "/app.html" },
+    { "source": "/register", "destination": "/app.html" },
     { "source": "/app/:path*", "destination": "/app.html" }
   ],
   "headers": [
@@ -54,6 +67,18 @@
     },
     {
       "source": "/app/:path*",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/login",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/register",
       "headers": [
         { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]

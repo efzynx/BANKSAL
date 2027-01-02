@@ -51,13 +51,13 @@
 
   function goProfile() {
     onClose();
-    navigate('/app/saya/profil');
+    navigate('/app/profile/account');
   }
 
   function goAddAccount() {
     onClose();
     const back = `${window.location.pathname}${window.location.search || ''}`;
-    navigate(`/masuk?add=1&next=${encodeURIComponent(back)}`);
+    navigate(`/login?add=1&next=${encodeURIComponent(back)}`);
   }
 
   async function handleSwitch(acct: ApiSessionAccount) {
@@ -99,7 +99,7 @@
         resetAccountScopedStores();
         onClose();
         showToast(tr('Signed out.', 'Sesi diakhiri.'), 'info');
-        navigate('/masuk', { replace: true });
+        navigate('/login', { replace: true });
         return;
       }
       if (wasActive) {
@@ -140,7 +140,7 @@
       await signOut();
       onClose();
       showToast(tr('All sessions signed out.', 'Semua sesi diakhiri.'), 'info');
-      navigate('/masuk', { replace: true });
+      navigate('/login', { replace: true });
     } finally {
       busyId = null;
     }
