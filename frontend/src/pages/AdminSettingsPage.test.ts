@@ -20,7 +20,7 @@ describe('AdminSettingsPage', () => {
 
   it('shows dirty state, rejects invalid quota per IP, preserves max key lifespan, and uses animated switch controls', async () => {
     const user = userEvent.setup();
-    fetchMock.mockResolvedValueOnce(
+    const settingsQueue: Response[] = [
       new Response(
         JSON.stringify({
           settings: {
@@ -37,7 +37,21 @@ describe('AdminSettingsPage', () => {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
-    );
+    ];
+    const settingsCalls: Array<[string, RequestInit | undefined]> = [];
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/announcements')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      settingsCalls.push([url, init]);
+      return Promise.resolve(settingsQueue.shift() ?? new Response('{}', { status: 500 }));
+    });
 
     render(AdminSettingsPage);
     const kuotaIpInput = await screen.findByLabelText('Daily quota per IP');
@@ -52,9 +66,9 @@ describe('AdminSettingsPage', () => {
     const saveBtn = screen.getByRole('button', { name: /^Save$/i });
     await user.click(saveBtn);
     expect(await screen.findByText(/between 1 and 10000/i)).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(settingsCalls).toHaveLength(1);
 
-    fetchMock.mockResolvedValueOnce(
+    settingsQueue.push(
       new Response(
         JSON.stringify({
           settings: {
@@ -78,26 +92,38 @@ describe('AdminSettingsPage', () => {
     await user.click(screen.getByRole('button', { name: /^Save$/i }));
     expect(await screen.findByText(/Settings saved/i)).toBeInTheDocument();
     expect(screen.queryByText(/You have unsaved changes/i)).not.toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const putBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(settingsCalls).toHaveLength(2);
+    const putBody = JSON.parse(String(settingsCalls[1][1]?.body));
     expect(putBody.durasi_maksimal_key).toBe(30);
     expect(putBody.kuota_per_ip).toBe(150);
   });
 
   it('shows a retryable error state when initial load fails and confirms discarding before switching to Payments', async () => {
     const user = userEvent.setup();
-    fetchMock.mockResolvedValueOnce(
+    const settingsQueue: Response[] = [
       new Response(JSON.stringify({ detail: 'Server unavailable' }), {
         status: 503,
         headers: { 'Content-Type': 'application/json' },
       }),
-    );
+    ];
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/announcements')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(settingsQueue.shift() ?? new Response('{}', { status: 500 }));
+    });
 
     render(AdminSettingsPage);
     expect(await screen.findByText(/Unable to load settings/i)).toBeInTheDocument();
     expect(screen.queryByLabelText('Daily quota per IP')).not.toBeInTheDocument();
 
-    fetchMock.mockResolvedValueOnce(
+    settingsQueue.push(
       new Response(
         JSON.stringify({
           settings: {

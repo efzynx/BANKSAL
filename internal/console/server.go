@@ -77,6 +77,8 @@ type server struct {
 	webhookLim        *auth.WindowLimiter
 	dummyPHC          string
 	live              *liveTracker
+	updateJob         *updateJobState
+	annHub            *announcementHub
 	now               func() time.Time
 	startAt           time.Time
 }
@@ -89,6 +91,7 @@ type Options struct {
 	Billing          *billing.Service
 	BYOStorageFactor func(store.UserStorage, string, string) (storage.Store, error)
 	Now              func() time.Time
+	BackgroundCtx    context.Context
 }
 
 // New merakit http.Handler API konsol lengkap dengan sesi 12 jam, CSRF header,
@@ -171,6 +174,8 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 		webhookLim:      auth.NewWindowLimiter(),
 		dummyPHC:        dummyPHC,
 		live:            newLiveTracker(opts.Now),
+		updateJob:       &updateJobState{},
+		annHub:          newAnnouncementHub(),
 		now:             time.Now,
 		startAt:         time.Now(),
 	}
@@ -200,6 +205,9 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 			resealLegacyUserSecrets(db, encKey)
 		} else if !errors.Is(err, secretbox.ErrInvalidKey) {
 			slog.Warn("console: gagal parsing encryption key saat startup", "err", err.Error())
+		}
+		if opts.BackgroundCtx != nil {
+			s.startAutoUpdateScheduler(opts.BackgroundCtx)
 		}
 	}
 
@@ -331,6 +339,28 @@ func NewWithOptions(db *sql.DB, cfg *config.Config, opts Options) http.Handler {
 	api.Handle("GET /api/v1/admin/billing/transactions", s.apiOwnerGET(s.handleAPIAdminBillingList))
 	api.Handle("POST /api/v1/admin/billing/orders/{id}/approve", s.apiOwnerMutate(s.handleAPIAdminBillingApprove))
 	api.Handle("POST /api/v1/admin/billing/orders/{id}/reject", s.apiOwnerMutate(s.handleAPIAdminBillingReject))
+
+	// Server self-update (owner-only) & broadcast announcements
+	api.Handle("GET /api/v1/admin/update/status", s.apiOwnerGET(s.handleAPIAdminUpdateStatus))
+	api.Handle("PUT /api/v1/admin/update/settings", s.apiOwnerMutate(s.handleAPIAdminUpdateSettingsPut))
+	api.Handle("POST /api/v1/admin/update/check", s.apiOwnerMutate(s.handleAPIAdminUpdateCheck))
+	api.Handle("POST /api/v1/admin/update/install", s.apiOwnerMutate(s.handleAPIAdminUpdateInstall))
+	api.Handle("GET /api/v1/admin/update/job", s.apiOwnerGET(s.handleAPIAdminUpdateJob))
+
+	api.Handle("GET /api/v1/announcements", s.apiAccountGET(s.handleAPIAnnouncementsList))
+	api.Handle("GET /api/v1/announcements/stream", s.apiAccountGET(s.handleAPIAnnouncementsStream))
+	api.Handle("POST /api/v1/announcements/{id}/read", s.apiAccountMutate(s.handleAPIAnnouncementRead))
+	api.Handle("POST /api/v1/announcements/{id}/dismiss", s.apiAccountMutate(s.handleAPIAnnouncementDismiss))
+	api.Handle("GET /api/v1/push/vapid-public-key", s.apiAccountGET(s.handleAPIPushVAPIDKey))
+	api.Handle("POST /api/v1/push/subscribe", s.apiAccountMutate(s.handleAPIPushSubscribe))
+	api.Handle("DELETE /api/v1/push/subscribe", s.apiAccountMutate(s.handleAPIPushUnsubscribe))
+
+	api.Handle("GET /api/v1/admin/announcements", s.apiOwnerGET(s.handleAPIAdminAnnouncementsList))
+	api.Handle("POST /api/v1/admin/announcements", s.apiOwnerMutate(s.handleAPIAdminAnnouncementsCreate))
+	api.Handle("PUT /api/v1/admin/announcements/{id}", s.apiOwnerMutate(s.handleAPIAdminAnnouncementsUpdate))
+	api.Handle("POST /api/v1/admin/announcements/{id}/publish", s.apiOwnerMutate(s.handleAPIAdminAnnouncementsPublish))
+	api.Handle("DELETE /api/v1/admin/announcements/{id}", s.apiOwnerMutate(s.handleAPIAdminAnnouncementsDelete))
+	api.Handle("POST /api/v1/admin/announcements/test-push", s.apiOwnerMutate(s.handleAPIAdminAnnouncementsTestPush))
 
 	// Penjelajah storage R2, unggah audio ber-chunk, hapus objek, & job indeks asinkron (owner-only)
 	api.Handle("GET /api/v1/storage", s.apiOwnerGET(s.handleAPIStorageList))
