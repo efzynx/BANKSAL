@@ -1,33 +1,38 @@
-# PKGBUILD untuk banksal — satu binary Go, dua listener, tanpa Node.
+# PKGBUILD for banksal - one Go binary, two listeners, no Node.
 #
-# Sumber: arsip lokal banksal-$pkgver.tar.gz di direktori ini. Arsip TIDAK
-# di-commit; buat ulang dari repo sebelum makepkg:
+# Source: local banksal-$pkgver.tar.gz archive in this directory. The archive
+# is NOT committed; recreate it from the repository root before running makepkg:
 #
+#   pkgver=$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)
 #   tar --exclude=.git --exclude=bin --exclude=data --exclude=.cache \
 #       --exclude=design --exclude='*.db' --exclude=.env --exclude=.media-secret \
-#       --transform "s,^\.,banksal-$pkgver," -czf banksal-$pkgver.tar.gz .
+#       --exclude='packaging/banksal-*.tar.gz' \
+#       --transform "s,^\.,banksal-$pkgver," \
+#       -czf "packaging/banksal-$pkgver.tar.gz" .
+#   (cd packaging && makepkg -si)
 #
-# sha256sums=('SKIP') karena tarball dibuat ulang setiap kali verifikasi. Untuk
-# rilis sungguhan, ganti dengan keluaran `sha256sum banksal-$pkgver.tar.gz`
-# atau pakai URL + checksum tetap.
+# sha256sums=('SKIP') because the tarball is recreated on every verification.
+# For a real release, replace it with the output of
+# `sha256sum banksal-$pkgver.tar.gz` or use a fixed URL + checksum.
 
 pkgname=banksal
-# Satu-satunya sumber versi aplikasi adalah `var Version` di
-# `internal/console/server.go`. Default "dev" untuk build lokal; PKGBUILD
-# menanamkan nilai rilis lewat -ldflags -X, dan ./run.sh doctor memeriksa
-# keduanya supaya tidak bercabang (audit §4.3).
+# The single source of the application version is `var Version` in
+# `internal/console/server.go`. It defaults to "dev" for local builds; the
+# PKGBUILD stamps the release value via -ldflags -X, and ./run.sh doctor
+# checks both so they cannot diverge.
 pkgver=2.0.0
 pkgrel=1
-pkgdesc="BANKSAL: pustaka & pemutar audio lossless pribadi (OpenSubsonic, Vault, BYO R2) dalam satu binary Go"
+pkgdesc="BANKSAL: personal lossless music library and player (OpenSubsonic, Vault, BYO R2) in a single Go binary"
 arch=('x86_64' 'aarch64')
-url="https://github.com/efzynx/banksal"
-# Aplikasi dilisensikan GPL-3.0-only (lihat LICENSE di root repo). Font di
-# web/static/fonts/ berlisensi OFL dan lisensinya sudah disertakan terpisah.
-license=('GPL-3.0-only')
-# Seluruh dependensi sudah ditautkan statis (pure Go, SQLite via modernc).
+url="https://github.com/efzynx/BANKSAL"
+# The application is licensed GPL-3.0-or-later (see LICENSE in the repo root).
+# Fonts in frontend/public/fonts/ are OFL-licensed with their license included
+# separately.
+license=('GPL-3.0-or-later')
+# All dependencies are statically linked (pure Go, SQLite via modernc).
 depends=()
 makedepends=('go')
-options=('!strip' '!debug')   # binary sudah -s -w; biarkan apa adanya
+options=('!strip' '!debug')   # binary is already -s -w; leave it as is
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -36,10 +41,10 @@ build() {
 
   export CGO_ENABLED=0
   export GO111MODULE=on
-  # Bangun di dalam $srcdir; modul diambil dari cache pengguna (GOFLAGS=-mod=mod
-  # tidak dipakai supaya go.sum tetap dihormati dan build offline tetap jalan).
-  # Versi rilis ditanamkan lewat -ldflags; tanpa ini biner lokal melaporkan
-  # "dev" (audit §4.3).
+  # Build inside $srcdir; modules come from the user cache (GOFLAGS=-mod=mod
+  # is not used so go.sum stays honored and offline builds keep working).
+  # The release version is stamped via -ldflags; without it a local binary
+  # reports "dev".
   go build -trimpath \
     -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=$pkgver" \
     -o banksal ./cmd/banksal
@@ -49,8 +54,8 @@ package() {
   install -Dm755 "$pkgname-$pkgver/banksal" "$pkgdir/usr/bin/banksal"
   install -Dm644 "$pkgname-$pkgver/packaging/banksal.service" \
     "$pkgdir/usr/lib/systemd/user/banksal.service"
-  # Unit menunjuk %h/.local/bin/banksal; paket memasang binary di /usr/bin,
-  # jadi ExecStart diarahkan ulang lewat drop-in.
+  # The unit points at %h/.local/bin/banksal; the package installs the binary
+  # in /usr/bin, so ExecStart is redirected through a drop-in.
   install -Dm644 "$pkgname-$pkgver/packaging/10-execstart.conf" \
     "$pkgdir/usr/lib/systemd/user/banksal.service.d/10-execstart.conf"
   install -Dm644 "$pkgname-$pkgver/docs/DEPLOY.md" \

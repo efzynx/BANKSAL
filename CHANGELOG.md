@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+> Entries in this section are merged on `main` but are **not yet part of a
+> tagged release**. They will move under a version heading when the next
+> release is cut.
+
 ### Added
 - **Bilingual Web Console & Public Site (EN/ID):** English default with Indonesian toggle across public pages, Web Player, User Dashboard, User Settings, and Admin Console, plus `Accept-Language` header localization on API responses.
 - **User Dashboard & Settings (`/app/dashboard`, `/app/pengaturan`):** listening statistics with time-period breakdowns, tier validity, Personal Vault quota, concurrent active devices and credentials monitor, OpenSubsonic App Password management, and theme/aura preferences.
@@ -29,7 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Enhanced LRC inline word-timing tags are stripped cleanly when normalizing plain lyric text.
 - Concurrent playback across multiple devices for the same account no longer overwrites another device's active status.
 
-## [2.0.0]
+## [2.0.0] - 2026-12-11
 
 Major standalone release turning BANKSAL into a self-hosted private lossless audio cloud, web player, and API server.
 
