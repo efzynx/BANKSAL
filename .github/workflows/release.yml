@@ -382,8 +382,9 @@ jobs:
                   f"- `banksal-{version}-linux-amd64.tar.gz` — Static Linux `x86_64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files",
                   f"- `banksal-{version}-linux-arm64.tar.gz` — Static Linux `arm64` binary (`CGO_ENABLED=0`), `INSTALL.md`, `LICENSE`, `.env.example`, and systemd user unit files",
                   "- `SHA256SUMS.txt` — SHA-256 checksums for all archives",
+                  "- `SHA256SUMS.txt.minisig` — minisign signature over `SHA256SUMS.txt`",
                   "",
-                  "Verify checksums with `sha256sum -c SHA256SUMS.txt`.",
+                  "Verify checksums with `sha256sum -c SHA256SUMS.txt` and verify the signature with `minisign -Vm SHA256SUMS.txt`.",
               ])
           )
           pathlib.Path("release-body.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
@@ -395,6 +396,40 @@ jobs:
           cd artifacts
           sha256sum -- * > SHA256SUMS.txt
           ls -lh
+
+      - name: Sign SHA256SUMS with minisign
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          TAG_NAME: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            echo "::error::Secret MINISIGN_SECRET_KEY is required to publish a signed stable release."
+            exit 1
+          fi
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          MINISIGN_TGZ="${TMP_DIR}/minisign.tar.gz"
+          EXPECTED_SHA="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73"
+          curl -fsSL -o "${MINISIGN_TGZ}" "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz"
+          echo "${EXPECTED_SHA}  ${MINISIGN_TGZ}" | sha256sum -c -
+          tar -xzf "${MINISIGN_TGZ}" -C "${TMP_DIR}"
+          MINISIGN_BIN="$(find "${TMP_DIR}" -type f -name minisign -perm -u+x | head -n 1)"
+          if [ -z "${MINISIGN_BIN}" ]; then
+            echo "::error::minisign binary not found inside verified archive."
+            exit 1
+          fi
+          KEY_FILE="${TMP_DIR}/release.sec"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          printf '%s\n' "${MINISIGN_PASSWORD}" | "${MINISIGN_BIN}" -S \
+            -s "${KEY_FILE}" \
+            -m artifacts/SHA256SUMS.txt \
+            -x artifacts/SHA256SUMS.txt.minisig \
+            -t "banksal ${TAG_NAME} stable"
+          test -s artifacts/SHA256SUMS.txt.minisig
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

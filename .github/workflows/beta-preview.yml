@@ -1,0 +1,193 @@
+name: Beta Build Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Prerelease version (must include suffix, e.g. 1.0.1-beta.1)"
+        required: true
+        default: "1.0.1-beta.1"
+        type: string
+      publish_prerelease:
+        description: "Publish as GitHub Pre-Release (requires MINISIGN_SECRET_KEY)"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "Additional preview release notes (optional)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Prerelease Version & Tests
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate strict prerelease semver
+        id: resolve
+        shell: python3 {0}
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_prerelease }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          import os, re, sys
+
+          raw = os.environ["INPUT_VERSION"].strip()
+          if raw.startswith(("v", "V")):
+              raw = raw[1:]
+          m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-((?:alpha|beta|rc|preview)(?:[.-][0-9A-Za-z.-]+)?)", raw, re.IGNORECASE)
+          if not m:
+              print(f"::error::Invalid preview version '{raw}'. Must include a prerelease suffix such as 1.0.1-beta.1 so it never collides with stable releases.", file=sys.stderr)
+              sys.exit(1)
+          ver = f"{m.group(1)}.{m.group(2)}.{m.group(3)}-{m.group(4)}"
+          tag = f"v{ver}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={ver}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"commit_sha={os.environ['COMMIT_SHA']}\n")
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Run vet, race tests, and build
+        run: |
+          go vet ./...
+          go test -race ./...
+          go build ./...
+
+  build:
+    name: Build Linux Preview (${{ matrix.arch }})
+    needs: [validate]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout validated commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: Build static binary and archive
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          STAGE="banksal-${VERSION}-linux-${TARGET_ARCH}"
+          mkdir -p "${STAGE}/packaging" dist
+          CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_ARCH}" go build -trimpath \
+            -ldflags "-s -w -X github.com/efzynx/banksal/internal/console.Version=${VERSION}" \
+            -o "${STAGE}/banksal" ./cmd/banksal
+          cp LICENSE .env.example "${STAGE}/"
+          cp packaging/INSTALL-RELEASE.md "${STAGE}/INSTALL.md"
+          cp packaging/banksal.service packaging/10-execstart.conf "${STAGE}/packaging/"
+          tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Upload preview archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: banksal-preview-linux-${{ matrix.arch }}
+          path: dist/
+
+  publish:
+    name: Publish Beta Pre-Release
+    needs: [validate, build]
+    if: ${{ inputs.publish_prerelease == true }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect built preview archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Guard against non-prerelease tag namespace
+        shell: bash
+        env:
+          PREVIEW_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${PREVIEW_TAG}" != *-* ]]; then
+            echo "::error::Refusing to publish preview release under bare tag '${PREVIEW_TAG}'."
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS and sign with minisign
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          PREVIEW_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            echo "::error::Secret MINISIGN_SECRET_KEY is required when publish_prerelease=true."
+            exit 1
+          fi
+          cd artifacts
+          sha256sum -- * > SHA256SUMS.txt
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          MINISIGN_TGZ="${TMP_DIR}/minisign.tar.gz"
+          EXPECTED_SHA="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73"
+          curl -fsSL -o "${MINISIGN_TGZ}" "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz"
+          echo "${EXPECTED_SHA}  ${MINISIGN_TGZ}" | sha256sum -c -
+          tar -xzf "${MINISIGN_TGZ}" -C "${TMP_DIR}"
+          MINISIGN_BIN="$(find "${TMP_DIR}" -type f -name minisign -perm -u+x | head -n 1)"
+          if [ -z "${MINISIGN_BIN}" ]; then
+            echo "::error::minisign binary not found inside verified archive."
+            exit 1
+          fi
+          KEY_FILE="${TMP_DIR}/release.sec"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+          printf '%s\n' "${MINISIGN_PASSWORD}" | "${MINISIGN_BIN}" -S \
+            -s "${KEY_FILE}" \
+            -m SHA256SUMS.txt \
+            -x SHA256SUMS.txt.minisig \
+            -t "banksal ${PREVIEW_TAG} beta"
+          test -s SHA256SUMS.txt.minisig
+          ls -lh
+
+      - name: Publish GitHub Pre-Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: "BANKSAL ${{ needs.validate.outputs.tag }} (beta)"
+          target_commitish: ${{ needs.validate.outputs.commit_sha }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            Beta pre-release of **BANKSAL ${{ needs.validate.outputs.version }}**.
+
+            ${{ inputs.release_notes }}
+
+            Verify checksums with `sha256sum -c SHA256SUMS.txt` and signature with `minisign -Vm SHA256SUMS.txt`.
+          files: artifacts/*

@@ -1,5 +1,5 @@
 // BANKSAL Service Worker — App Shell (/app, auth) & Offline Lossless Audio Cache
-const SHELL_CACHE = 'banksal-shell-v5';
+const SHELL_CACHE = 'banksal-shell-v6';
 const AUDIO_CACHE_PREFIX = 'banksal-offline-audio-';
 
 const SHELL_ASSETS = [
@@ -114,4 +114,50 @@ self.addEventListener('fetch', (event) => {
       }),
     );
   }
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { title: 'BANKSAL', body: event.data ? event.data.text() : '' };
+  }
+  const title = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : 'BANKSAL';
+  const body = typeof payload.body === 'string' ? payload.body : '';
+  const url = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/app/home';
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: '/favicon.svg',
+      badge: '/favicon.svg',
+      data: { url },
+      tag: payload.id ? `banksal-ann-${payload.id}` : 'banksal-announcement',
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl =
+    event.notification && event.notification.data && typeof event.notification.data.url === 'string'
+      ? event.notification.data.url
+      : '/app/home';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
+      for (const client of clientsList) {
+        if ('focus' in client) {
+          void client.focus();
+          if ('navigate' in client) {
+            return client.navigate(targetUrl);
+          }
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    }),
+  );
 });

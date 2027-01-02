@@ -5,6 +5,8 @@
   import BrandLogo from './BrandLogo.svelte';
   import AccountPopover from './AccountPopover.svelte';
   import LangSwitcher from './LangSwitcher.svelte';
+  import AnnouncementsHost from './AnnouncementsHost.svelte';
+  import WelcomeGuide from './WelcomeGuide.svelte';
   import { session, isOwner } from '../lib/session.svelte';
   import { storageJob } from '../lib/storageJob.svelte';
   import {
@@ -46,6 +48,7 @@
   let accountMenuOpen = $state(false);
   let accountMenuPlacement = $state<'rail' | 'topbar'>('rail');
   let dockMoreOpen = $state(false);
+  let openGuideTick = $state(0);
   let moreBtnEl = $state<HTMLButtonElement | null>(null);
   let moreSheetEl = $state<HTMLDivElement | null>(null);
 
@@ -350,6 +353,19 @@
           </a>
         {/if}
 
+        {#if session.user}
+          <button
+            type="button"
+            class="pill spatial-topbar__icon-btn"
+            title={tr('Page guide', 'Panduan halaman')}
+            aria-label={tr('Page guide', 'Panduan halaman')}
+            onclick={() => (openGuideTick += 1)}
+          >
+            <Icon name="help" size={16} />
+          </button>
+          <AnnouncementsHost />
+        {/if}
+
         <div class="spatial-topbar__mobile-only">
           <LangSwitcher />
         </div>
@@ -567,3 +583,7 @@
   placement={accountMenuPlacement}
   onClose={() => (accountMenuOpen = false)}
 />
+
+{#if session.user}
+  <WelcomeGuide pageKey={active} {openGuideTick} />
+{/if}

@@ -58,6 +58,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -213,6 +221,14 @@ describe('AdminStoragePage', () => {
           }),
         );
       }
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -263,6 +279,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -348,6 +372,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -510,6 +542,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return new Response(JSON.stringify({ job: null }), {
           status: 200,
@@ -579,6 +619,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -709,6 +757,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {
@@ -768,6 +824,14 @@ describe('AdminStoragePage', () => {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.startsWith('/api/v1/announcements') && method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ announcements: [], unread_count: 0 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
       if (url.startsWith('/api/v1/storage/jobs') && method === 'GET') {
         return Promise.resolve(
           new Response(JSON.stringify({ job: null }), {

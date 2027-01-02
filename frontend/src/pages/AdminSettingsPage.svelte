@@ -6,6 +6,8 @@
   import ModalDialog from '../components/ModalDialog.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import AdminBillingPanel from '../components/AdminBillingPanel.svelte';
+  import AdminUpdatesPanel from '../components/AdminUpdatesPanel.svelte';
+  import AdminAnnouncementsPanel from '../components/AdminAnnouncementsPanel.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import UnsavedChangesBar from '../components/UnsavedChangesBar.svelte';
   import {
@@ -23,7 +25,7 @@
   import { gb, pct } from '../lib/format';
   import { tr } from '../lib/i18n.svelte';
 
-  type SectionTab = 'all' | 'quotas' | 'budget' | 'access' | 'billing';
+  type SectionTab = 'all' | 'quotas' | 'budget' | 'access' | 'billing' | 'system';
 
   const BOUNDS: Record<keyof ApiSettingsValues, { min: number; max: number; en: string; id: string }> = {
     durasi_maksimal_key: { min: 1, max: 30, en: 'Max key lifespan', id: 'Durasi maksimal' },
@@ -578,7 +580,7 @@
 
   function selectSection(tab: SectionTab) {
     if (tab === activeSection) return;
-    if (tab === 'billing' && dirty) {
+    if ((tab === 'billing' || tab === 'system') && dirty) {
       pendingTabSwitch = tab;
       return;
     }
@@ -639,6 +641,7 @@
             { id: 'budget', icon: 'speed', label: tr('Budget & Limits', 'Budget & Teknis') },
             { id: 'access', icon: 'shield_lock', label: tr('Access & Tiers', 'Akses & Tier') },
             { id: 'billing', icon: 'receipt_long', label: tr('Payments', 'Pembayaran'), badge: pendingReviewCount },
+            { id: 'system', icon: 'refresh', label: tr('Updates & Notices', 'Update & Info') },
           ] as item (item.id)}
             <button
               type="button"
@@ -657,7 +660,7 @@
           {/each}
         </div>
 
-        {#if activeSection !== 'billing'}
+        {#if activeSection !== 'billing' && activeSection !== 'system'}
           <div class="set-side-card">
             <div class="set-summary-head">
               <span class="t-label-sm muted">{tr('Daily Budget', 'Budget hari ini')}</span>
@@ -711,6 +714,11 @@
       <div class="set-main">
         {#if activeSection === 'billing'}
           <AdminBillingPanel onPendingCountChange={(n) => (pendingReviewCount = n)} />
+        {:else if activeSection === 'system'}
+          <div class="set-cards-grid">
+            <AdminUpdatesPanel />
+            <AdminAnnouncementsPanel />
+          </div>
         {:else}
           <form id="form-pengaturan" onsubmit={handleSubmit} novalidate class="set-form">
             <div class="set-cards-grid">

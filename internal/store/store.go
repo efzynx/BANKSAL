@@ -19,7 +19,7 @@ import (
 const DriverName = "sqlite"
 
 // SchemaVersion adalah versi skema terakhir yang dikenal paket ini.
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 // pragmas dipasang setelah open (dan lewat DSN agar tiap koneksi pool ikut).
 var pragmas = []struct {
@@ -568,6 +568,55 @@ ALTER TABLE keys ADD COLUMN secret_enc BLOB;
 	// terhapus saat perubahan atau kedaluwarsa tier langganan.
 	{ddl: `
 ALTER TABLE users ADD COLUMN byo_purchased_at INTEGER NOT NULL DEFAULT 0;
+`,
+	},
+	// → versi 20: pengumuman broadcast admin, status baca/tutup per user, dan langganan Web Push.
+	{ddl: `
+CREATE TABLE IF NOT EXISTS announcements (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL,
+  title_en         TEXT NOT NULL DEFAULT '',
+  title_id         TEXT NOT NULL DEFAULT '',
+  body_en          TEXT NOT NULL DEFAULT '',
+  body_id          TEXT NOT NULL DEFAULT '',
+  severity         TEXT NOT NULL DEFAULT 'info',
+  kind             TEXT NOT NULL DEFAULT 'general',
+  target_audience  TEXT NOT NULL DEFAULT 'all',
+  target_platforms TEXT NOT NULL DEFAULT '["web","android","desktop"]',
+  action_label     TEXT NOT NULL DEFAULT '',
+  action_url       TEXT NOT NULL DEFAULT '',
+  new_server_url   TEXT NOT NULL DEFAULT '',
+  pinned           INTEGER NOT NULL DEFAULT 0,
+  dismissible      INTEGER NOT NULL DEFAULT 1,
+  send_push        INTEGER NOT NULL DEFAULT 0,
+  starts_at        INTEGER,
+  expires_at       INTEGER,
+  published_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS announcements_active_idx
+  ON announcements(published_at DESC, starts_at, expires_at);
+
+CREATE TABLE IF NOT EXISTS announcement_reads (
+  announcement_id INTEGER NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at         INTEGER NOT NULL DEFAULT 0,
+  dismissed_at    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (announcement_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint   TEXT NOT NULL UNIQUE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_ok_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_push_user_idx ON web_push_subscriptions(user_id);
 `,
 	},
 }
