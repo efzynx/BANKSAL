@@ -1,11 +1,15 @@
 # PKGBUILD for banksal - one Go binary, two listeners, no Node.
 #
 # Source: local banksal-$pkgver.tar.gz archive in this directory. The archive
-# is NOT committed; recreate it from the repository before running makepkg:
+# is NOT committed; recreate it from the repository root before running makepkg:
 #
+#   pkgver=$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)
 #   tar --exclude=.git --exclude=bin --exclude=data --exclude=.cache \
 #       --exclude=design --exclude='*.db' --exclude=.env --exclude=.media-secret \
-#       --transform "s,^\.,banksal-$pkgver," -czf banksal-$pkgver.tar.gz .
+#       --exclude='packaging/banksal-*.tar.gz' \
+#       --transform "s,^\.,banksal-$pkgver," \
+#       -czf "packaging/banksal-$pkgver.tar.gz" .
+#   (cd packaging && makepkg -si)
 #
 # sha256sums=('SKIP') because the tarball is recreated on every verification.
 # For a real release, replace it with the output of

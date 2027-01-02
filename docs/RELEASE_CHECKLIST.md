@@ -30,6 +30,10 @@ the repository contents alone.
 - [ ] Replace the screenshot files shared between the two repositories with
       per-client screenshots (web console for BANKSAL, desktop/Android for
       Banksal Player) and restore specific captions in both READMEs.
+- [ ] Update `pkgver` in `packaging/PKGBUILD` to match the BANKSAL release
+      version (and reset `pkgrel=1` for the new upstream version), since both
+      `makepkg` and `./run.sh` read `pkgver` to stamp `console.Version`; verify
+      the built binary reports the expected version via `banksal version`.
 - [ ] Cut the BANKSAL `CHANGELOG.md` `[Unreleased]` section into a dated
       release entry and tag it.
 - [ ] Decide the Banksal Player release version and align
